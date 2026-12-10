@@ -1,6 +1,8 @@
 import streamlit as st
 from google import genai
 from google.genai import types
+import time
+from google.genai import errors
 
 st.set_page_config(page_title="StudyRoom AI Tutor", page_icon="🎓")
 st.title("🎓 StudyRoom AI Tutor")
@@ -60,17 +62,40 @@ if prompt := st.chat_input("আপনার প্রশ্ন বাংলা �
     with st.chat_message("user"):
         st.markdown(prompt)
 
+    response = None
     with st.chat_message("assistant"):
-        with st.spinner("ডকুমেন্ট পড়ে উত্তর তৈরি হচ্ছে..."):
+        with st.spinner("ডকুমেন্ট পড়ে উত্তর তৈরি হচ্ছে..."):
             if uploaded_file and not st.session_state.file_sent:
                 file_part = types.Part.from_bytes(
                     data=uploaded_file.getvalue(),
                     mime_type=uploaded_file.type or "application/pdf"
                 )
-                response = st.session_state.chat.send_message([file_part, prompt])
-                st.session_state.file_sent = True
+                payload = [file_part, prompt]
+                sending_file = True
             else:
-                response = st.session_state.chat.send_message(prompt)
-            st.markdown(response.text)
+                payload = prompt
+                sending_file = False
 
-    st.session_state.messages.append({"role": "assistant", "content": response.text})
+            for attempt in range(3):
+                try:
+                    response = st.session_state.chat.send_message(payload)
+                    if sending_file:
+                        st.session_state.file_sent = True
+                    break
+                except errors.ServerError:
+                    if attempt < 2:
+                        time.sleep(2)
+                    else:
+                        st.warning("⚠️ AI সার্ভার এখন কিছুটা ব্যস্ত আছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার প্রশ্নটি পাঠান।")
+                except Exception as e:
+                    if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                        st.warning("⚠️ এক মিনিটে অনেক বেশি প্রশ্ন পাঠানো হয়েছে। অনুগ্রহ করে ৩০ সেকেন্ড পর আবার চেষ্টা করুন।")
+                    else:
+                        st.error("⚠️ উত্তর তৈরি করতে সাময়িক সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।")
+                    break
+
+            if response:
+                st.markdown(response.text)
+
+    if response:
+        st.session_state.messages.append({"role": "assistant", "content": response.text})
