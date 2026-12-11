@@ -1,4 +1,4 @@
-import hashlib
+import inspect
 import io
 import json
 import math
@@ -23,39 +23,16 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- Gemini-স্টাইল পিল ইনপুট বারের কাস্টম CSS ---
+# --- নিচের চ্যাট বারকে পিল-স্টাইল (Pill Bar) রূপ দেওয়ার CSS ---
 st.markdown(
     """
     <style>
-    [data-testid="stBottom"] [data-testid="stHorizontalBlock"] {
-        background-color: var(--secondary-background-color, #f8f9fa);
-        border: 1px solid rgba(128, 128, 128, 0.28);
-        border-radius: 32px;
-        padding: 4px 12px;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
-        align-items: center;
-        gap: 4px;
-    }
-    [data-testid="stBottom"] [data-testid="stChatInput"] > div {
-        border: none !important;
-        box-shadow: none !important;
-        background: transparent !important;
-    }
-    [data-testid="stBottom"] [data-testid="stPopover"] button {
-        border: none !important;
-        background: transparent !important;
-        border-radius: 50% !important;
-        padding: 6px 10px !important;
-        font-size: 18px !important;
-        box-shadow: none !important;
-    }
-    [data-testid="stBottom"] [data-testid="stPopover"] button:hover {
-        background: rgba(128, 128, 128, 0.14) !important;
-    }
-    [data-testid="stBottom"] [data-testid="stAudioInput"] > div {
-        border: none !important;
-        background: transparent !important;
-        box-shadow: none !important;
+    [data-testid="stChatInput"] > div {
+        border-radius: 28px !important;
+        border: 1px solid rgba(128, 128, 128, 0.30) !important;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06) !important;
+        padding-left: 6px !important;
+        padding-right: 6px !important;
     }
     </style>
     """,
@@ -186,7 +163,7 @@ def read_uploaded_document() -> str:
     if not doc_name:
         return (
             "বর্তমানে কোনো PDF বা Word ফাইল আপলোড করা নেই। "
-            "ব্যবহারকারীকে নিচের '+' বাটনে ক্লিক করে ফাইল আপলোড করতে বলো।"
+            "ব্যবহারকারীকে নিচের '+' বাটনে ক্লিক করে ফাইল যুক্ত করতে বলো।"
         )
     if not doc_text:
         return (
@@ -438,6 +415,14 @@ def run_agent_turn(payload, display_user_text: str):
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
+    if st.session_state.get("uploaded_doc_name"):
+        st.header("📎 সক্রিয় ডকুমেন্ট")
+        doc_n = st.session_state["uploaded_doc_name"]
+        doc_c = len(st.session_state.get("uploaded_doc_text", ""))
+        doc_m = st.session_state.get("uploaded_doc_mode", "")
+        st.success(f"{doc_n} ({doc_c} অক্ষর • {doc_m})")
+        st.divider()
+
     st.header("🧠 এজেন্টের স্থায়ী মেমোরি")
     saved_notes = load_notes()
     for k, v in saved_notes.items():
@@ -502,7 +487,76 @@ for idx, msg in enumerate(st.session_state.messages):
                         key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
                     )
 
-# --- নিচের একক পিল বার ---
-with st._bottom:
-    if st.session_state.get("uploaded_doc_name"):
-        doc_n = st.session_state["uploaded_doc_name"]
+# --- নিচের একক পিল বার (+ ফাইল, টেক্সট ও মাইক্রোফোন একসাথে) ---
+chat_params = inspect.signature(st.chat_input).parameters
+input_kwargs = {"placeholder": "StudyRoom Agent-কে জিজ্ঞাসা করুন..."}
+if "accept_file" in chat_params:
+    input_kwargs["accept_file"] = True
+    input_kwargs["file_type"] = ["pdf", "docx"]
+if "accept_audio" in chat_params:
+    input_kwargs["accept_audio"] = True
+
+submission = st.chat_input(**input_kwargs)
+
+if submission:
+    if isinstance(submission, str):
+        user_text = submission.strip()
+        attached_files = []
+        recorded_audio = None
+    else:
+        user_text = (getattr(submission, "text", "") or "").strip()
+        attached_files = getattr(submission, "files", None) or []
+        recorded_audio = getattr(submission, "audio", None)
+
+    # ১. যদি '+' বাটন থেকে PDF বা Word ফাইল যুক্ত করা হয়
+    if attached_files:
+        up_file = attached_files[0]
+        with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
+            extracted, mode = extract_document_text(
+                up_file, st.session_state.client
+            )
+            st.session_state["uploaded_doc_name"] = up_file.name
+            st.session_state["uploaded_doc_text"] = extracted
+            st.session_state["uploaded_doc_mode"] = mode
+
+        if not user_text and not recorded_audio:
+            char_len = len(extracted)
+            info_msg = (
+                f"📎 ফাইল লোড হয়েছে: **{up_file.name}** "
+                f"({char_len} অক্ষর • {mode})\n\n"
+                "এখন এই ফাইল সম্পর্কে প্রশ্ন লিখুন বা মাইক্রোফোনে বলুন।"
+            )
+            st.session_state.messages.append(
+                {"role": "assistant", "content": info_msg}
+            )
+            st.rerun()
+
+    # ২. যদি মাইক্রোফোন দিয়ে ভয়েস কমান্ড দেওয়া হয়
+    if recorded_audio is not None:
+        audio_bytes = recorded_audio.getvalue()
+        if audio_bytes:
+            voice_instruction = (
+                "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো। তিনি কী জানতে "
+                "চেয়েছেন বা কী কাজ করতে বলেছেন তা বুঝে প্রয়োজনীয় টুল "
+                "চালিয়ে বাংলায় উত্তর দাও। উত্তরের শুরুতে এক লাইনে উল্লেখ "
+                "করো তুমি কী নির্দেশ শুনেছ।"
+            )
+            if user_text:
+                voice_instruction += f"\nসাথে লিখিত বার্তা: {user_text}"
+            voice_payload = [
+                types.Part.from_bytes(
+                    data=audio_bytes,
+                    mime_type=recorded_audio.type or "audio/wav",
+                ),
+                voice_instruction,
+            ]
+            label_text = (
+                f"🎙️ *[ভয়েস কমান্ড]* {user_text}".strip()
+                if user_text
+                else "🎙️ *[ভয়েস কমান্ড পাঠানো হয়েছে]*"
+            )
+            run_agent_turn(voice_payload, label_text)
+
+    # ৩. যদি শুধু লিখিত নির্দেশ দেওয়া হয়
+    elif user_text:
+        run_agent_turn(user_text, user_text)
