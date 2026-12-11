@@ -330,10 +330,6 @@ def run_agent_turn(payload, display_user_text: str):
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
-    st.header("🎙️ ভয়েস কমান্ড (কথা বলুন)")
-    audio_value = st.audio_input("মাইক্রোফোনে ক্লিক করে কথা বলুন")
-
-    st.divider()
     st.header("📂 ডকুমেন্ট ও ফাইল টুল")
     uploaded_file = st.file_uploader("PDF বা Word ফাইল আপলোড করুন", type=["pdf", "docx"])
     if uploaded_file is not None:
@@ -400,6 +396,11 @@ for idx, msg in enumerate(st.session_state.messages):
                         key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
                     )
 
+# --- নিচের পিন করা ইনপুট বার (ভয়েস + টেক্সট একসাথে) ---
+with st._bottom:
+    audio_value = st.audio_input("🎙️ ভয়েস কমান্ড (মাইক্রোফোনে ক্লিক করে কথা বলুন)", label_visibility="collapsed")
+    prompt = st.chat_input("লিখে বা উপরের মাইক্রোফোনে কথা বলে নির্দেশ দিন...")
+
 # ১. ভয়েস কমান্ড প্রসেসিং
 if audio_value is not None:
     audio_bytes = audio_value.getvalue()
@@ -410,8 +411,8 @@ if audio_value is not None:
             types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
             "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো। তিনি কী জানতে চেয়েছেন বা কী কাজ করতে বলেছেন তা বুঝে প্রয়োজনীয় টুল চালিয়ে বাংলায় উত্তর দাও। উত্তরের শুরুতে এক লাইনে উল্লেখ করো তুমি কী নির্দেশ শুনেছ।"
         ]
-        run_agent_turn(voice_payload, "🎙️ *[ভয়েস নির্দেশনা পাঠানো হয়েছে]*")
+        run_agent_turn(voice_payload, "🎙️ *[ভয়েস কমান্ড পাঠানো হয়েছে]*")
 
 # ২. লিখিত চ্যাট ইনপুট প্রসেসিং
-if prompt := st.chat_input("লিখে বা বাম পাশের মাইক্রোফোনে কথা বলে নির্দেশ দিন..."):
+if prompt:
     run_agent_turn(prompt, prompt)
