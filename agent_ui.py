@@ -255,8 +255,8 @@ def export_to_word(filename: str, title: str, content: str) -> str:
 def search_academic_articles(
     query: str, years_back: int = 10, limit: int = 8
 ) -> str:
-    """OpenAlex একাডেমিক ডেটাবেস থেকে কোনো API কোটা ছাড়াই পিয়ার-রিভিউড
-    গবেষণা প্রবন্ধ (Scholar Articles), লেখক, সাল ও সরাসরি লিংক খুঁজে আনে।
+    """OpenAlex একাডেমিক ডেটাবেস থেকে পিয়ার-রিভিউড গবেষণা প্রবন্ধ,
+    লেখক, প্রকাশের সাল ও সরাসরি DOI লিংক খুঁজে আনে।
     """
     current_year = datetime.now().year
     start_year = current_year - max(1, years_back)
@@ -275,7 +275,9 @@ def search_academic_articles(
 
     req = urllib.request.Request(
         api_url,
-        headers={"User-Agent": "StudyRoomAgent/1.0 (mailto:research@studyroom.com.bd)"},
+        headers={
+            "User-Agent": "StudyRoomAgent/1.0 (mailto:research@studyroom.com.bd)"
+        },
     )
 
     try:
@@ -283,10 +285,14 @@ def search_academic_articles(
             data = json.loads(resp.read().decode("utf-8"))
         results = data.get("results", [])
         if not results:
-            return f"'{query}' বিষয়ে {start_year}-{current_year} সালের মধ্যে কোনো আর্টিকেল পাওয়া যায়নি।"
+            return (
+                f"'{query}' বিষয়ে {start_year}-{current_year} সালের মধ্যে "
+                "কোনো আর্টিকেল পাওয়া যায়নি।"
+            )
 
         lines = [
-            f"'{query}' বিষয়ে {start_year}-{current_year} সালের শীর্ষ {len(results)}টি গবেষণা প্রবন্ধ:\n"
+            f"'{query}' বিষয়ে {start_year}-{current_year} সালের "
+            f"শীর্ষ {len(results)}টি গবেষণা প্রবন্ধ:\n"
         ]
         for idx, item in enumerate(results, 1):
             title = item.get("title") or "শিরোনামহীন প্রবন্ধ"
@@ -364,7 +370,7 @@ def search_live_web(query: str) -> str:
             if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                 return (
                     "Google Search Grounding-এর ফ্রি টিয়ার কোটা সীমা সাময়িকভাবে পূর্ণ হয়েছে। "
-                    "গবেষণা প্রবন্ধ বা জার্নাল আর্টিকেল খুঁজতে হলে 'search_academic_articles' টুল ব্যবহার করো।"
+                    "গবেষণা প্রবন্ধ খুঁজতে হলে 'search_academic_articles' টুল ব্যবহার করো।"
                 )
             return f"সার্চ অনুরোধে ত্রুটি: {str(e)}"
         except errors.ServerError:
@@ -378,7 +384,7 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান শিক্ষা ও গবেষণা সহকারী এজেন্ট (StudyRoom Agent)।
 ব্যবহারকারী লিখে অথবা ভয়েস রেকর্ডিংয়ের মাধ্যমে নির্দেশ দিতে পারেন।
 তোমার কাছে ৮টি বিশেষ টুল রয়েছে:
-1. 'search_academic_articles': Google Scholar বা যেকোনো একাডেমিক বিষয়ের পিয়ার-রিভিউড গবেষণা প্রবন্ধ (Article/Paper), লেখক, প্রকাশের সাল ও সরাসরি DOI লিংক খুঁজে বের করতে। গবেষণাপত্র বা আর্টিকেলের লিংক চাইলে অবশ্যই এই টুলটি ব্যবহার করবে এবং প্রাপ্ত সব আর্টিকেলের শিরোনাম, লেখক, সাল ও ক্লিকযোগ্য লিংক তালিকা আকারে দেবে।
+1. 'search_academic_articles': Google Scholar বা যেকোনো একাডেমিক বিষয়ের পিয়ার-রিভিউড গবেষণা প্রবন্ধ (Article/Paper), লেখক, প্রকাশের সাল ও সরাসরি DOI লিংক খুঁজে বের করতে। গবেষণাপত্র বা আর্টিকেলের লিংক চাইলে এই টুলটি ব্যবহার করবে এবং প্রাপ্ত সব আর্টিকেলের শিরোনাম, লেখক, সাল ও ক্লিকযোগ্য লিংক তালিকা আকারে দেবে।
 2. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
 3. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
 4. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
@@ -387,7 +393,7 @@ agent_instruction = """
 7. 'search_live_web': সাম্প্রতিক সাধারণ খবর বা তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
 8. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
 
-গাণিতিক প্রতীক লেখার সময় অবশ্যই '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
+গাণিতিক প্রতীক লেখার সময় '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
 """
 
 # API Key যাচাই ও ক্লায়েন্ট সেটআপ
@@ -439,4 +445,209 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_docx = []
         with st.spinner("এজেন্ট আপনার নির্দেশ বুঝছে ও টুল চালাচ্ছে..."):
             reply = ""
-            for attempt in range(1,
+            for attempt in range(1, 4):
+                try:
+                    response = st.session_state.chat.send_message(payload)
+                    reply = response.text
+                    break
+                except errors.ServerError:
+                    if attempt < 3:
+                        time.sleep(2)
+                    else:
+                        reply = (
+                            "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে। "
+                            "কয়েক সেকেন্ড পর আবার চেষ্টা করুন।"
+                        )
+
+        used_tools = list(st.session_state.current_tools)
+        drawn_images = list(st.session_state.current_images)
+        created_docx = list(st.session_state.current_docx)
+
+        for t in used_tools:
+            st.info(t)
+        for img_path in drawn_images:
+            if os.path.exists(img_path):
+                st.image(img_path, width=480)
+
+        st.markdown(reply)
+        for d_idx, doc_path in enumerate(created_docx):
+            if os.path.exists(doc_path):
+                with open(doc_path, "rb") as f:
+                    st.download_button(
+                        label=f"📥 Word ফাইল ডাউনলোড করুন ({doc_path})",
+                        data=f.read(),
+                        file_name=doc_path,
+                        mime=(
+                            "application/vnd.openxmlformats-officedocument"
+                            ".wordprocessingml.document"
+                        ),
+                        key=(
+                            f"live_dl_{len(st.session_state.messages)}"
+                            f"_{d_idx}_{doc_path}"
+                        ),
+                    )
+
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": reply,
+                "tools": used_tools,
+                "images": drawn_images,
+                "docx_files": created_docx,
+            }
+        )
+
+        if any(
+            "সংরক্ষণ টুল" in t or "Word এক্সপোর্ট টুল" in t
+            for t in used_tools
+        ):
+            st.rerun()
+
+
+# --- বাম পাশের সাইডবার ---
+with st.sidebar:
+    if st.session_state.get("uploaded_doc_name"):
+        st.header("📎 সক্রিয় ডকুমেন্ট")
+        doc_n = st.session_state["uploaded_doc_name"]
+        doc_c = len(st.session_state.get("uploaded_doc_text", ""))
+        doc_m = st.session_state.get("uploaded_doc_mode", "")
+        st.success(f"{doc_n} ({doc_c} অক্ষর • {doc_m})")
+        st.divider()
+
+    st.header("🧠 এজেন্টের স্থায়ী মেমোরি")
+    saved_notes = load_notes()
+    for k, v in saved_notes.items():
+        with st.expander(f"📌 {k}"):
+            st.write(v)
+
+    latest_docx = st.session_state.get("latest_docx")
+    if latest_docx and os.path.exists(latest_docx):
+        st.divider()
+        with open(latest_docx, "rb") as f:
+            st.download_button(
+                label=f"📥 সর্বশেষ ফাইল: {latest_docx}",
+                data=f.read(),
+                file_name=latest_docx,
+                mime=(
+                    "application/vnd.openxmlformats-officedocument"
+                    ".wordprocessingml.document"
+                ),
+                key="sidebar_docx_dl",
+                use_container_width=True,
+            )
+
+    st.divider()
+    if st.button("🔄 নতুন সেশন শুরু করুন", use_container_width=True):
+        st.session_state.messages = []
+        for key in [
+            "chat",
+            "uploaded_doc_name",
+            "uploaded_doc_text",
+            "uploaded_doc_mode",
+            "latest_image",
+        ]:
+            st.session_state.pop(key, None)
+        st.rerun()
+
+# --- মূল চ্যাট ইন্টারফেস ---
+st.title("🤖 StudyRoom Agentic AI")
+st.caption(
+    "ভয়েস কমান্ড • একাডেমিক রিসার্চ • ডকুমেন্ট বিশ্লেষণ (OCR) • "
+    "চিত্র অঙ্কন • Word এক্সপোর্ট"
+)
+
+for idx, msg in enumerate(st.session_state.messages):
+    with st.chat_message(msg["role"]):
+        for t in msg.get("tools", []):
+            st.info(t)
+        for img_path in msg.get("images", []):
+            if os.path.exists(img_path):
+                st.image(img_path, width=480)
+        st.markdown(msg["content"])
+        for d_idx, doc_path in enumerate(msg.get("docx_files", [])):
+            if os.path.exists(doc_path):
+                with open(doc_path, "rb") as f:
+                    st.download_button(
+                        label=f"📥 Word ফাইল ডাউনলোড করুন ({doc_path})",
+                        data=f.read(),
+                        file_name=doc_path,
+                        mime=(
+                            "application/vnd.openxmlformats-officedocument"
+                            ".wordprocessingml.document"
+                        ),
+                        key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
+                    )
+
+# --- নিচের একক পিল বার (+ ফাইল, টেক্সট ও মাইক্রোফোন একসাথে) ---
+chat_params = inspect.signature(st.chat_input).parameters
+input_kwargs = {"placeholder": "StudyRoom Agent-কে জিজ্ঞাসা করুন..."}
+if "accept_file" in chat_params:
+    input_kwargs["accept_file"] = True
+    input_kwargs["file_type"] = ["pdf", "docx"]
+if "accept_audio" in chat_params:
+    input_kwargs["accept_audio"] = True
+
+submission = st.chat_input(**input_kwargs)
+
+if submission:
+    if isinstance(submission, str):
+        user_text = submission.strip()
+        attached_files = []
+        recorded_audio = None
+    else:
+        user_text = (getattr(submission, "text", "") or "").strip()
+        attached_files = getattr(submission, "files", None) or []
+        recorded_audio = getattr(submission, "audio", None)
+
+    # ১. যদি '+' বাটন থেকে PDF বা Word ফাইল যুক্ত করা হয়
+    if attached_files:
+        up_file = attached_files[0]
+        with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
+            extracted, mode = extract_document_text(
+                up_file, st.session_state.client
+            )
+            st.session_state["uploaded_doc_name"] = up_file.name
+            st.session_state["uploaded_doc_text"] = extracted
+            st.session_state["uploaded_doc_mode"] = mode
+
+        if not user_text and not recorded_audio:
+            char_len = len(extracted)
+            info_msg = (
+                f"📎 ফাইল লোড হয়েছে: **{up_file.name}** "
+                f"({char_len} অক্ষর • {mode})\n\n"
+                "এখন এই ফাইল সম্পর্কে প্রশ্ন লিখুন বা মাইক্রোফোনে বলুন।"
+            )
+            st.session_state.messages.append(
+                {"role": "assistant", "content": info_msg}
+            )
+            st.rerun()
+
+    # ২. যদি মাইক্রোফোন দিয়ে ভয়েস কমান্ড দেওয়া হয়
+    if recorded_audio is not None:
+        audio_bytes = recorded_audio.getvalue()
+        if audio_bytes:
+            voice_instruction = (
+                "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো। তিনি কী জানতে "
+                "চেয়েছেন বা কী কাজ করতে বলেছেন তা বুঝে প্রয়োজনীয় টুল "
+                "চালিয়ে বাংলায় উত্তর দাও। উত্তরের শুরুতে এক লাইনে উল্লেখ "
+                "করো তুমি কী নির্দেশ শুনেছ।"
+            )
+            if user_text:
+                voice_instruction += f"\nসাথে লিখিত বার্তা: {user_text}"
+            voice_payload = [
+                types.Part.from_bytes(
+                    data=audio_bytes,
+                    mime_type=recorded_audio.type or "audio/wav",
+                ),
+                voice_instruction,
+            ]
+            label_text = (
+                f"🎙️ *[ভয়েস কমান্ড]* {user_text}".strip()
+                if user_text
+                else "🎙️ *[ভয়েস কমান্ড পাঠানো হয়েছে]*"
+            )
+            run_agent_turn(voice_payload, label_text)
+
+    # ৩. যদি শুধু লিখিত নির্দেশ দেওয়া হয়
+    elif user_text:
+        run_agent_turn(user_text, user_text)
