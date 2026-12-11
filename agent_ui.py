@@ -1,17 +1,23 @@
+import asyncio
+import concurrent.futures
 from datetime import datetime
+from email.message import EmailMessage
 import inspect
 import io
 import json
 import math
 import os
 import re
+import smtplib
 import time
 import urllib.parse
 import urllib.request
+import edge_tts
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import streamlit as st
+import streamlit.components.v1 as components
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt
@@ -43,17 +49,17 @@ st.markdown(
 )
 
 NOTES_FILE = "study_notes.json"
+load_dotenv()
 
 
-def get_api_key() -> str:
-    """Streamlit Cloud Secrets বা .env থেকে নিরাপদে API Key আনে।"""
+def get_secret(key_name: str) -> str:
+    """Streamlit Cloud Secrets বা .env থেকে নিরাপদে তথ্য আনে।"""
     try:
-        if "GEMINI_API_KEY" in st.secrets:
-            return st.secrets["GEMINI_API_KEY"]
+        if key_name in st.secrets:
+            return str(st.secrets[key_name]).strip()
     except Exception:
         pass
-    load_dotenv()
-    return os.getenv("GEMINI_API_KEY", "")
+    return os.getenv(key_name, "").strip()
 
 
 def load_notes() -> dict:
@@ -78,6 +84,63 @@ def load_notes() -> dict:
 def log_tool(msg: str):
     if "current_tools" in st.session_state:
         st.session_state.current_tools.append(msg)
+
+
+# --- এজেন্টের কণ্ঠস্বর (Text-to-Speech) ফাংশন ---
+
+def clean_text_for_speech(raw_text: str) -> str:
+    """উচ্চারণের সুবিধার্থে মার্কডাউন ও URL পরিষ্কার করে।"""
+    text = re.sub(r"```[\s\S]*?```", " কোড স্ক্রিনে দেওয়া হয়েছে। ", raw_text)
+    text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[*#`$>_~]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:1200]
+
+
+async def _synthesize_edge_tts(text: str, voice: str, out_path: str):
+    communicate = edge_tts.Communicate(text, voice)
+    await communicate.save(out_path)
+
+
+def generate_voice_reply(text: str, voice: str) -> bytes | None:
+    """বাংলা টেক্সটকে প্রাকৃতিক কণ্ঠস্বরে (MP3) রূপান্তর করে।"""
+    clean_txt = clean_text_for_speech(text)
+    if not clean_txt:
+        return None
+    tmp_mp3 = f"tts_{int(time.time() * 1000)}.mp3"
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                pool.submit(
+                    asyncio.run,
+                    _synthesize_edge_tts(clean_txt, voice, tmp_mp3),
+                ).result(timeout=20)
+        else:
+            asyncio.run(_synthesize_edge_tts(clean_txt, voice, tmp_mp3))
+
+        if os.path.exists(tmp_mp3):
+            with open(tmp_mp3, "rb") as f:
+                audio_data = f.read()
+            os.remove(tmp_mp3)
+            return audio_data
+    except Exception:
+        if os.path.exists(tmp_mp3):
+            os.remove(tmp_mp3)
+    return None
+
+
+def render_audio_player(audio_bytes: bytes, autoplay: bool = False):
+    audio_params = inspect.signature(st.audio).parameters
+    kwargs = {"format": "audio/mp3"}
+    if autoplay and "autoplay" in audio_params:
+        kwargs["autoplay"] = True
+    st.audio(audio_bytes, **kwargs)
 
 
 def extract_document_text(uploaded_file, client) -> tuple[str, str]:
@@ -132,6 +195,101 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
 
 
 # --- এজেন্টের কাস্টম টুলসমূহ ---
+
+def draft_and_send_email(
+    recipient_email: str,
+    subject: str,
+    body: str,
+    confirm_send: bool = False,
+) -> str:
+    """ইমেল লেখে (confirm_send=False) এবং ব্যবহারকারীর সম্মতি পেলে
+    Gmail SMTP দিয়ে সরাসরি ইমেল পাঠিয়ে দেয় (confirm_send=True)।
+    """
+    draft_info = {
+        "to": recipient_email.strip(),
+        "subject": subject.strip(),
+        "body": body.strip(),
+        "sent": False,
+    }
+
+    if not confirm_send:
+        log_tool(
+            f"✉️ ইমেল খসড়া টুল: '{recipient_email}'-এর জন্য ইমেল সাজানো হয়েছে"
+        )
+        if "current_emails" in st.session_state:
+            st.session_state.current_emails.append(draft_info)
+        return (
+            "ইমেলের খসড়া (Draft) প্রস্তুত করে স্ক্রিনে দেখানো হয়েছে। "
+            "এখন ব্যবহারকারীকে জিজ্ঞাসা করো তিনি ইমেলটি পাঠাতে চান কি না। "
+            "তিনি হ্যাঁ বললে confirm_send=True দিয়ে আবার এই টুল চালাবে।"
+        )
+
+    gmail_user = get_secret("GMAIL_USER")
+    gmail_pass = get_secret("GMAIL_APP_PASSWORD").replace(" ", "")
+
+    if not gmail_user or not gmail_pass:
+        if "current_emails" in st.session_state:
+            st.session_state.current_emails.append(draft_info)
+        return (
+            "ইমেল পাঠানোর জন্য Streamlit Secrets-এ `GMAIL_USER` এবং "
+            "`GMAIL_APP_PASSWORD` সেট করা নেই। খসড়াটি স্ক্রিনে রাখা হয়েছে।"
+        )
+
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject.strip()
+        msg["From"] = gmail_user
+        msg["To"] = recipient_email.strip()
+        msg.set_content(body.strip())
+
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+            smtp.login(gmail_user, gmail_pass)
+            smtp.send_message(msg)
+
+        draft_info["sent"] = True
+        log_tool(
+            f"📤 ইমেল প্রেরণ টুল: '{recipient_email}'-এ ইমেল পাঠানো হয়েছে"
+        )
+        if "current_emails" in st.session_state:
+            st.session_state.current_emails.append(draft_info)
+        return f"'{recipient_email}' ঠিকানায় ইমেলটি সফলভাবে পাঠানো হয়েছে।"
+    except Exception as e:
+        if "current_emails" in st.session_state:
+            st.session_state.current_emails.append(draft_info)
+        return f"ইমেল পাঠাতে ত্রুটি হয়েছে: {str(e)}"
+
+
+def build_website(
+    html_code: str,
+    filename: str = "website.html",
+    title: str = "StudyRoom Web Page",
+) -> str:
+    """সম্পূর্ণ HTML5, CSS ও JavaScript দিয়ে একটি রেসপনসিভ ওয়েবসাইট
+    তৈরি করে, চ্যাট বক্সে লাইভ প্রিভিউ দেখায় এবং .html ফাইল সেভ করে।
+    """
+    clean_name = re.sub(r"[^\w\-_\.]", "_", filename).strip()
+    if not clean_name.endswith(".html"):
+        clean_name += ".html"
+
+    with open(clean_name, "w", encoding="utf-8") as f:
+        f.write(html_code)
+
+    site_data = {
+        "filename": clean_name,
+        "title": title,
+        "html": html_code,
+    }
+    log_tool(
+        f"🌐 ওয়েবসাইট নির্মাতা টুল: '{clean_name}' তৈরি ও লাইভ করা হয়েছে"
+    )
+    if "current_websites" in st.session_state:
+        st.session_state.current_websites.append(site_data)
+    st.session_state["latest_website"] = site_data
+    return (
+        f"'{title}' ({clean_name}) ওয়েবসাইটটি তৈরি হয়েছে এবং "
+        "স্ক্রিনে লাইভ প্রিভিউ ও ডাউনলোড বাটন যুক্ত করা হয়েছে।"
+    )
+
 
 def save_study_note(topic: str, content: str) -> str:
     """নতুন কোনো বিষয় বা টপিকের নোট স্থায়ীভাবে ফাইলে সংরক্ষণ করে।"""
@@ -369,8 +527,8 @@ def search_live_web(query: str) -> str:
         except errors.ClientError as e:
             if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                 return (
-                    "Google Search Grounding-এর ফ্রি টিয়ার কোটা সীমা সাময়িকভাবে পূর্ণ হয়েছে। "
-                    "গবেষণা প্রবন্ধ খুঁজতে হলে 'search_academic_articles' টুল ব্যবহার করো।"
+                    "Google Search Grounding-এর ফ্রি টিয়ার কোটা সীমা পূর্ণ হয়েছে। "
+                    "গবেষণা প্রবন্ধ খুঁজতে 'search_academic_articles' টুল ব্যবহার করো।"
                 )
             return f"সার্চ অনুরোধে ত্রুটি: {str(e)}"
         except errors.ServerError:
@@ -381,23 +539,25 @@ def search_live_web(query: str) -> str:
 
 
 agent_instruction = """
-তুমি একজন বুদ্ধিমান শিক্ষা ও গবেষণা সহকারী এজেন্ট (StudyRoom Agent)।
-ব্যবহারকারী লিখে অথবা ভয়েস রেকর্ডিংয়ের মাধ্যমে নির্দেশ দিতে পারেন।
-তোমার কাছে ৮টি বিশেষ টুল রয়েছে:
-1. 'search_academic_articles': Google Scholar বা যেকোনো একাডেমিক বিষয়ের পিয়ার-রিভিউড গবেষণা প্রবন্ধ (Article/Paper), লেখক, প্রকাশের সাল ও সরাসরি DOI লিংক খুঁজে বের করতে। গবেষণাপত্র বা আর্টিকেলের লিংক চাইলে এই টুলটি ব্যবহার করবে এবং প্রাপ্ত সব আর্টিকেলের শিরোনাম, লেখক, সাল ও ক্লিকযোগ্য লিংক তালিকা আকারে দেবে।
-2. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
-3. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
-4. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
-5. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
-6. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
-7. 'search_live_web': সাম্প্রতিক সাধারণ খবর বা তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
-8. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
+তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
+ব্যবহারকারী তোমাকে লিখে বা সরাসরি মাইক্রোফোনে কথা বলে নির্দেশ দিতে পারেন।
+তোমার কাছে ১০টি বিশেষ টুল রয়েছে:
+1. 'draft_and_send_email': ইমেল লিখতে ও পাঠাতে। ব্যবহারকারী ইমেল লিখতে বা পাঠাতে বললে প্রথমে confirm_send=False দিয়ে খসড়া তৈরি করবে এবং পাঠানোর অনুমতি চাইবে। ব্যবহারকারী 'হ্যাঁ' বা 'পাঠিয়ে দাও' বললে confirm_send=True দিয়ে ইমেলটি পাঠাবে।
+2. 'build_website': যেকোনো ওয়েবসাইট, ল্যান্ডিং পেজ বা ওয়েব অ্যাপ তৈরি করতে। আধুনিক রেসপনসিভ CSS ও JavaScript সহ সম্পূর্ণ একক HTML5 কোড লিখে এই টুলটি চালাবে (চ্যাটে বিশাল কোড পেস্ট করার দরকার নেই, প্রিভিউ স্ক্রিনে দেখা যাবে)।
+3. 'search_academic_articles': পিয়ার-রিভিউড গবেষণা প্রবন্ধ ও DOI লিংক খুঁজতে।
+4. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
+5. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
+6. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
+7. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
+8. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
+9. 'search_live_web': সাম্প্রতিক সাধারণ খবর বা তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
+10. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
 
 গাণিতিক প্রতীক লেখার সময় '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
 """
 
 # API Key যাচাই ও ক্লায়েন্ট সেটআপ
-api_key = get_api_key()
+api_key = get_secret("GEMINI_API_KEY")
 if not api_key:
     st.error(
         "⚠️ GEMINI_API_KEY পাওয়া যায়নি! "
@@ -414,6 +574,8 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                draft_and_send_email,
+                build_website,
                 search_academic_articles,
                 save_study_note,
                 search_study_notes,
@@ -431,7 +593,41 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
-def run_agent_turn(payload, display_user_text: str):
+def render_email_cards(email_list: list):
+    for em in email_list:
+        status = (
+            "✅ পাঠানো হয়েছে (Sent)"
+            if em.get("sent")
+            else "📝 ইমেল খসড়া (Draft — পাঠানোর অপেক্ষায়)"
+        )
+        with st.container(border=True):
+            st.caption(status)
+            st.markdown(f"**প্রাপক (To):** `{em.get('to', '')}`")
+            st.markdown(f"**বিষয় (Subject):** {em.get('subject', '')}")
+            st.divider()
+            st.text(em.get("body", ""))
+
+
+def render_website_previews(site_list: list, key_prefix: str):
+    for idx, site in enumerate(site_list):
+        with st.container(border=True):
+            st.subheader(f"🌐 {site.get('title', 'Web Preview')}")
+            components.html(site.get("html", ""), height=500, scrolling=True)
+            st.download_button(
+                label=f"📥 ওয়েবসাইট ডাউনলোড করুন ({site.get('filename', 'site.html')})",
+                data=site.get("html", "").encode("utf-8"),
+                file_name=site.get("filename", "website.html"),
+                mime="text/html",
+                key=f"{key_prefix}_web_{idx}_{site.get('filename')}",
+            )
+
+
+def run_agent_turn(
+    payload,
+    display_user_text: str,
+    speak_reply: bool = True,
+    voice_name: str = "bn-BD-NabanitaNeural",
+):
     """টেক্সট বা ভয়েস উভয় ইনপুট প্রক্রিয়াকরণের সাধারণ ফাংশন।"""
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -443,6 +639,9 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_tools = []
         st.session_state.current_images = []
         st.session_state.current_docx = []
+        st.session_state.current_emails = []
+        st.session_state.current_websites = []
+
         with st.spinner("এজেন্ট আপনার নির্দেশ বুঝছে ও টুল চালাচ্ছে..."):
             reply = ""
             for attempt in range(1, 4):
@@ -462,14 +661,29 @@ def run_agent_turn(payload, display_user_text: str):
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
         created_docx = list(st.session_state.current_docx)
+        created_emails = list(st.session_state.current_emails)
+        created_websites = list(st.session_state.current_websites)
 
         for t in used_tools:
             st.info(t)
+        if created_emails:
+            render_email_cards(created_emails)
+        if created_websites:
+            render_website_previews(
+                created_websites, f"live_{len(st.session_state.messages)}"
+            )
         for img_path in drawn_images:
             if os.path.exists(img_path):
                 st.image(img_path, width=480)
 
         st.markdown(reply)
+
+        tts_bytes = None
+        if speak_reply and reply:
+            tts_bytes = generate_voice_reply(reply, voice_name)
+            if tts_bytes:
+                render_audio_player(tts_bytes, autoplay=True)
+
         for d_idx, doc_path in enumerate(created_docx):
             if os.path.exists(doc_path):
                 with open(doc_path, "rb") as f:
@@ -494,6 +708,9 @@ def run_agent_turn(payload, display_user_text: str):
                 "tools": used_tools,
                 "images": drawn_images,
                 "docx_files": created_docx,
+                "emails": created_emails,
+                "websites": created_websites,
+                "tts_bytes": tts_bytes,
             }
         )
 
@@ -506,6 +723,17 @@ def run_agent_turn(payload, display_user_text: str):
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
+    st.header("🔊 ভয়েস সেটিংস")
+    enable_tts = st.toggle("এজেন্ট মুখে উত্তর দেবে (Voice Reply)", value=True)
+    voice_choice = st.selectbox(
+        "এজেন্টের কণ্ঠস্বর",
+        options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
+        format_func=lambda v: (
+            "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
+        ),
+    )
+
+    st.divider()
     if st.session_state.get("uploaded_doc_name"):
         st.header("📎 সক্রিয় ডকুমেন্ট")
         doc_n = st.session_state["uploaded_doc_name"]
@@ -525,7 +753,7 @@ with st.sidebar:
         st.divider()
         with open(latest_docx, "rb") as f:
             st.download_button(
-                label=f"📥 সর্বশেষ ফাইল: {latest_docx}",
+                label=f"📥 সর্বশেষ Word: {latest_docx}",
                 data=f.read(),
                 file_name=latest_docx,
                 mime=(
@@ -545,6 +773,7 @@ with st.sidebar:
             "uploaded_doc_text",
             "uploaded_doc_mode",
             "latest_image",
+            "latest_website",
         ]:
             st.session_state.pop(key, None)
         st.rerun()
@@ -552,18 +781,24 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • একাডেমিক রিসার্চ • ডকুমেন্ট বিশ্লেষণ (OCR) • "
-    "চিত্র অঙ্কন • Word এক্সপোর্ট"
+    "ভয়েস কমান্ড • মুখে উত্তর • ইমেল অটোমেশন • "
+    "ওয়েবসাইট নির্মাতা • একাডেমিক রিসার্চ • OCR"
 )
 
 for idx, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
         for t in msg.get("tools", []):
             st.info(t)
+        if msg.get("emails"):
+            render_email_cards(msg["emails"])
+        if msg.get("websites"):
+            render_website_previews(msg["websites"], f"hist_{idx}")
         for img_path in msg.get("images", []):
             if os.path.exists(img_path):
                 st.image(img_path, width=480)
         st.markdown(msg["content"])
+        if msg.get("tts_bytes"):
+            render_audio_player(msg["tts_bytes"], autoplay=False)
         for d_idx, doc_path in enumerate(msg.get("docx_files", [])):
             if os.path.exists(doc_path):
                 with open(doc_path, "rb") as f:
@@ -599,7 +834,6 @@ if submission:
         attached_files = getattr(submission, "files", None) or []
         recorded_audio = getattr(submission, "audio", None)
 
-    # ১. যদি '+' বাটন থেকে PDF বা Word ফাইল যুক্ত করা হয়
     if attached_files:
         up_file = attached_files[0]
         with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
@@ -622,7 +856,6 @@ if submission:
             )
             st.rerun()
 
-    # ২. যদি মাইক্রোফোন দিয়ে ভয়েস কমান্ড দেওয়া হয়
     if recorded_audio is not None:
         audio_bytes = recorded_audio.getvalue()
         if audio_bytes:
@@ -646,8 +879,17 @@ if submission:
                 if user_text
                 else "🎙️ *[ভয়েস কমান্ড পাঠানো হয়েছে]*"
             )
-            run_agent_turn(voice_payload, label_text)
+            run_agent_turn(
+                voice_payload,
+                label_text,
+                speak_reply=enable_tts,
+                voice_name=voice_choice,
+            )
 
-    # ৩. যদি শুধু লিখিত নির্দেশ দেওয়া হয়
     elif user_text:
-        run_agent_turn(user_text, user_text)
+        run_agent_turn(
+            user_text,
+            user_text,
+            speak_reply=enable_tts,
+            voice_name=voice_choice,
+        )
