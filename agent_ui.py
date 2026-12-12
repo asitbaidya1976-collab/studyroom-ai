@@ -104,7 +104,127 @@ def log_tool(msg: str):
         st.session_state.current_tools.append(msg)
 
 
-# --- এজেন্টের কণ্ঠস্বর (Text-to-Speech) ফাংশন ---
+# --- ইউটিউব গান অনুসন্ধান ও প্লেয়ার ফাংশন ---
+
+def _find_youtube_video(query: str) -> tuple[str | None, str]:
+    """ইউটিউব থেকে গানের Video ID ও শিরোনাম খুঁজে বের করে।"""
+    q_lower = query.lower()
+    search_term = (
+        query
+        if ("song" in q_lower or "music" in q_lower or "গান" in query)
+        else f"{query} song"
+    )
+    encoded_q = urllib.parse.quote(search_term)
+    search_url = f"https://www.youtube.com/results?search_query={encoded_q}"
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+        "Cookie": "CONSENT=YES+1",
+    }
+
+    try:
+        req = urllib.request.Request(search_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+
+        match = re.search(r"var ytInitialData = (\{.*?\});</script>", html)
+        if match:
+            data = json.loads(match.group(1))
+            sections = (
+                data.get("contents", {})
+                .get("twoColumnSearchResultsRenderer", {})
+                .get("primaryContents", {})
+                .get("sectionListRenderer", {})
+                .get("contents", [])
+            )
+            for section in sections:
+                items = (
+                    section.get("itemSectionRenderer", {}).get("contents", [])
+                )
+                for item in items:
+                    vr = item.get("videoRenderer")
+                    if vr and vr.get("videoId"):
+                        vid = vr["videoId"]
+                        runs = vr.get("title", {}).get("runs", [])
+                        vtitle = (
+                            runs[0].get("text", query) if runs else query
+                        )
+                        return vid, vtitle
+
+        id_match = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+        if id_match:
+            return id_match.group(1), query
+    except Exception:
+        pass
+
+    # ব্যাকআপ: Google Search Grounding দিয়ে ইউটিউব লিংক খোঁজা
+    try:
+        client = st.session_state.client
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=f"Find one YouTube watch URL for: {search_term}",
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.1,
+            ),
+        )
+        raw = res.text or ""
+        url_match = re.search(
+            r"(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_-]{11})",
+            raw,
+        )
+        if url_match:
+            return url_match.group(1), query
+    except Exception:
+        pass
+
+    return None, query
+
+
+def render_video_players(video_list: list, autoplay: bool = False):
+    video_params = inspect.signature(st.video).parameters
+    kwargs = {}
+    if autoplay and "autoplay" in video_params:
+        kwargs["autoplay"] = True
+
+    for vid_item in video_list:
+        url = vid_item.get("url", "")
+        title = vid_item.get("title", "YouTube Song")
+        if url:
+            st.caption(f"🎶 **{title}** — [YouTube-এ সরাসরি খুলুন]({url})")
+            st.video(url, **kwargs)
+
+
+# --- এজেন্টের কাস্টম টুলসমূহ ---
+
+def play_youtube_song(song_query: str) -> str:
+    """ব্যবহারকারী ইউটিউব থেকে কোনো গান, গজল, সুর বা ভিডিও চালাতে বা
+    শোনাতে বললে ইউটিউব থেকে গানটি খুঁজে চ্যাট স্ক্রিনে চালিয়ে দেয়।
+    """
+    vid, vtitle = _find_youtube_video(song_query)
+    if not vid:
+        return (
+            f"দুঃখিত, '{song_query}' গানটি ইউটিউবে খুঁজে পাওয়া যায়নি। "
+            "গানের বা শিল্পীর নাম আরেকটু স্পষ্ট করে বলুন।"
+        )
+
+    yt_url = f"https://www.youtube.com/watch?v={vid}"
+    log_tool(f"🎵 ইউটিউব প্লেয়ার টুল: '{vtitle}' চালানো হচ্ছে")
+    if "current_videos" in st.session_state:
+        st.session_state.current_videos.append(
+            {"url": yt_url, "title": vtitle}
+        )
+    return (
+        f"'{vtitle}' গানটি ইউটিউব প্লেয়ারে চালু করা হয়েছে ({yt_url})। "
+        "ব্যবহারকারীকে সংক্ষেপে জানাও গানটি চালানো হচ্ছে। "
+        "এই উত্তরের সাথে read_aloud টুল চালাবে না যাতে গানের শব্দের সাথে মিশে না যায়।"
+    )
+
 
 def clean_text_for_speech(raw_text: str) -> str:
     """উচ্চারণের সুবিধার্থে মার্কডাউন ও URL পরিষ্কার করে।"""
@@ -239,12 +359,9 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
     return "", "অসমর্থিত ফাইল"
 
 
-# --- এজেন্টের কাস্টম টুলসমূহ ---
-
 def read_aloud(text_to_read: str = "") -> str:
-    """ব্যবহারকারী যখন 'যা লেখা হয়েছে তা পড়', 'পড়ে শোনাও' বা কোনো লেখা
-    পড়ে শোনাতে বলেন, তখন এই টুলটি চালিয়ে লেখাটি বাংলা কণ্ঠে পড়ে শোনানো হয়।
-    text_to_read ফাঁকা রাখলে সর্বশেষ উত্তরের লেখাটি স্বয়ংক্রিয়ভাবে পড়া হবে।
+    """ব্যবহারকারী যখন 'যা লেখা হয়েছে তা পড়' বা 'পড়ে শোনাও' বলেন,
+    তখন লেখাটি বাংলা কণ্ঠে পড়ে শোনানো হয়।
     """
     target_text = (text_to_read or "").strip()
     if not target_text:
@@ -260,7 +377,7 @@ def read_aloud(text_to_read: str = "") -> str:
         log_tool("🔊 ভয়েস রিডার টুল: লেখাটি পড়ে শোনানো হচ্ছে")
         return (
             "লেখাটি অডিও আকারে প্লে করা হয়েছে। "
-            "উত্তরে পুরো লেখাটি আবার লেখার দরকার নেই, শুধু সংক্ষেপে জানাও পড়ে শোনানো হচ্ছে।"
+            "উত্তরে পুরো লেখাটি আবার লেখার দরকার নেই।"
         )
     return "অডিও তৈরি করতে সাময়িক সমস্যা হয়েছে।"
 
@@ -614,18 +731,19 @@ agent_instruction = """
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা আলাদা করে পুনরাবৃত্তি করবে না।
 - ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
 
-তোমার ১১টি টুল রয়েছে:
-1. 'read_aloud': ব্যবহারকারী যখন "যা লেখা হয়েছে তা পড়" বা কোনো লেখা পড়ে শোনাতে বলেন তখন অডিওতে পড়ে শোনাতে (আগের লেখা পড়তে text_to_read ফাঁকা রাখবে)।
-2. 'draft_and_send_email': ইমেল লিখতে (confirm_send=False) এবং অনুমতি পেলে পাঠাতে (confirm_send=True)।
-3. 'build_website': সম্পূর্ণ রেসপনসিভ একক HTML5 ওয়েবসাইট তৈরি করে লাইভ প্রিভিউ দেখাতে।
-4. 'search_academic_articles': পিয়ার-রিভিউড গবেষণা প্রবন্ধ ও DOI লিংক খুঁজতে।
-5. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
-6. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
-7. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
-8. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
-9. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
-10. 'search_live_web': সাম্প্রতিক সাধারণ তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
-11. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
+তোমার ১২টি টুল রয়েছে:
+1. 'play_youtube_song': ব্যবহারকারী ইউটিউব থেকে কোনো গান, গজল, সুর বা ভিডিও চালাতে বা শোনাতে বললে ইউটিউব থেকে গানটি খুঁজে প্লেয়ারে চালিয়ে দিতে।
+2. 'read_aloud': ব্যবহারকারী যখন "যা লেখা হয়েছে তা পড়" বা কোনো লেখা পড়ে শোনাতে বলেন তখন অডিওতে পড়ে শোনাতে (আগের লেখা পড়তে text_to_read ফাঁকা রাখবে)।
+3. 'draft_and_send_email': ইমেল লিখতে (confirm_send=False) এবং অনুমতি পেলে পাঠাতে (confirm_send=True)।
+4. 'build_website': সম্পূর্ণ রেসপনসিভ একক HTML5 ওয়েবসাইট তৈরি করে লাইভ প্রিভিউ দেখাতে।
+5. 'search_academic_articles': পিয়ার-রিভিউড গবেষণা প্রবন্ধ ও DOI লিংক খুঁজতে।
+6. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
+7. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
+8. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
+9. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
+10. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
+11. 'search_live_web': সাম্প্রতিক সাধারণ তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
+12. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
 
 গাণিতিক প্রতীক লেখার সময় '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
 """
@@ -648,6 +766,7 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                play_youtube_song,
                 read_aloud,
                 draft_and_send_email,
                 build_website,
@@ -749,6 +868,7 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_docx = []
         st.session_state.current_emails = []
         st.session_state.current_websites = []
+        st.session_state.current_videos = []
         st.session_state.current_tts_bytes = None
 
         with st.spinner("কাজ চলছে..."):
@@ -772,10 +892,13 @@ def run_agent_turn(payload, display_user_text: str):
         created_docx = list(st.session_state.current_docx)
         created_emails = list(st.session_state.current_emails)
         created_websites = list(st.session_state.current_websites)
+        played_videos = list(st.session_state.current_videos)
         tts_bytes = st.session_state.get("current_tts_bytes")
 
         for t in used_tools:
             st.info(t)
+        if played_videos:
+            render_video_players(played_videos, autoplay=True)
         if created_emails:
             render_email_cards(created_emails)
         if created_websites:
@@ -788,7 +911,7 @@ def run_agent_turn(payload, display_user_text: str):
 
         st.markdown(reply)
 
-        if tts_bytes:
+        if tts_bytes and not played_videos:
             render_audio_player(tts_bytes, autoplay=True)
 
         for d_idx, doc_path in enumerate(created_docx):
@@ -817,6 +940,7 @@ def run_agent_turn(payload, display_user_text: str):
                 "docx_files": created_docx,
                 "emails": created_emails,
                 "websites": created_websites,
+                "videos": played_videos,
                 "tts_bytes": tts_bytes,
             }
         )
@@ -857,81 +981,4 @@ with st.sidebar:
             st.write(v)
 
     latest_docx = st.session_state.get("latest_docx")
-    if latest_docx and os.path.exists(latest_docx):
-        st.divider()
-        with open(latest_docx, "rb") as f:
-            st.download_button(
-                label=f"📥 সর্বশেষ Word: {latest_docx}",
-                data=f.read(),
-                file_name=latest_docx,
-                mime=(
-                    "application/vnd.openxmlformats-officedocument"
-                    ".wordprocessingml.document"
-                ),
-                key="sidebar_docx_dl",
-                use_container_width=True,
-            )
-
-    st.divider()
-    if st.button("🔄 নতুন সেশন শুরু করুন", use_container_width=True):
-        st.session_state.messages = []
-        for key in [
-            "chat",
-            "uploaded_doc_name",
-            "uploaded_doc_text",
-            "uploaded_doc_mode",
-            "latest_image",
-            "latest_website",
-        ]:
-            st.session_state.pop(key, None)
-        st.rerun()
-
-# --- মূল চ্যাট ইন্টারফেস ---
-st.title("🤖 StudyRoom Agentic AI")
-st.caption(
-    "ভয়েস কমান্ড • ইমেল অটোমেশন • ওয়েবসাইট নির্মাতা • "
-    "একাডেমিক রিসার্চ • OCR"
-)
-
-for idx, msg in enumerate(st.session_state.messages):
-    with st.chat_message(msg["role"]):
-        for t in msg.get("tools", []):
-            st.info(t)
-        if msg.get("emails"):
-            render_email_cards(msg["emails"])
-        if msg.get("websites"):
-            render_website_previews(msg["websites"], f"hist_{idx}")
-        for img_path in msg.get("images", []):
-            if os.path.exists(img_path):
-                st.image(img_path, width=480)
-        st.markdown(msg["content"])
-        if msg.get("tts_bytes"):
-            render_audio_player(msg["tts_bytes"], autoplay=False)
-        for d_idx, doc_path in enumerate(msg.get("docx_files", [])):
-            if os.path.exists(doc_path):
-                with open(doc_path, "rb") as f:
-                    st.download_button(
-                        label=f"📥 Word ফাইল ডাউনলোড করুন ({doc_path})",
-                        data=f.read(),
-                        file_name=doc_path,
-                        mime=(
-                            "application/vnd.openxmlformats-officedocument"
-                            ".wordprocessingml.document"
-                        ),
-                        key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
-                    )
-
-# --- নিচের মাঝ বরাবর ছোট একক পিল বার ---
-chat_params = inspect.signature(st.chat_input).parameters
-input_kwargs = {"placeholder": "StudyRoom Agent-কে জিজ্ঞাসা করুন..."}
-if "accept_file" in chat_params:
-    input_kwargs["accept_file"] = True
-    input_kwargs["file_type"] = ["pdf", "docx"]
-if "accept_audio" in chat_params:
-    input_kwargs["accept_audio"] = True
-
-submission = st.chat_input(**input_kwargs)
-
-if submission:
-    if isinstance(submission, str):
-        user_text = submission.strip()
+    if latest_docx
