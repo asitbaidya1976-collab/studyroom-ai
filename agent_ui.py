@@ -10,6 +10,7 @@ import os
 import re
 import smtplib
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import edge_tts
@@ -126,6 +127,232 @@ def load_contacts() -> dict:
 def log_tool(msg: str):
     if "current_tools" in st.session_state:
         st.session_state.current_tools.append(msg)
+
+
+# --- বাংলা ও ইংরেজি অধ্যায় নম্বর শনাক্তকরণ এবং সূচিপত্র তৈরি ---
+
+ORDINAL_TO_NUM = {
+    "প্রথম": 1, "১ম": 1, "এক": 1, "১": 1, "first": 1, "1st": 1, "1": 1, "i": 1,
+    "দ্বিতীয়": 2, "দ্বিতীয়": 2, "২য়": 2, "২য়": 2, "দুই": 2, "২": 2, "second": 2, "2nd": 2, "2": 2, "ii": 2,
+    "তৃতীয়": 3, "তৃতীয়": 3, "৩য়": 3, "৩য়": 3, "তিন": 3, "৩": 3, "third": 3, "3rd": 3, "3": 3, "iii": 3,
+    "চতুর্থ": 4, "৪র্থ": 4, "চার": 4, "৪": 4, "fourth": 4, "4th": 4, "4": 4, "iv": 4,
+    "পঞ্চম": 5, "৫ম": 5, "পাঁচ": 5, "৫": 5, "fifth": 5, "5th": 5, "5": 5, "v": 5,
+    "ষষ্ঠ": 6, "৬ষ্ঠ": 6, "ছয়": 6, "ছয়": 6, "৬": 6, "sixth": 6, "6th": 6, "6": 6, "vi": 6,
+    "সপ্তম": 7, "৭ম": 7, "সাত": 7, "৭": 7, "seventh": 7, "7th": 7, "7": 7, "vii": 7,
+    "অষ্টম": 8, "৮ম": 8, "আট": 8, "৮": 8, "eighth": 8, "8th": 8, "8": 8, "viii": 8,
+    "নবম": 9, "৯ম": 9, "নয়": 9, "নয়": 9, "৯": 9, "ninth": 9, "9th": 9, "9": 9, "ix": 9,
+    "দশম": 10, "১০ম": 10, "দশ": 10, "১০": 10, "tenth": 10, "10th": 10, "10": 10, "x": 10,
+    "একাদশ": 11, "১১শ": 11, "১১তম": 11, "১১": 11, "eleventh": 11, "11th": 11, "11": 11, "xi": 11,
+    "দ্বাদশ": 12, "১২শ": 12, "১২তম": 12, "১২": 12, "twelfth": 12, "12th": 12, "12": 12, "xii": 12,
+    "ত্রয়োদশ": 13, "ত্রয়োদশ": 13, "১৩শ": 13, "১৩তম": 13, "১৩": 13, "thirteenth": 13, "13th": 13, "13": 13,
+    "চতুর্দশ": 14, "১৪শ": 14, "১৪তম": 14, "১৪": 14, "fourteenth": 14, "14th": 14, "14": 14,
+    "পঞ্চদশ": 15, "১৫শ": 15, "১৫তম": 15, "১৫": 15, "fifteenth": 15, "15th": 15, "15": 15,
+    "ষোড়শ": 16, "ষোড়শ": 16, "১৬শ": 16, "১৬তম": 16, "১৬": 16, "16th": 16, "16": 16,
+    "সপ্তদশ": 17, "১৭শ": 17, "১৭তম": 17, "১৭": 17, "17th": 17, "17": 17,
+    "অষ্টাদশ": 18, "১৮শ": 18, "১৮তম": 18, "১৮": 18, "18th": 18, "18": 18,
+    "ঊনবিংশ": 19, "১৯শ": 19, "১৯তম": 19, "১৯": 19, "19th": 19, "19": 19,
+    "বিংশ": 20, "২০শ": 20, "২০তম": 20, "২০": 20, "20th": 20, "20": 20,
+}
+
+BN_ORDINAL_NAMES = {
+    1: "প্রথম অধ্যায়",
+    2: "দ্বিতীয় অধ্যায়",
+    3: "তৃতীয় অধ্যায়",
+    4: "চতুর্থ অধ্যায়",
+    5: "পঞ্চম অধ্যায়",
+    6: "ষষ্ঠ অধ্যায়",
+    7: "সপ্তম অধ্যায়",
+    8: "অষ্টম অধ্যায়",
+    9: "নবম অধ্যায়",
+    10: "দশম অধ্যায়",
+    11: "একাদশ অধ্যায়",
+    12: "দ্বাদশ অধ্যায়",
+    13: "ত্রয়োদশ অধ্যায়",
+    14: "চতুর্দশ অধ্যায়",
+    15: "পঞ্চদশ অধ্যায়",
+    16: "ষোড়শ অধ্যায়",
+    17: "সপ্তদশ অধ্যায়",
+    18: "অষ্টাদশ অধ্যায়",
+    19: "ঊনবিংশ অধ্যায়",
+    20: "বিংশ অধ্যায়",
+}
+
+_BN_DIGITS_MAP = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+
+def _parse_chapter_number(text: str) -> int | None:
+    """'প্রথম অধ্যায়', '২য় অধ্যায়', 'অধ্যায়-৩', 'Chapter 4' থেকে অধ্যায় সংখ্যা বের করে।"""
+    norm = unicodedata.normalize("NFC", (text or "").strip()).lower()
+    if not norm:
+        return None
+
+    # সরাসরি পূর্ণ সংখ্যা দিলে (যেমন "1" বা "২")
+    clean_num = norm.translate(_BN_DIGITS_MAP).strip()
+    if clean_num.isdigit():
+        return int(clean_num)
+
+    # অর্ডিনাল শব্দ খোঁজা
+    for token, num in ORDINAL_TO_NUM.items():
+        t_norm = unicodedata.normalize("NFC", token).lower()
+        if re.search(rf"(?:^|\s|[-–—:.]){re.escape(t_norm)}(?:$|\s|[-–—:.])", norm):
+            return num
+
+    # "অধ্যায় ৫" বা "Chapter 5" প্যাটার্ন
+    m = re.search(
+        r"(?:অধ্যায়|পরিচ্ছেদ|chapter|unit|module)\s*[-–—:.]?\s*([০-৯0-9]+)",
+        norm,
+    )
+    if m:
+        return int(m.group(1).translate(_BN_DIGITS_MAP))
+
+    return None
+
+
+def _detect_chapters_from_text_pages(pages_list: list[str]) -> list[dict]:
+    """টেক্সট PDF-এর সব পৃষ্ঠা স্ক্যান করে অধ্যায়সমূহ ও তাদের শুরু-শেষ পৃষ্ঠা বের করে।"""
+    total_pages = len(pages_list)
+    if total_pages == 0:
+        return []
+
+    ord_keys = sorted(ORDINAL_TO_NUM.keys(), key=len, reverse=True)
+    ord_pattern = "|".join(re.escape(unicodedata.normalize("NFC", k)) for k in ord_keys)
+
+    pat_before = re.compile(
+        rf"^\s*({ord_pattern})\s*(?:অধ্যায়|পরিচ্ছেদ)\s*[-–—:.]?\s*(.*)$",
+        re.IGNORECASE,
+    )
+    pat_after = re.compile(
+        rf"^\s*(?:অধ্যায়|পরিচ্ছেদ|Chapter|Unit)\s*[-–—:.]?\s*({ord_pattern})\s*[-–—:.]?\s*(.*)$",
+        re.IGNORECASE,
+    )
+
+    raw_hits = []
+    for p_idx, raw_txt in enumerate(pages_list, start=1):
+        norm_txt = unicodedata.normalize("NFC", raw_txt or "")
+        lines = [ln.strip() for ln in norm_txt.splitlines() if ln.strip()]
+        # পৃষ্ঠার প্রথম ১২ লাইনের মধ্যে অধ্যায়ের শিরোনাম খোঁজা
+        for l_idx, line in enumerate(lines[:12]):
+            if len(line) > 95:
+                continue
+            # সূচিপত্রের লাইন (শেষে ডট ও পৃষ্ঠা নম্বর থাকলে) বাদ দেওয়া
+            if re.search(r"[\.…]{3,}\s*[০-৯0-9]+\s*$", line):
+                continue
+
+            ch_num = None
+            ch_title = ""
+            m1 = pat_before.match(line)
+            if m1:
+                ch_num = _parse_chapter_number(m1.group(1))
+                ch_title = m1.group(2).strip(" -–—:.")
+            else:
+                m2 = pat_after.match(line)
+                if m2:
+                    ch_num = _parse_chapter_number(m2.group(1))
+                    ch_title = m2.group(2).strip(" -–—:.")
+
+            if ch_num and 1 <= ch_num <= 50:
+                if not ch_title and (l_idx + 1) < len(lines):
+                    next_ln = lines[l_idx + 1]
+                    if len(next_ln) <= 85 and not next_ln.isdigit():
+                        ch_title = next_ln
+                raw_hits.append(
+                    {
+                        "chapter_num": ch_num,
+                        "title": ch_title,
+                        "page": p_idx,
+                    }
+                )
+                break
+
+    if not raw_hits:
+        return []
+
+    # যদি সূচিপত্রেও একবার ও মূল বইয়ে একবার পাওয়া যায়, তবে মূল বইয়ের শেষেরটি রাখা
+    by_chapter: dict[int, dict] = {}
+    for hit in raw_hits:
+        cnum = hit["chapter_num"]
+        if cnum not in by_chapter or hit["page"] > by_chapter[cnum]["start_page"]:
+            label = BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}")
+            by_chapter[cnum] = {
+                "chapter_num": cnum,
+                "label": label,
+                "title": hit["title"],
+                "start_page": hit["page"],
+                "end_page": total_pages,
+            }
+
+    sorted_chapters = sorted(by_chapter.values(), key=lambda x: x["start_page"])
+    for idx in range(len(sorted_chapters) - 1):
+        next_start = sorted_chapters[idx + 1]["start_page"]
+        sorted_chapters[idx]["end_page"] = max(
+            sorted_chapters[idx]["start_page"], next_start - 1
+        )
+    if sorted_chapters:
+        sorted_chapters[-1]["end_page"] = total_pages
+
+    return sorted_chapters
+
+
+def _extract_toc_from_scanned_pdf(
+    raw_bytes: bytes, total_pages: int, client
+) -> list[dict]:
+    """স্ক্যান করা ২০০-৩০০ পৃষ্ঠার বইয়ের প্রথম ১০ পৃষ্ঠা থেকে সূচিপত্র (TOC) পড়ে অধ্যায় তালিকা বানায়।"""
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        writer = PdfWriter()
+        scan_limit = min(10, total_pages)
+        for idx in range(scan_limit):
+            writer.add_page(reader.pages[idx])
+        buf = io.BytesIO()
+        writer.write(buf)
+        toc_bytes = buf.getvalue()
+
+        prompt = (
+            "এই বইয়ের শুরুর পৃষ্ঠাগুলো থেকে সূচিপত্র (Table of Contents) খুঁজে বের করো। "
+            "প্রতিটি অধ্যায়ের ক্রম নম্বর (chapter_num: 1, 2, 3...), অধ্যায়ের শিরোনাম (title) "
+            "এবং PDF-এ অধ্যায়টি যে পৃষ্ঠা থেকে শুরু হয়েছে তার আনুমানিক পৃষ্ঠা নম্বর (start_page) "
+            "নিচের JSON ফরম্যাটে রিটার্ন করো (অন্য কোনো লেখা লিখবে না): "
+            '[{"chapter_num": 1, "title": "অধ্যায়ের নাম", "start_page": 1}]'
+        )
+        part = types.Part.from_bytes(
+            data=toc_bytes, mime_type="application/pdf"
+        )
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=[part, prompt],
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        raw_text = (res.text or "").strip()
+        json_match = re.search(r"\[.*\]", raw_text, re.DOTALL)
+        if not json_match:
+            return []
+
+        items = json.loads(json_match.group(0))
+        chapters = []
+        for item in items:
+            cnum = int(item.get("chapter_num", 0))
+            spage = int(item.get("start_page", 0))
+            if cnum >= 1 and 1 <= spage <= total_pages:
+                label = BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}")
+                chapters.append(
+                    {
+                        "chapter_num": cnum,
+                        "label": label,
+                        "title": str(item.get("title", "")).strip(),
+                        "start_page": spage,
+                        "end_page": total_pages,
+                    }
+                )
+
+        chapters.sort(key=lambda x: x["start_page"])
+        for idx in range(len(chapters) - 1):
+            chapters[idx]["end_page"] = max(
+                chapters[idx]["start_page"],
+                chapters[idx + 1]["start_page"] - 1,
+            )
+        return chapters
+    except Exception:
+        return []
 
 
 # --- ইউটিউব গান অনুসন্ধান ও প্লেয়ার ফাংশন ---
@@ -321,7 +548,7 @@ def _vision_ocr_bytes(
 
 
 def process_uploaded_file(uploaded_file, client) -> dict:
-    """PDF (পূর্ণ বই ও পৃষ্ঠাভিত্তিক), ছবি, Word (.docx) ও নমুনা Excel (.xlsx) লোড করে।"""
+    """২০০-৩০০ পৃষ্ঠার PDF বই (অধ্যায় ইনডেক্সিংসহ), ছবি, Word ও Excel লোড করে।"""
     file_bytes = uploaded_file.read()
     name = uploaded_file.name
     lower_name = name.lower()
@@ -333,13 +560,17 @@ def process_uploaded_file(uploaded_file, client) -> dict:
         pages_list = []
         non_empty_chars = 0
 
-        for idx, page in enumerate(reader.pages):
-            p_txt = (page.extract_text() or "").strip()
+        for page in reader.pages:
+            p_txt = unicodedata.normalize(
+                "NFC", (page.extract_text() or "").strip()
+            )
             pages_list.append(p_txt)
             non_empty_chars += len(p_txt)
 
         if non_empty_chars >= 40:
-            mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা"
+            chapters = _detect_chapters_from_text_pages(pages_list)
+            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+            mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
             preview_chunks = []
             char_sum = 0
             for idx, p_txt in enumerate(pages_list, start=1):
@@ -352,7 +583,11 @@ def process_uploaded_file(uploaded_file, client) -> dict:
                         break
             full_or_preview = "\n\n".join(preview_chunks)
         else:
-            mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা (পৃষ্ঠাভিত্তিক OCR)"
+            chapters = _extract_toc_from_scanned_pdf(
+                file_bytes, total_pages, client
+            )
+            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+            mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
             full_or_preview = ""
 
         return {
@@ -361,6 +596,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "mode": mode_label,
             "total_pages": total_pages,
             "pages": pages_list,
+            "chapters": chapters,
             "raw_bytes": file_bytes,
             "text": full_or_preview,
         }
@@ -387,6 +623,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "mode": "ছবি (Image OCR)",
             "total_pages": 1,
             "pages": [text_out],
+            "chapters": [],
             "raw_bytes": None,
             "text": text_out,
         }
@@ -412,6 +649,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "mode": "Word ডকুমেন্ট",
             "total_pages": 1,
             "pages": [combined],
+            "chapters": [],
             "raw_bytes": None,
             "text": combined,
         }
@@ -439,6 +677,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "mode": "Excel নমুনা/মডেল",
             "total_pages": len(wb.sheetnames),
             "pages": [combined],
+            "chapters": [],
             "raw_bytes": None,
             "text": combined,
         }
@@ -449,6 +688,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
         "mode": "অসমর্থিত ফাইল",
         "total_pages": 0,
         "pages": [],
+        "chapters": [],
         "raw_bytes": None,
         "text": "",
     }
@@ -467,7 +707,92 @@ def _find_pdf_doc(filename: str = "") -> dict | None:
     return pdfs[-1]
 
 
-# --- এজেন্টের ১৭টি কাস্টম টুল ---
+# --- এজেন্টের ১৯টি কাস্টম টুল ---
+
+def list_pdf_chapters(filename: str = "") -> str:
+    """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম (প্রথম অধ্যায়,
+    দ্বিতীয় অধ্যায়...) এবং তাদের শুরু-শেষ পৃষ্ঠা নম্বরের তালিকা দেখায়।
+    """
+    pdf_doc = _find_pdf_doc(filename)
+    if not pdf_doc:
+        return "বর্তমানে কোনো PDF বই আপলোড করা নেই।"
+
+    doc_name = pdf_doc.get("name", "document.pdf")
+    total = pdf_doc.get("total_pages", 0)
+    chapters = pdf_doc.get("chapters") or []
+
+    log_tool(f"📑 বইয়ের সূচিপত্র টুল: '{doc_name}'-এর অধ্যায় তালিকা দেখা হয়েছে")
+    if not chapters:
+        return (
+            f"'{doc_name}' (মোট {total} পৃষ্ঠা)-তে স্বয়ংক্রিয়ভাবে অধ্যায় শিরোনাম "
+            "শনাক্ত করা যায়নি। আপনি search_pdf_topic(keyword) অথবা "
+            "read_pdf_pages(start_page, end_page) ব্যবহার করতে পারেন।"
+        )
+
+    lines = [f"📖 **{doc_name}** (মোট {total} পৃষ্ঠা)-এর অধ্যায়সমূহ:\n"]
+    for ch in chapters:
+        title_part = f" — {ch['title']}" if ch.get("title") else ""
+        lines.append(
+            f"• **{ch['label']}**{title_part} (পৃষ্ঠা {ch['start_page']} – {ch['end_page']})"
+        )
+    return "\n".join(lines)
+
+
+def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
+    """ব্যবহারকারী যখন অধ্যায়ের ক্রম (যেমন: 'প্রথম অধ্যায়', 'দ্বিতীয় অধ্যায়',
+    '৩য় অধ্যায়', 'Chapter 2') অথবা অধ্যায়ের নাম বলে পড়তে বা প্রশ্ন বানাতে বলেন,
+    তখন ওই অধ্যায়ের শুরু থেকে শেষ পৃষ্ঠা পর্যন্ত লেখা পড়ে আনে।
+    """
+    pdf_doc = _find_pdf_doc(filename)
+    if not pdf_doc:
+        return (
+            "বর্তমানে কোনো PDF বই আপলোড করা নেই। "
+            "নিচের '+' বাটন থেকে বইয়ের PDF আপলোড করুন।"
+        )
+
+    query_clean = unicodedata.normalize("NFC", (chapter_query or "").strip())
+    chapters = pdf_doc.get("chapters") or []
+    target_ch = None
+
+    # ১. প্রথম অধ্যায় / দ্বিতীয় অধ্যায় / ২য় অধ্যায় / Chapter 2 ইত্যাদি সংখ্যা দিয়ে খোঁজা
+    ch_num = _parse_chapter_number(query_clean)
+    if ch_num is not None and chapters:
+        for ch in chapters:
+            if ch.get("chapter_num") == ch_num:
+                target_ch = ch
+                break
+
+    # ২. অধ্যায়ের শিরোনামের নাম দিয়ে খোঁজা
+    if target_ch is None and chapters:
+        for ch in chapters:
+            ctitle = unicodedata.normalize("NFC", ch.get("title", "")).lower()
+            if ctitle and (query_clean.lower() in ctitle or ctitle in query_clean.lower()):
+                target_ch = ch
+                break
+
+    if target_ch is not None:
+        s_page = target_ch["start_page"]
+        e_page = target_ch["end_page"]
+        ch_label = target_ch["label"]
+        ch_title = target_ch.get("title", "")
+        full_header = f"{ch_label}" + (f" ({ch_title})" if ch_title else "")
+        log_tool(
+            f"📘 অধ্যায় রিডার টুল: {full_header} (পৃষ্ঠা {s_page}–{e_page})"
+        )
+        content = read_pdf_pages(
+            start_page=s_page, end_page=e_page, filename=filename
+        )
+        extra_note = ""
+        if (e_page - s_page) >= 25:
+            extra_note = (
+                f"\n\n[নোট: অধ্যায়টি বড় হওয়ায় প্রথমে পৃষ্ঠা {s_page}–{s_page + 24} "
+                f"পড়া হয়েছে। বাকি অংশের জন্য read_pdf_pages({s_page + 25}, {e_page}) চালাও।]"
+            )
+        return f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}"
+
+    # ৩. ইনডেক্সে না মিললে পুরো বইয়ের সব পৃষ্ঠায় টেক্সট সার্চ করা
+    return search_pdf_topic(keyword=query_clean, filename=filename)
+
 
 def read_pdf_pages(
     start_page: int, end_page: int, filename: str = ""
@@ -504,7 +829,6 @@ def read_pdf_pages(
         else:
             scanned_indices.append(p_num)
 
-    # যেসব পৃষ্ঠায় টেক্সট নেই (স্ক্যানড পৃষ্ঠা), শুধু সেগুলো কেটে Vision OCR করা
     if scanned_indices and raw_bytes:
         try:
             reader = PdfReader(io.BytesIO(raw_bytes))
@@ -562,7 +886,7 @@ def search_pdf_topic(keyword: str, filename: str = "") -> str:
     if not pdf_doc:
         return "বর্তমানে কোনো PDF ফাইল আপলোড করা নেই।"
 
-    kw = (keyword or "").strip()
+    kw = unicodedata.normalize("NFC", (keyword or "").strip())
     if not kw:
         return "খোঁজার জন্য অধ্যায় বা বিষয়ের নাম লিখুন।"
 
@@ -937,10 +1261,7 @@ def calculate_mcq_score(correct: int, wrong: int) -> float:
 
 
 def read_uploaded_document() -> str:
-    """আপলোড করা সব PDF, ছবি, Word বা নমুনা Excel ফাইলের তথ্য পড়ে আনে।
-    বড় PDF হলে মোট পৃষ্ঠা সংখ্যা জানায় যাতে read_pdf_pages বা search_pdf_topic
-    ব্যবহার করে নির্দিষ্ট পৃষ্ঠা বা অধ্যায় পড়া যায়।
-    """
+    """আপলোড করা সব PDF, ছবি, Word বা নমুনা Excel ফাইলের তথ্য পড়ে আনে।"""
     docs = st.session_state.get("uploaded_docs_list", [])
     if not docs:
         return (
@@ -956,15 +1277,28 @@ def read_uploaded_document() -> str:
         ftext = item.get("text", "")
         kind = item.get("kind", "")
         total_p = item.get("total_pages", 1)
+        chapters = item.get("chapters") or []
         names.append(fname)
 
         if kind == "pdf" and total_p > 15:
-            preview_short = ftext[:6000] if ftext else "[স্ক্যানড PDF — read_pdf_pages দিয়ে পৃষ্ঠা পড়ো]"
+            ch_summary = ""
+            if chapters:
+                ch_lines = [
+                    f"  - {c['label']}: {c.get('title', '')} (পৃষ্ঠা {c['start_page']}–{c['end_page']})"
+                    for c in chapters
+                ]
+                ch_summary = "শনাক্তকৃত অধ্যায়সমূহ:\n" + "\n".join(ch_lines) + "\n"
+            preview_short = (
+                ftext[:4000]
+                if ftext
+                else "[স্ক্যানড PDF — read_pdf_chapter বা read_pdf_pages চালাও]"
+            )
             parts.append(
                 f"=== বড় PDF বই {idx}: {fname} (মোট {total_p} পৃষ্ঠা • {fmode}) ===\n"
-                f"নির্দেশনা: এই বইয়ের নির্দিষ্ট পৃষ্ঠা পড়তে read_pdf_pages(start_page, end_page) "
-                f"অথবা অধ্যায় খুঁজতে search_pdf_topic(keyword) ব্যবহার করো।\n"
-                f"শুরুর অংশের সারসংক্ষেপ:\n{preview_short}"
+                f"{ch_summary}"
+                f"নির্দেশনা: অধ্যায় পড়তে read_pdf_chapter(chapter_query) এবং "
+                f"নির্দিষ্ট পৃষ্ঠা পড়তে read_pdf_pages(start_page, end_page) ব্যবহার করো।\n"
+                f"শুরুর অংশ:\n{preview_short}"
             )
         elif ftext:
             parts.append(
@@ -1153,9 +1487,11 @@ agent_instruction = """
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
-  ১) ব্যবহারকারী যদি নির্দিষ্ট পৃষ্ঠা নম্বর উল্লেখ করেন (যেমন: "পৃষ্ঠা ৮০ থেকে ৯৫ পড়ো"), তবে সরাসরি 'read_pdf_pages(start_page=80, end_page=95)' চালাবে।
-  ২) ব্যবহারকারী যদি পৃষ্ঠা নম্বর না দিয়ে অধ্যায় বা বিষয়ের নাম বলেন (যেমন: "চাহিদা বিধি অধ্যায় থেকে ১০টি প্রশ্ন বানাও"), তবে প্রথমে 'search_pdf_topic(keyword="চাহিদা বিধি")' চালিয়ে পৃষ্ঠা নম্বর খুঁজে নেবে এবং তারপর 'read_pdf_pages' দিয়ে ওই পৃষ্ঠাগুলো পড়ে প্রশ্ন তৈরি করবে।
-  ৩) নমুনা Excel/Word ফাইল থাকলে 'read_uploaded_document' দিয়ে মডেল দেখে নেবে এবং 'export_to_excel' বা 'export_to_word' দিয়ে আউটপুট ফাইল বানাবে।
+  ১) ব্যবহারকারী যদি "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়", "৩য় অধ্যায়", "Chapter 2" অথবা কোনো অধ্যায়ের নাম উল্লেখ করেন, তবে সরাসরি 'read_pdf_chapter(chapter_query=...)' চালাবে।
+  ২) ব্যবহারকারী যদি বইয়ের অধ্যায় তালিকা বা সূচিপত্র দেখতে চান, তবে 'list_pdf_chapters' চালাবে।
+  ৩) ব্যবহারকারী যদি নির্দিষ্ট পৃষ্ঠা নম্বর উল্লেখ করেন (যেমন: "পৃষ্ঠা ৮০ থেকে ৯৫ পড়ো"), তবে 'read_pdf_pages(start_page=80, end_page=95)' চালাবে।
+  ৪) কোনো নির্দিষ্ট শব্দ বা বিষয় খুঁজতে বললে 'search_pdf_topic(keyword=...)' চালাবে।
+  ৫) নমুনা Excel/Word ফাইল থাকলে 'read_uploaded_document' দিয়ে মডেল দেখে নেবে এবং 'export_to_excel' বা 'export_to_word' দিয়ে আউটপুট ফাইল বানাবে।
 - ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
 - কোনো ব্যক্তির হোয়াটসঅ্যাপ নম্বর সেভ করতে বললে 'save_whatsapp_contact' টুল চালাবে।
 - হোয়াটসঅ্যাপে কাউকে মেসেজ পাঠাতে বা কল করতে বললে 'prepare_whatsapp_action' টুল চালাবে।
@@ -1182,6 +1518,8 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                read_pdf_chapter,
+                list_pdf_chapters,
                 read_pdf_pages,
                 search_pdf_topic,
                 export_to_excel,
@@ -1447,11 +1785,19 @@ with st.sidebar:
     if active_docs:
         for d_item in active_docs:
             st.success(f"{d_item['name']} ({d_item['mode']})")
+            ch_list = d_item.get("chapters") or []
+            if ch_list:
+                with st.expander(f"📑 অধ্যায় সূচি ({len(ch_list)}টি)"):
+                    for c in ch_list:
+                        ct = f": {c['title']}" if c.get("title") else ""
+                        st.caption(
+                            f"• **{c['label']}**{ct} (পৃ. {c['start_page']}–{c['end_page']})"
+                        )
         if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
             st.session_state.uploaded_docs_list = []
             st.rerun()
     else:
-        st.caption("নিচের '+' বাটনে PDF বই, ছবি, Word বা মডেল Excel যুক্ত করুন।")
+        st.caption("নিচের '+' বাটনে ২০০–৩০০ পৃষ্ঠার PDF বই, ছবি বা Word যুক্ত করুন।")
 
     st.divider()
     st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
@@ -1520,7 +1866,7 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • পৃষ্ঠাভিত্তিক PDF বই রিডার • Excel/Word মডেল • "
+    "ভয়েস কমান্ড • অধ্যায় ও পৃষ্ঠাভিত্তিক PDF বই রিডার • Excel/Word মডেল • "
     "WhatsApp • ইউটিউব গান • ইমেল"
 )
 
@@ -1605,7 +1951,7 @@ if submission:
     if attached_files:
         newly_loaded = []
         for up_file in attached_files:
-            with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
+            with st.spinner(f"'{up_file.name}' ইনডেক্স ও প্রসেস হচ্ছে..."):
                 doc_entry = process_uploaded_file(
                     up_file, st.session_state.client
                 )
@@ -1616,15 +1962,18 @@ if submission:
                 ]
                 existing.append(doc_entry)
                 st.session_state.uploaded_docs_list = existing
+                ch_count = len(doc_entry.get("chapters") or [])
+                ch_note = f" — {ch_count}টি অধ্যায় শনাক্ত" if ch_count else ""
                 newly_loaded.append(
-                    f"**{up_file.name}** ({doc_entry['mode']})"
+                    f"**{up_file.name}** ({doc_entry['mode']}{ch_note})"
                 )
 
         if not user_text and not recorded_audio:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন পৃষ্ঠা নম্বর বা অধ্যায়ের নাম বলে প্রশ্ন/Excel তৈরির নির্দেশ দিন।"
+                "এখন আপনি বলতে পারেন: **'প্রথম অধ্যায় পড়ো'**, **'দ্বিতীয় অধ্যায় থেকে ১০টি কুইজ বানাও'**, "
+                "অথবা **'পৃষ্ঠা ৪৫ থেকে ৬০ পড়ে প্রশ্ন তৈরি করো'**।"
             )
             st.session_state.messages.append(
                 {"role": "assistant", "content": info_msg}
@@ -1637,8 +1986,9 @@ if submission:
             voice_instruction = (
                 "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো এবং সরাসরি সে অনুযায়ী "
                 "কাজ করো বা উত্তর দাও। তুমি কী শুনেছ তা পুনরাবৃত্তি করবে না। "
-                "বড় PDF বইয়ের নির্দিষ্ট পৃষ্ঠা পড়তে বললে 'read_pdf_pages', "
-                "অধ্যায় বা বিষয় খুঁজতে বললে 'search_pdf_topic', "
+                "প্রথম অধ্যায়, দ্বিতীয় অধ্যায় বা কোনো অধ্যায়ের নাম বললে 'read_pdf_chapter', "
+                "সূচিপত্র দেখতে চাইলে 'list_pdf_chapters', "
+                "নির্দিষ্ট পৃষ্ঠা নম্বর বললে 'read_pdf_pages', "
                 "Excel বানাতে বললে 'export_to_excel', "
                 "হোয়াটসঅ্যাপে মেসেজ বা কল করতে বললে 'prepare_whatsapp_action', "
                 "ইউটিউব থেকে গান চালাতে বললে 'play_youtube_song' "
