@@ -32,14 +32,32 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- নিচের চ্যাট বারকে পিল-স্টাইল (Pill Bar) রূপ দেওয়ার CSS ---
+# --- চ্যাট এলাকা ও নিচের পিল বক্সকে ছোট করে মাঝ বরাবর রাখার CSS ---
 st.markdown(
     """
     <style>
+    [data-testid="stMainBlockContainer"] {
+        max-width: 780px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        padding-top: 2rem !important;
+    }
+    [data-testid="stBottomBlockContainer"] {
+        max-width: 720px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+    }
+    [data-testid="stChatInput"] {
+        max-width: 680px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+    }
     [data-testid="stChatInput"] > div {
         border-radius: 28px !important;
-        border: 1px solid rgba(128, 128, 128, 0.30) !important;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06) !important;
+        border: 1px solid rgba(128, 128, 128, 0.32) !important;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08) !important;
         padding-left: 6px !important;
         padding-right: 6px !important;
     }
@@ -95,7 +113,7 @@ def clean_text_for_speech(raw_text: str) -> str:
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"[*#`$>_~]", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return text[:1200]
+    return text[:1500]
 
 
 async def _synthesize_edge_tts(text: str, voice: str, out_path: str):
@@ -141,6 +159,33 @@ def render_audio_player(audio_bytes: bytes, autoplay: bool = False):
     if autoplay and "autoplay" in audio_params:
         kwargs["autoplay"] = True
     st.audio(audio_bytes, **kwargs)
+
+
+def get_last_assistant_text() -> str:
+    """চ্যাট ইতিহাস থেকে এজেন্টের সর্বশেষ লিখিত উত্তরটি খুঁজে আনে।"""
+    for m in reversed(st.session_state.get("messages", [])):
+        if m.get("role") == "assistant" and m.get("content"):
+            return m["content"]
+    return ""
+
+
+def is_read_aloud_command(text: str) -> bool:
+    """লিখিত বার্তাটি সরাসরি 'যা লেখা হয়েছে তা পড়' জাতীয় কি না যাচাই করে।"""
+    normalized = text.strip().lower()
+    triggers = [
+        "যা লেখা হয়েছে তা পড়",
+        "যা লেখা হয়েছে তা পড়",
+        "যা লেখা আছে তা পড়",
+        "যা লেখা আছে তা পড়",
+        "লেখাটি পড়",
+        "লেখাটি পড়",
+        "পড়ে শোনাও",
+        "পড়ে শোনাও",
+        "read what is written",
+        "read it aloud",
+        "read aloud",
+    ]
+    return any(t in normalized for t in triggers) and len(normalized) < 60
 
 
 def extract_document_text(uploaded_file, client) -> tuple[str, str]:
@@ -195,6 +240,30 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
 
 
 # --- এজেন্টের কাস্টম টুলসমূহ ---
+
+def read_aloud(text_to_read: str = "") -> str:
+    """ব্যবহারকারী যখন 'যা লেখা হয়েছে তা পড়', 'পড়ে শোনাও' বা কোনো লেখা
+    পড়ে শোনাতে বলেন, তখন এই টুলটি চালিয়ে লেখাটি বাংলা কণ্ঠে পড়ে শোনানো হয়।
+    text_to_read ফাঁকা রাখলে সর্বশেষ উত্তরের লেখাটি স্বয়ংক্রিয়ভাবে পড়া হবে।
+    """
+    target_text = (text_to_read or "").strip()
+    if not target_text:
+        target_text = get_last_assistant_text()
+
+    if not target_text:
+        return "পড়ে শোনানোর মতো কোনো লেখা এখনো স্ক্রিনে নেই।"
+
+    voice = st.session_state.get("selected_voice", "bn-BD-NabanitaNeural")
+    audio_data = generate_voice_reply(target_text, voice)
+    if audio_data:
+        st.session_state["current_tts_bytes"] = audio_data
+        log_tool("🔊 ভয়েস রিডার টুল: লেখাটি পড়ে শোনানো হচ্ছে")
+        return (
+            "লেখাটি অডিও আকারে প্লে করা হয়েছে। "
+            "উত্তরে পুরো লেখাটি আবার লেখার দরকার নেই, শুধু সংক্ষেপে জানাও পড়ে শোনানো হচ্ছে।"
+        )
+    return "অডিও তৈরি করতে সাময়িক সমস্যা হয়েছে।"
+
 
 def draft_and_send_email(
     recipient_email: str,
@@ -540,18 +609,23 @@ def search_live_web(query: str) -> str:
 
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
-ব্যবহারকারী তোমাকে লিখে বা সরাসরি মাইক্রোফোনে কথা বলে নির্দেশ দিতে পারেন।
-তোমার কাছে ১০টি বিশেষ টুল রয়েছে:
-1. 'draft_and_send_email': ইমেল লিখতে ও পাঠাতে। ব্যবহারকারী ইমেল লিখতে বা পাঠাতে বললে প্রথমে confirm_send=False দিয়ে খসড়া তৈরি করবে এবং পাঠানোর অনুমতি চাইবে। ব্যবহারকারী 'হ্যাঁ' বা 'পাঠিয়ে দাও' বললে confirm_send=True দিয়ে ইমেলটি পাঠাবে।
-2. 'build_website': যেকোনো ওয়েবসাইট, ল্যান্ডিং পেজ বা ওয়েব অ্যাপ তৈরি করতে। আধুনিক রেসপনসিভ CSS ও JavaScript সহ সম্পূর্ণ একক HTML5 কোড লিখে এই টুলটি চালাবে (চ্যাটে বিশাল কোড পেস্ট করার দরকার নেই, প্রিভিউ স্ক্রিনে দেখা যাবে)।
-3. 'search_academic_articles': পিয়ার-রিভিউড গবেষণা প্রবন্ধ ও DOI লিংক খুঁজতে।
-4. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
-5. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
-6. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
-7. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
-8. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
-9. 'search_live_web': সাম্প্রতিক সাধারণ খবর বা তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
-10. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
+ব্যবহারকারী লিখে বা সরাসরি মাইক্রোফোনে কথা বলে নির্দেশ দিতে পারেন।
+গুরুত্বপূর্ণ নিয়ম:
+- ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা আলাদা করে পুনরাবৃত্তি করবে না।
+- ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
+
+তোমার ১১টি টুল রয়েছে:
+1. 'read_aloud': ব্যবহারকারী যখন "যা লেখা হয়েছে তা পড়" বা কোনো লেখা পড়ে শোনাতে বলেন তখন অডিওতে পড়ে শোনাতে (আগের লেখা পড়তে text_to_read ফাঁকা রাখবে)।
+2. 'draft_and_send_email': ইমেল লিখতে (confirm_send=False) এবং অনুমতি পেলে পাঠাতে (confirm_send=True)।
+3. 'build_website': সম্পূর্ণ রেসপনসিভ একক HTML5 ওয়েবসাইট তৈরি করে লাইভ প্রিভিউ দেখাতে।
+4. 'search_academic_articles': পিয়ার-রিভিউড গবেষণা প্রবন্ধ ও DOI লিংক খুঁজতে।
+5. 'read_uploaded_document': আপলোড করা PDF বা Word ফাইল পড়তে।
+6. 'generate_diagram': জ্যামিতিক চিত্র বা লেখচিত্র আঁকতে (লেবেল ইংরেজিতে দেবে)।
+7. 'save_study_note': কোনো তথ্য স্থায়ী মেমোরিতে সেভ করতে।
+8. 'search_study_notes': নিজের সংরক্ষিত নোট খুঁজতে।
+9. 'export_to_word': তৈরি করা নোট বা সমাধান Word (.docx) ফাইলে রূপান্তর করতে।
+10. 'search_live_web': সাম্প্রতিক সাধারণ তথ্যের জন্য ইন্টারনেটে সার্চ করতে।
+11. 'calculate_mcq_score': নেগেটিভ মার্কিংসহ MCQ পরীক্ষার নম্বর হিসাব করতে।
 
 গাণিতিক প্রতীক লেখার সময় '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
 """
@@ -574,6 +648,7 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                read_aloud,
                 draft_and_send_email,
                 build_website,
                 search_academic_articles,
@@ -622,12 +697,45 @@ def render_website_previews(site_list: list, key_prefix: str):
             )
 
 
-def run_agent_turn(
-    payload,
-    display_user_text: str,
-    speak_reply: bool = True,
-    voice_name: str = "bn-BD-NabanitaNeural",
-):
+def handle_direct_read_aloud(display_user_text: str):
+    """'যা লেখা হয়েছে তা পড়' বললে সরাসরি আগের লেখাটি পড়ে শোনায়।"""
+    last_text = get_last_assistant_text()
+    st.session_state.messages.append(
+        {"role": "user", "content": display_user_text}
+    )
+    with st.chat_message("user"):
+        st.markdown(display_user_text)
+
+    with st.chat_message("assistant"):
+        if not last_text:
+            msg = "পড়ে শোনানোর মতো কোনো লেখা এখনো স্ক্রিনে নেই।"
+            st.markdown(msg)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": msg}
+            )
+            return
+
+        st.info("🔊 ভয়েস রিডার টুল: লেখাটি পড়ে শোনানো হচ্ছে")
+        voice = st.session_state.get(
+            "selected_voice", "bn-BD-NabanitaNeural"
+        )
+        tts_bytes = generate_voice_reply(last_text, voice)
+        reply = "সর্বশেষ লেখাটি পড়ে শোনানো হচ্ছে।"
+        st.markdown(reply)
+        if tts_bytes:
+            render_audio_player(tts_bytes, autoplay=True)
+
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": reply,
+                "tools": ["🔊 ভয়েস রিডার টুল: লেখাটি পড়ে শোনানো হচ্ছে"],
+                "tts_bytes": tts_bytes,
+            }
+        )
+
+
+def run_agent_turn(payload, display_user_text: str):
     """টেক্সট বা ভয়েস উভয় ইনপুট প্রক্রিয়াকরণের সাধারণ ফাংশন।"""
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -641,8 +749,9 @@ def run_agent_turn(
         st.session_state.current_docx = []
         st.session_state.current_emails = []
         st.session_state.current_websites = []
+        st.session_state.current_tts_bytes = None
 
-        with st.spinner("এজেন্ট আপনার নির্দেশ বুঝছে ও টুল চালাচ্ছে..."):
+        with st.spinner("কাজ চলছে..."):
             reply = ""
             for attempt in range(1, 4):
                 try:
@@ -663,6 +772,7 @@ def run_agent_turn(
         created_docx = list(st.session_state.current_docx)
         created_emails = list(st.session_state.current_emails)
         created_websites = list(st.session_state.current_websites)
+        tts_bytes = st.session_state.get("current_tts_bytes")
 
         for t in used_tools:
             st.info(t)
@@ -678,11 +788,8 @@ def run_agent_turn(
 
         st.markdown(reply)
 
-        tts_bytes = None
-        if speak_reply and reply:
-            tts_bytes = generate_voice_reply(reply, voice_name)
-            if tts_bytes:
-                render_audio_player(tts_bytes, autoplay=True)
+        if tts_bytes:
+            render_audio_player(tts_bytes, autoplay=True)
 
         for d_idx, doc_path in enumerate(created_docx):
             if os.path.exists(doc_path):
@@ -723,15 +830,16 @@ def run_agent_turn(
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
-    st.header("🔊 ভয়েস সেটিংস")
-    enable_tts = st.toggle("এজেন্ট মুখে উত্তর দেবে (Voice Reply)", value=True)
+    st.header("🔊 ভয়েস রিডার সেটিংস")
     voice_choice = st.selectbox(
-        "এজেন্টের কণ্ঠস্বর",
+        "পড়ে শোনানোর কণ্ঠস্বর",
         options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
         format_func=lambda v: (
             "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
         ),
     )
+    st.session_state["selected_voice"] = voice_choice
+    st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
 
     st.divider()
     if st.session_state.get("uploaded_doc_name"):
@@ -781,8 +889,8 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • মুখে উত্তর • ইমেল অটোমেশন • "
-    "ওয়েবসাইট নির্মাতা • একাডেমিক রিসার্চ • OCR"
+    "ভয়েস কমান্ড • ইমেল অটোমেশন • ওয়েবসাইট নির্মাতা • "
+    "একাডেমিক রিসার্চ • OCR"
 )
 
 for idx, msg in enumerate(st.session_state.messages):
@@ -813,7 +921,7 @@ for idx, msg in enumerate(st.session_state.messages):
                         key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
                     )
 
-# --- নিচের একক পিল বার (+ ফাইল, টেক্সট ও মাইক্রোফোন একসাথে) ---
+# --- নিচের মাঝ বরাবর ছোট একক পিল বার ---
 chat_params = inspect.signature(st.chat_input).parameters
 input_kwargs = {"placeholder": "StudyRoom Agent-কে জিজ্ঞাসা করুন..."}
 if "accept_file" in chat_params:
@@ -827,69 +935,3 @@ submission = st.chat_input(**input_kwargs)
 if submission:
     if isinstance(submission, str):
         user_text = submission.strip()
-        attached_files = []
-        recorded_audio = None
-    else:
-        user_text = (getattr(submission, "text", "") or "").strip()
-        attached_files = getattr(submission, "files", None) or []
-        recorded_audio = getattr(submission, "audio", None)
-
-    if attached_files:
-        up_file = attached_files[0]
-        with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
-            extracted, mode = extract_document_text(
-                up_file, st.session_state.client
-            )
-            st.session_state["uploaded_doc_name"] = up_file.name
-            st.session_state["uploaded_doc_text"] = extracted
-            st.session_state["uploaded_doc_mode"] = mode
-
-        if not user_text and not recorded_audio:
-            char_len = len(extracted)
-            info_msg = (
-                f"📎 ফাইল লোড হয়েছে: **{up_file.name}** "
-                f"({char_len} অক্ষর • {mode})\n\n"
-                "এখন এই ফাইল সম্পর্কে প্রশ্ন লিখুন বা মাইক্রোফোনে বলুন।"
-            )
-            st.session_state.messages.append(
-                {"role": "assistant", "content": info_msg}
-            )
-            st.rerun()
-
-    if recorded_audio is not None:
-        audio_bytes = recorded_audio.getvalue()
-        if audio_bytes:
-            voice_instruction = (
-                "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো। তিনি কী জানতে "
-                "চেয়েছেন বা কী কাজ করতে বলেছেন তা বুঝে প্রয়োজনীয় টুল "
-                "চালিয়ে বাংলায় উত্তর দাও। উত্তরের শুরুতে এক লাইনে উল্লেখ "
-                "করো তুমি কী নির্দেশ শুনেছ।"
-            )
-            if user_text:
-                voice_instruction += f"\nসাথে লিখিত বার্তা: {user_text}"
-            voice_payload = [
-                types.Part.from_bytes(
-                    data=audio_bytes,
-                    mime_type=recorded_audio.type or "audio/wav",
-                ),
-                voice_instruction,
-            ]
-            label_text = (
-                f"🎙️ *[ভয়েস কমান্ড]* {user_text}".strip()
-                if user_text
-                else "🎙️ *[ভয়েস কমান্ড পাঠানো হয়েছে]*"
-            )
-            run_agent_turn(
-                voice_payload,
-                label_text,
-                speak_reply=enable_tts,
-                voice_name=voice_choice,
-            )
-
-    elif user_text:
-        run_agent_turn(
-            user_text,
-            user_text,
-            speak_reply=enable_tts,
-            voice_name=voice_choice,
-        )
