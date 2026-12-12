@@ -25,7 +25,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt
 from dotenv import load_dotenv
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 from google import genai
 from google.genai import types, errors
 
@@ -300,7 +300,7 @@ def is_read_aloud_command(text: str) -> bool:
 def _vision_ocr_bytes(
     file_bytes: bytes, mime_type: str, client, prompt_text: str
 ) -> tuple[str, str]:
-    """ছবি বা স্ক্যানড PDF থেকে Gemini Vision দিয়ে সব লেখা ও টেবিল পড়ে আনে।"""
+    """ছবি বা স্ক্যানড PDF অংশ থেকে Gemini Vision দিয়ে লেখা ও টেবিল পড়ে আনে।"""
     for attempt in range(1, 4):
         try:
             part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
@@ -320,40 +320,59 @@ def _vision_ocr_bytes(
     return "", "OCR ব্যর্থ হয়েছে"
 
 
-def extract_document_text(uploaded_file, client) -> tuple[str, str]:
-    """PDF, ছবি (PNG/JPG/WEBP), Word (.docx) ও নমুনা Excel (.xlsx) পড়তে পারে।"""
+def process_uploaded_file(uploaded_file, client) -> dict:
+    """PDF (পূর্ণ বই ও পৃষ্ঠাভিত্তিক), ছবি, Word (.docx) ও নমুনা Excel (.xlsx) লোড করে।"""
     file_bytes = uploaded_file.read()
-    name = uploaded_file.name.lower()
+    name = uploaded_file.name
+    lower_name = name.lower()
     text_parts = []
 
-    if name.endswith(".pdf"):
+    if lower_name.endswith(".pdf"):
         reader = PdfReader(io.BytesIO(file_bytes))
-        for i, page in enumerate(reader.pages):
-            page_text = page.extract_text() or ""
-            if page_text.strip():
-                text_parts.append(f"--- পৃষ্ঠা {i + 1} ---\n{page_text}")
+        total_pages = len(reader.pages)
+        pages_list = []
+        non_empty_chars = 0
 
-        full_text = "\n\n".join(text_parts).strip()
-        if len(full_text) >= 20:
-            return full_text[:45000], "টেক্সট PDF"
+        for idx, page in enumerate(reader.pages):
+            p_txt = (page.extract_text() or "").strip()
+            pages_list.append(p_txt)
+            non_empty_chars += len(p_txt)
 
-        ocr_prompt = (
-            "এই স্ক্যান করা PDF ডকুমেন্টের প্রতিটি পৃষ্ঠার সব লেখা, শিরোনাম, "
-            "প্রশ্ন-উত্তর, সংখ্যা ও টেবিলের সারি-কলাম হুবহু টেক্সট আকারে বের করে দাও।"
-        )
-        text_out, _ = _vision_ocr_bytes(
-            file_bytes, "application/pdf", client, ocr_prompt
-        )
-        return text_out, "স্ক্যানড PDF (Vision OCR)"
+        if non_empty_chars >= 40:
+            mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা"
+            preview_chunks = []
+            char_sum = 0
+            for idx, p_txt in enumerate(pages_list, start=1):
+                if p_txt:
+                    block = f"--- পৃষ্ঠা {idx} ---\n{p_txt}"
+                    if char_sum + len(block) <= 45000:
+                        preview_chunks.append(block)
+                        char_sum += len(block)
+                    else:
+                        break
+            full_or_preview = "\n\n".join(preview_chunks)
+        else:
+            mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা (পৃষ্ঠাভিত্তিক OCR)"
+            full_or_preview = ""
 
-    elif name.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return {
+            "name": name,
+            "kind": "pdf",
+            "mode": mode_label,
+            "total_pages": total_pages,
+            "pages": pages_list,
+            "raw_bytes": file_bytes,
+            "text": full_or_preview,
+        }
+
+    elif lower_name.endswith((".png", ".jpg", ".jpeg", ".webp")):
         mime_map = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
             ".jpeg": "image/jpeg",
             ".webp": "image/webp",
         }
-        ext = os.path.splitext(name)[1]
+        ext = os.path.splitext(lower_name)[1]
         mime_type = mime_map.get(ext, "image/png")
         img_prompt = (
             "এই ছবির ভেতরের সব লেখা, শিরোনাম, টেবিলের সারি ও কলাম, "
@@ -362,9 +381,17 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
         text_out, _ = _vision_ocr_bytes(
             file_bytes, mime_type, client, img_prompt
         )
-        return text_out, "ছবি (Image OCR)"
+        return {
+            "name": name,
+            "kind": "image",
+            "mode": "ছবি (Image OCR)",
+            "total_pages": 1,
+            "pages": [text_out],
+            "raw_bytes": None,
+            "text": text_out,
+        }
 
-    elif name.endswith(".docx"):
+    elif lower_name.endswith(".docx"):
         doc = Document(io.BytesIO(file_bytes))
         for para in doc.paragraphs:
             if para.text.strip():
@@ -378,9 +405,18 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
                 text_parts.append(
                     f"--- টেবিল {t_idx} ---\n" + "\n".join(rows_txt)
                 )
-        return "\n\n".join(text_parts)[:45000], "Word ডকুমেন্ট"
+        combined = "\n\n".join(text_parts)[:45000]
+        return {
+            "name": name,
+            "kind": "docx",
+            "mode": "Word ডকুমেন্ট",
+            "total_pages": 1,
+            "pages": [combined],
+            "raw_bytes": None,
+            "text": combined,
+        }
 
-    elif name.endswith(".xlsx"):
+    elif lower_name.endswith(".xlsx"):
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
         for sname in wb.sheetnames:
             ws = wb[sname]
@@ -396,20 +432,175 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
                     ]
                     sheet_lines.append(" | ".join(vals))
             text_parts.append("\n".join(sheet_lines))
-        return "\n\n".join(text_parts)[:45000], "Excel নমুনা/মডেল"
+        combined = "\n\n".join(text_parts)[:45000]
+        return {
+            "name": name,
+            "kind": "xlsx",
+            "mode": "Excel নমুনা/মডেল",
+            "total_pages": len(wb.sheetnames),
+            "pages": [combined],
+            "raw_bytes": None,
+            "text": combined,
+        }
 
-    return "", "অসমর্থিত ফাইল"
+    return {
+        "name": name,
+        "kind": "unknown",
+        "mode": "অসমর্থিত ফাইল",
+        "total_pages": 0,
+        "pages": [],
+        "raw_bytes": None,
+        "text": "",
+    }
 
 
-# --- এজেন্টের ১৫টি কাস্টম টুল ---
+def _find_pdf_doc(filename: str = "") -> dict | None:
+    """আপলোড তালিকা থেকে নির্ধারিত বা সর্বশেষ PDF ডকুমেন্টটি খুঁজে নেয়।"""
+    docs = st.session_state.get("uploaded_docs_list", [])
+    pdfs = [d for d in docs if d.get("kind") == "pdf"]
+    if not pdfs:
+        return None
+    if filename:
+        for d in reversed(pdfs):
+            if filename.lower() in d.get("name", "").lower():
+                return d
+    return pdfs[-1]
+
+
+# --- এজেন্টের ১৭টি কাস্টম টুল ---
+
+def read_pdf_pages(
+    start_page: int, end_page: int, filename: str = ""
+) -> str:
+    """আপলোড করা ২০০–৩০০ পৃষ্ঠার বড় বই (PDF) থেকে নির্দিষ্ট start_page থেকে
+    end_page পর্যন্ত (১-ভিত্তিক পৃষ্ঠা নম্বর) লেখা পড়ে আনে।
+    স্ক্যান করা PDF হলেও কেবল ওই পৃষ্ঠাগুলো কেটে OCR করে পড়ে নেয়।
+    """
+    pdf_doc = _find_pdf_doc(filename)
+    if not pdf_doc:
+        return (
+            "বর্তমানে কোনো PDF ফাইল আপলোড করা নেই। "
+            "নিচের '+' বাটন থেকে PDF ফাইল যুক্ত করুন।"
+        )
+
+    total = pdf_doc.get("total_pages", 0)
+    if total <= 0:
+        return "PDF ফাইলটির পৃষ্ঠা পড়া সম্ভব হচ্ছে না।"
+
+    s_page = max(1, min(int(start_page), total))
+    e_page = max(s_page, min(int(end_page), total))
+    if e_page - s_page >= 25:
+        e_page = s_page + 24
+
+    pages_list = pdf_doc.get("pages", [])
+    raw_bytes = pdf_doc.get("raw_bytes")
+    extracted_blocks = []
+    scanned_indices = []
+
+    for p_num in range(s_page, e_page + 1):
+        p_txt = pages_list[p_num - 1] if (p_num - 1) < len(pages_list) else ""
+        if len(p_txt.strip()) >= 20:
+            extracted_blocks.append(f"--- পৃষ্ঠা {p_num} ---\n{p_txt}")
+        else:
+            scanned_indices.append(p_num)
+
+    # যেসব পৃষ্ঠায় টেক্সট নেই (স্ক্যানড পৃষ্ঠা), শুধু সেগুলো কেটে Vision OCR করা
+    if scanned_indices and raw_bytes:
+        try:
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            writer = PdfWriter()
+            for p_num in scanned_indices:
+                writer.add_page(reader.pages[p_num - 1])
+            buf = io.BytesIO()
+            writer.write(buf)
+            sliced_bytes = buf.getvalue()
+
+            page_labels = ", ".join(str(x) for x in scanned_indices)
+            ocr_prompt = (
+                f"এই PDF অংশে মূল বইয়ের পৃষ্ঠা নম্বর ({page_labels}) রয়েছে। "
+                "প্রতিটি পৃষ্ঠার সব লেখা, শিরোনাম, সংখ্যা ও টেবিলের তথ্য "
+                "ক্রমানুসারে নির্ভুলভাবে টেক্সট আকারে বের করে দাও।"
+            )
+            ocr_out, _ = _vision_ocr_bytes(
+                sliced_bytes,
+                "application/pdf",
+                st.session_state.client,
+                ocr_prompt,
+            )
+            if ocr_out:
+                extracted_blocks.append(
+                    f"--- স্ক্যানড পৃষ্ঠা ({page_labels}) OCR ---\n{ocr_out}"
+                )
+        except Exception as e:
+            extracted_blocks.append(
+                f"[পৃষ্ঠা {scanned_indices} OCR ত্রুটি: {str(e)}]"
+            )
+
+    doc_name = pdf_doc.get("name", "document.pdf")
+    log_tool(
+        f"📖 পৃষ্ঠাভিত্তিক PDF রিডার: '{doc_name}' (পৃষ্ঠা {s_page}–{e_page}/{total})"
+    )
+
+    if not extracted_blocks:
+        return (
+            f"'{doc_name}'-এর পৃষ্ঠা {s_page} থেকে {e_page}-এ কোনো পাঠযোগ্য "
+            "লেখা পাওয়া যায়নি।"
+        )
+
+    header = (
+        f"ফাইল: {doc_name} | মোট পৃষ্ঠা: {total} | "
+        f"পঠিত অংশ: পৃষ্ঠা {s_page} থেকে {e_page}\n\n"
+    )
+    return (header + "\n\n".join(extracted_blocks))[:45000]
+
+
+def search_pdf_topic(keyword: str, filename: str = "") -> str:
+    """বড় বইয়ের (PDF) সব পৃষ্ঠা খুঁজে কোনো অধ্যায় বা বিষয়ের নাম কোন কোন
+    পৃষ্ঠায় আছে তার তালিকা ও প্রাসঙ্গিক অংশ বের করে দেয়।
+    """
+    pdf_doc = _find_pdf_doc(filename)
+    if not pdf_doc:
+        return "বর্তমানে কোনো PDF ফাইল আপলোড করা নেই।"
+
+    kw = (keyword or "").strip()
+    if not kw:
+        return "খোঁজার জন্য অধ্যায় বা বিষয়ের নাম লিখুন।"
+
+    pages_list = pdf_doc.get("pages", [])
+    total = pdf_doc.get("total_pages", 0)
+    doc_name = pdf_doc.get("name", "document.pdf")
+    matches = []
+
+    for idx, p_txt in enumerate(pages_list, start=1):
+        if kw.lower() in p_txt.lower():
+            pos = p_txt.lower().find(kw.lower())
+            start_idx = max(0, pos - 120)
+            end_idx = min(len(p_txt), pos + 260)
+            snippet = p_txt[start_idx:end_idx].replace("\n", " ")
+            matches.append(f"• **পৃষ্ঠা {idx}:** ...{snippet}...")
+
+    log_tool(
+        f"🔎 PDF অধ্যায় অনুসন্ধান: '{kw}' ({len(matches)}টি পৃষ্ঠায় পাওয়া গেছে)"
+    )
+
+    if not matches:
+        return (
+            f"'{doc_name}' (মোট {total} পৃষ্ঠা)-এর টেক্সট ইনডেক্সে '{kw}' "
+            "পাওয়া যায়নি। বইটি স্ক্যান করা হলে সূচিপত্রের পৃষ্ঠা নম্বর দেখে "
+            "read_pdf_pages(start_page, end_page) ব্যবহার করো।"
+        )
+
+    matched_preview = "\n".join(matches[:15])
+    return (
+        f"'{doc_name}' (মোট {total} পৃষ্ঠা)-এ '{kw}' বিষয়টি নিচের পৃষ্ঠাগুলোতে "
+        f"পাওয়া গেছে (মোট {len(matches)}টি পৃষ্ঠা):\n\n{matched_preview}\n\n"
+        "এখন সংশ্লিষ্ট পৃষ্ঠাগুলো বিস্তারিত পড়তে read_pdf_pages টুল চালাও।"
+    )
+
 
 def export_to_excel(filename: str, sheets_json: str) -> str:
     """ব্যবহারকারীর দেওয়া মডেল বা ফরম্যাট অনুযায়ী এক বা একাধিক শিটযুক্ত
     সাজানো Excel (.xlsx) ফাইল তৈরি করে।
-    sheets_json অবশ্যই একটি বৈধ JSON স্ট্রিং হতে হবে, যেমন:
-    {"Sheet1": [{"কলাম১": "মান১", "কলাম২": "মান২"}]}
-    অথবা একাধিক শিটের জন্য:
-    {"Questions": [{"question": "...", "answer": "..."}], "Groups": [{"group_id": "G1"}]}
     """
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".xlsx"):
@@ -423,7 +614,6 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
             "বৈধ JSON অবজেক্ট দিয়ে আবার export_to_excel চালাও।"
         )
 
-    # ডেটা নরমালাইজেশন: {sheet_name: [row_dicts...]} রূপে আনা
     sheets_map: dict[str, list[dict]] = {}
     if isinstance(parsed, list):
         sheets_map["Sheet1"] = [r for r in parsed if isinstance(r, dict)]
@@ -477,19 +667,19 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
 
     total_rows_written = 0
     for sname, rows in sheets_map.items():
-        safe_sheet_title = re.sub(r"[\\/*?:\[\]]", "_", sname)[:31] or "Sheet1"
+        safe_sheet_title = (
+            re.sub(r"[\\/*?:\[\]]", "_", sname)[:31] or "Sheet1"
+        )
         ws = wb.create_sheet(title=safe_sheet_title)
         if not rows:
             continue
 
-        # সব রো থেকে ক্রমানুসারে ইউনিক কলাম হেডার সংগ্রহ
         headers = []
         for r in rows:
             for k in r.keys():
                 if k not in headers:
                     headers.append(k)
 
-        # হেডার রো লেখা
         for c_idx, h_text in enumerate(headers, start=1):
             cell = ws.cell(row=1, column=c_idx, value=str(h_text))
             cell.font = header_font
@@ -501,7 +691,6 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
         ws.row_dimensions[1].height = 26
         ws.freeze_panes = "A2"
 
-        # ডেটা রো লেখা
         for r_idx, r_dict in enumerate(rows, start=2):
             for c_idx, h_text in enumerate(headers, start=1):
                 val = r_dict.get(h_text, "")
@@ -509,15 +698,12 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
                     val = json.dumps(val, ensure_ascii=False)
                 cell = ws.cell(row=r_idx, column=c_idx, value=val)
                 cell.font = body_font
-                cell.alignment = Alignment(
-                    vertical="top", wrap_text=True
-                )
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
                 cell.border = cell_border
                 if r_idx % 2 == 1:
                     cell.fill = zebra_fill
             total_rows_written += 1
 
-        # কলাম প্রস্থ স্বয়ংক্রিয়ভাবে সামঞ্জস্য করা
         for c_idx, h_text in enumerate(headers, start=1):
             col_letter = get_column_letter(c_idx)
             max_len = len(str(h_text))
@@ -751,7 +937,10 @@ def calculate_mcq_score(correct: int, wrong: int) -> float:
 
 
 def read_uploaded_document() -> str:
-    """আপলোড করা সব PDF, ছবি, Word বা নমুনা Excel ফাইলের ভেতরের তথ্য পড়ে আনে।"""
+    """আপলোড করা সব PDF, ছবি, Word বা নমুনা Excel ফাইলের তথ্য পড়ে আনে।
+    বড় PDF হলে মোট পৃষ্ঠা সংখ্যা জানায় যাতে read_pdf_pages বা search_pdf_topic
+    ব্যবহার করে নির্দিষ্ট পৃষ্ঠা বা অধ্যায় পড়া যায়।
+    """
     docs = st.session_state.get("uploaded_docs_list", [])
     if not docs:
         return (
@@ -765,21 +954,32 @@ def read_uploaded_document() -> str:
         fname = item.get("name", f"File_{idx}")
         fmode = item.get("mode", "")
         ftext = item.get("text", "")
+        kind = item.get("kind", "")
+        total_p = item.get("total_pages", 1)
         names.append(fname)
-        if ftext:
+
+        if kind == "pdf" and total_p > 15:
+            preview_short = ftext[:6000] if ftext else "[স্ক্যানড PDF — read_pdf_pages দিয়ে পৃষ্ঠা পড়ো]"
+            parts.append(
+                f"=== বড় PDF বই {idx}: {fname} (মোট {total_p} পৃষ্ঠা • {fmode}) ===\n"
+                f"নির্দেশনা: এই বইয়ের নির্দিষ্ট পৃষ্ঠা পড়তে read_pdf_pages(start_page, end_page) "
+                f"অথবা অধ্যায় খুঁজতে search_pdf_topic(keyword) ব্যবহার করো।\n"
+                f"শুরুর অংশের সারসংক্ষেপ:\n{preview_short}"
+            )
+        elif ftext:
             parts.append(
                 f"=== ফাইল {idx}: {fname} ({fmode}) ===\n{ftext}"
             )
         else:
             parts.append(
                 f"=== ফাইল {idx}: {fname} ({fmode}) ===\n"
-                "[এই ফাইল থেকে পাঠযোগ্য লেখা পাওয়া যায়নি]"
+                "[স্ক্যানড ফাইল — read_pdf_pages(1, 5) চালিয়ে পড়ো]"
             )
 
     log_tool(
-        f"📄 ডকুমেন্ট ও ইমেজ রিডার টুল: {', '.join(names)} পড়া হয়েছে"
+        f"📄 ডকুমেন্ট ইনডেক্স রিডার: {', '.join(names)} পড়া হয়েছে"
     )
-    return "\n\n".join(parts)[:50000]
+    return "\n\n".join(parts)[:45000]
 
 
 def generate_diagram(
@@ -952,10 +1152,10 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
-- ব্যবহারকারী যখন PDF, ছবি (Image), Word বা নমুনা Excel ফাইল আপলোড করে Excel (.xlsx) ফাইল তৈরি করতে বলবেন:
-  ১) প্রথমে অবশ্যই 'read_uploaded_document' টুল চালিয়ে আপলোড করা সব ফাইলের ডেটা ও নমুনা ফরম্যাট পড়ে নেবে।
-  ২) ব্যবহারকারী যে মডেল, কলামের নাম, শিটের কাঠামো বা শর্ত দেবেন (তা লিখিত হোক, ভয়েসে হোক বা আপলোড করা নমুনা Excel/Word/ছবিতে হোক), হুবহু সেই মডেল ও কলাম অনুসরণ করে সব তথ্য সাজাবে।
-  ৩) এরপর 'export_to_excel' টুল চালিয়ে বাস্তব .xlsx ফাইল তৈরি করবে।
+- বড় বইয়ের (PDF) ক্ষেত্রে:
+  ১) ব্যবহারকারী যদি নির্দিষ্ট পৃষ্ঠা নম্বর উল্লেখ করেন (যেমন: "পৃষ্ঠা ৮০ থেকে ৯৫ পড়ো"), তবে সরাসরি 'read_pdf_pages(start_page=80, end_page=95)' চালাবে।
+  ২) ব্যবহারকারী যদি পৃষ্ঠা নম্বর না দিয়ে অধ্যায় বা বিষয়ের নাম বলেন (যেমন: "চাহিদা বিধি অধ্যায় থেকে ১০টি প্রশ্ন বানাও"), তবে প্রথমে 'search_pdf_topic(keyword="চাহিদা বিধি")' চালিয়ে পৃষ্ঠা নম্বর খুঁজে নেবে এবং তারপর 'read_pdf_pages' দিয়ে ওই পৃষ্ঠাগুলো পড়ে প্রশ্ন তৈরি করবে।
+  ৩) নমুনা Excel/Word ফাইল থাকলে 'read_uploaded_document' দিয়ে মডেল দেখে নেবে এবং 'export_to_excel' বা 'export_to_word' দিয়ে আউটপুট ফাইল বানাবে।
 - ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
 - কোনো ব্যক্তির হোয়াটসঅ্যাপ নম্বর সেভ করতে বললে 'save_whatsapp_contact' টুল চালাবে।
 - হোয়াটসঅ্যাপে কাউকে মেসেজ পাঠাতে বা কল করতে বললে 'prepare_whatsapp_action' টুল চালাবে।
@@ -982,6 +1182,8 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                read_pdf_pages,
+                search_pdf_topic,
                 export_to_excel,
                 read_uploaded_document,
                 save_whatsapp_contact,
@@ -1240,18 +1442,16 @@ with st.sidebar:
     st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
 
     st.divider()
-    st.header("📎 আপলোড করা ফাইলসমূহ")
+    st.header("📎 আপলোড করা বই ও ফাইল")
     active_docs = st.session_state.get("uploaded_docs_list", [])
     if active_docs:
         for d_item in active_docs:
-            st.success(
-                f"{d_item['name']} ({len(d_item['text'])} অক্ষর • {d_item['mode']})"
-            )
+            st.success(f"{d_item['name']} ({d_item['mode']})")
         if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
             st.session_state.uploaded_docs_list = []
             st.rerun()
     else:
-        st.caption("নিচের '+' বাটনে PDF, ছবি, Word বা নমুনা Excel যুক্ত করুন।")
+        st.caption("নিচের '+' বাটনে PDF বই, ছবি, Word বা মডেল Excel যুক্ত করুন।")
 
     st.divider()
     st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
@@ -1320,8 +1520,8 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • PDF/ছবি/Word থেকে Excel • WhatsApp • "
-    "ইউটিউব গান • ইমেল • ওয়েবসাইট"
+    "ভয়েস কমান্ড • পৃষ্ঠাভিত্তিক PDF বই রিডার • Excel/Word মডেল • "
+    "WhatsApp • ইউটিউব গান • ইমেল"
 )
 
 docx_mime_main = (
@@ -1406,32 +1606,25 @@ if submission:
         newly_loaded = []
         for up_file in attached_files:
             with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
-                extracted, mode = extract_document_text(
+                doc_entry = process_uploaded_file(
                     up_file, st.session_state.client
                 )
-                # একই নামের ফাইল আগে থাকলে আপডেট করবে, নাহলে যুক্ত করবে
                 existing = [
                     d
                     for d in st.session_state.uploaded_docs_list
                     if d["name"] != up_file.name
                 ]
-                existing.append(
-                    {
-                        "name": up_file.name,
-                        "text": extracted,
-                        "mode": mode,
-                    }
-                )
+                existing.append(doc_entry)
                 st.session_state.uploaded_docs_list = existing
                 newly_loaded.append(
-                    f"**{up_file.name}** ({len(extracted)} অক্ষর • {mode})"
+                    f"**{up_file.name}** ({doc_entry['mode']})"
                 )
 
         if not user_text and not recorded_audio:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন আপনি আরও ফাইল/মডেল যুক্ত করতে পারেন অথবা Excel তৈরির নির্দেশ দিন।"
+                "এখন পৃষ্ঠা নম্বর বা অধ্যায়ের নাম বলে প্রশ্ন/Excel তৈরির নির্দেশ দিন।"
             )
             st.session_state.messages.append(
                 {"role": "assistant", "content": info_msg}
@@ -1444,10 +1637,10 @@ if submission:
             voice_instruction = (
                 "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো এবং সরাসরি সে অনুযায়ী "
                 "কাজ করো বা উত্তর দাও। তুমি কী শুনেছ তা পুনরাবৃত্তি করবে না। "
-                "আপলোড করা PDF, ছবি বা Word থেকে Excel বানাতে বললে প্রথমে "
-                "'read_uploaded_document' এবং তারপর 'export_to_excel' চালাবে। "
+                "বড় PDF বইয়ের নির্দিষ্ট পৃষ্ঠা পড়তে বললে 'read_pdf_pages', "
+                "অধ্যায় বা বিষয় খুঁজতে বললে 'search_pdf_topic', "
+                "Excel বানাতে বললে 'export_to_excel', "
                 "হোয়াটসঅ্যাপে মেসেজ বা কল করতে বললে 'prepare_whatsapp_action', "
-                "নম্বর সেভ করতে বললে 'save_whatsapp_contact', "
                 "ইউটিউব থেকে গান চালাতে বললে 'play_youtube_song' "
                 "এবং 'যা লেখা হয়েছে তা পড়' বললে 'read_aloud' টুল চালাবে।"
             )
