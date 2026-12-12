@@ -23,8 +23,12 @@ from openpyxl.utils import get_column_letter
 import streamlit as st
 import streamlit.components.v1 as components
 from docx import Document
+from docx.enum.section import WD_SECTION
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Inches, Pt
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+from docx.shared import Inches, Pt, RGBColor
 from dotenv import load_dotenv
 from pypdf import PdfReader, PdfWriter
 from google import genai
@@ -178,6 +182,11 @@ BN_ORDINAL_NAMES = {
 }
 
 _BN_DIGITS_MAP = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+_EN_TO_BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+
+
+def to_bn_num(val) -> str:
+    return str(val).translate(_EN_TO_BN_DIGITS)
 
 
 def _parse_chapter_number(text: str) -> int | None:
@@ -186,18 +195,15 @@ def _parse_chapter_number(text: str) -> int | None:
     if not norm:
         return None
 
-    # সরাসরি পূর্ণ সংখ্যা দিলে (যেমন "1" বা "২")
     clean_num = norm.translate(_BN_DIGITS_MAP).strip()
     if clean_num.isdigit():
         return int(clean_num)
 
-    # অর্ডিনাল শব্দ খোঁজা
     for token, num in ORDINAL_TO_NUM.items():
         t_norm = unicodedata.normalize("NFC", token).lower()
         if re.search(rf"(?:^|\s|[-–—:.]){re.escape(t_norm)}(?:$|\s|[-–—:.])", norm):
             return num
 
-    # "অধ্যায় ৫" বা "Chapter 5" প্যাটার্ন
     m = re.search(
         r"(?:অধ্যায়|পরিচ্ছেদ|chapter|unit|module)\s*[-–—:.]?\s*([০-৯0-9]+)",
         norm,
@@ -230,11 +236,9 @@ def _detect_chapters_from_text_pages(pages_list: list[str]) -> list[dict]:
     for p_idx, raw_txt in enumerate(pages_list, start=1):
         norm_txt = unicodedata.normalize("NFC", raw_txt or "")
         lines = [ln.strip() for ln in norm_txt.splitlines() if ln.strip()]
-        # পৃষ্ঠার প্রথম ১২ লাইনের মধ্যে অধ্যায়ের শিরোনাম খোঁজা
         for l_idx, line in enumerate(lines[:12]):
             if len(line) > 95:
                 continue
-            # সূচিপত্রের লাইন (শেষে ডট ও পৃষ্ঠা নম্বর থাকলে) বাদ দেওয়া
             if re.search(r"[\.…]{3,}\s*[০-৯0-9]+\s*$", line):
                 continue
 
@@ -267,7 +271,6 @@ def _detect_chapters_from_text_pages(pages_list: list[str]) -> list[dict]:
     if not raw_hits:
         return []
 
-    # যদি সূচিপত্রেও একবার ও মূল বইয়ে একবার পাওয়া যায়, তবে মূল বইয়ের শেষেরটি রাখা
     by_chapter: dict[int, dict] = {}
     for hit in raw_hits:
         cnum = hit["chapter_num"]
@@ -548,7 +551,7 @@ def _vision_ocr_bytes(
 
 
 def process_uploaded_file(uploaded_file, client) -> dict:
-    """২০০-৩০০ পৃষ্ঠার PDF বই (অধ্যায় ইনডেক্সিংসহ), ছবি, Word ও Excel লোড করে।"""
+    """২০০-৩০০ পৃষ্ঠার PDF বই, ছবি (raw imageসহ), Word ও Excel লোড করে।"""
     file_bytes = uploaded_file.read()
     name = uploaded_file.name
     lower_name = name.lower()
@@ -598,6 +601,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "pages": pages_list,
             "chapters": chapters,
             "raw_bytes": file_bytes,
+            "mime_type": "application/pdf",
             "text": full_or_preview,
         }
 
@@ -611,8 +615,11 @@ def process_uploaded_file(uploaded_file, client) -> dict:
         ext = os.path.splitext(lower_name)[1]
         mime_type = mime_map.get(ext, "image/png")
         img_prompt = (
-            "এই ছবির ভেতরের সব লেখা, শিরোনাম, টেবিলের সারি ও কলাম, "
-            "প্রশ্ন ও বিকল্পসমূহ নির্ভুলভাবে এবং ক্রমানুসারে টেক্সট আকারে বের করে দাও।"
+            "এই ছবির ভেতরের সব লেখা, শিরোনাম (স্কুলের নাম, বিষয়, সময়, বিষয় কোড, পূর্ণমান), "
+            "১ থেকে শেষ পর্যন্ত সব প্রশ্ন ক্রমানুসারে, চারটি অপশন (ক, খ, গ, ঘ), "
+            "বহুপদী (i, ii, iii) বিবৃতি, টেবিলের সব সারি-কলাম এবং কোনো চিত্র থাকলে "
+            "চিত্রের প্রতিটি কোণ/সংখ্যা/অক্ষরের (যেমন ৩৫°, ০°, O, ক) নিখুঁত বিবরণ "
+            "একটিও বাদ না দিয়ে বের করে দাও।"
         )
         text_out, _ = _vision_ocr_bytes(
             file_bytes, mime_type, client, img_prompt
@@ -620,11 +627,12 @@ def process_uploaded_file(uploaded_file, client) -> dict:
         return {
             "name": name,
             "kind": "image",
-            "mode": "ছবি (Image OCR)",
+            "mode": "ছবি (Image + Vision OCR)",
             "total_pages": 1,
             "pages": [text_out],
             "chapters": [],
-            "raw_bytes": None,
+            "raw_bytes": file_bytes,
+            "mime_type": mime_type,
             "text": text_out,
         }
 
@@ -651,6 +659,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "pages": [combined],
             "chapters": [],
             "raw_bytes": None,
+            "mime_type": "",
             "text": combined,
         }
 
@@ -679,6 +688,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
             "pages": [combined],
             "chapters": [],
             "raw_bytes": None,
+            "mime_type": "",
             "text": combined,
         }
 
@@ -690,12 +700,12 @@ def process_uploaded_file(uploaded_file, client) -> dict:
         "pages": [],
         "chapters": [],
         "raw_bytes": None,
+        "mime_type": "",
         "text": "",
     }
 
 
 def _find_pdf_doc(filename: str = "") -> dict | None:
-    """আপলোড তালিকা থেকে নির্ধারিত বা সর্বশেষ PDF ডকুমেন্টটি খুঁজে নেয়।"""
     docs = st.session_state.get("uploaded_docs_list", [])
     pdfs = [d for d in docs if d.get("kind") == "pdf"]
     if not pdfs:
@@ -707,12 +717,392 @@ def _find_pdf_doc(filename: str = "") -> dict | None:
     return pdfs[-1]
 
 
-# --- এজেন্টের ১৯টি কাস্টম টুল ---
+# --- Word ডকুমেন্ট ফরম্যাটিং সহায়ক ফাংশন ---
+
+def _set_cell_shading(cell, hex_color: str):
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def _set_cell_borders(cell, color: str = "555555", sz: str = "4", val: str = "single"):
+    tcPr = cell._tc.get_or_add_tcPr()
+    borders = parse_xml(
+        f'<w:tcBorders {nsdecls("w")}>'
+        f'<w:top w:val="{val}" w:sz="{sz}" w:space="0" w:color="{color}"/>'
+        f'<w:left w:val="{val}" w:sz="{sz}" w:space="0" w:color="{color}"/>'
+        f'<w:bottom w:val="{val}" w:sz="{sz}" w:space="0" w:color="{color}"/>'
+        f'<w:right w:val="{val}" w:sz="{sz}" w:space="0" w:color="{color}"/>'
+        f'</w:tcBorders>'
+    )
+    tcPr.append(borders)
+
+
+def _set_table_borderless(table):
+    tblPr = table._tbl.tblPr
+    borders = parse_xml(
+        f'<w:tblBorders {nsdecls("w")}>'
+        '<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '<w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+        '</w:tblBorders>'
+    )
+    tblPr.append(borders)
+
+
+def _set_section_columns(section, num_cols: int = 3, sep: bool = True, space_twips: int = 220):
+    sectPr = section._sectPr
+    for old in sectPr.findall(qn("w:cols")):
+        sectPr.remove(old)
+    cols = OxmlElement("w:cols")
+    cols.set(qn("w:num"), str(num_cols))
+    cols.set(qn("w:space"), str(space_twips))
+    if sep and num_cols > 1:
+        cols.set(qn("w:sep"), "1")
+    sectPr.append(cols)
+
+
+def _configure_compact_margins(section, margin_in: float = 0.45):
+    section.page_width = Inches(8.5)
+    section.page_height = Inches(11.0)
+    section.top_margin = Inches(margin_in)
+    section.bottom_margin = Inches(margin_in)
+    section.left_margin = Inches(margin_in)
+    section.right_margin = Inches(margin_in)
+
+
+def _add_styled_run(para, text: str, size_pt: float = 9.5, bold: bool = False, italic: bool = False, color_rgb: tuple | None = None):
+    run = para.add_run(text)
+    run.font.name = "Kalpurush"
+    run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
+    run.font.size = Pt(size_pt)
+    run.bold = bold
+    run.italic = italic
+    if color_rgb:
+        run.font.color.rgb = RGBColor(*color_rgb)
+    return run
+
+
+def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
+    """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
+    plt.close("all")
+    fig, ax = plt.subplots(figsize=(2.4, 2.1), dpi=180)
+    safe_globals = {"plt": plt, "math": math, "__builtins__": __builtins__}
+    try:
+        exec(matplotlib_code, safe_globals, {"fig": fig, "ax": ax})
+        plt.tight_layout(pad=0.2)
+        plt.savefig(out_png, bbox_inches="tight", dpi=180)
+        plt.close("all")
+        return os.path.exists(out_png)
+    except Exception:
+        plt.close("all")
+        return False
+
+
+# --- এজেন্টের ২০টি কাস্টম টুল ---
+
+def create_board_exam_paper(
+    filename: str,
+    school_name: str,
+    subject_name: str,
+    questions_json: str,
+    subject_code: str = "১১০",
+    duration: str = "৩০ মিনিট",
+    full_marks: str = "৩০",
+    columns: int = 3,
+    include_omr_footer: bool = True,
+    include_answer_key: bool = True,
+) -> str:
+    """বোর্ড ও স্কুলের টেস্ট পরীক্ষার প্রকৃত ৩-কলাম (বা ২-কলাম) লেআউটে
+    সাজানো Word (.docx) প্রশ্নপত্র তৈরি করে। এতে কোনো কাঁচা HTML ট্যাগ থাকে না—
+    বরং নেটিভ Word কলাম, বর্ডারযুক্ত উদ্দীপক সারণি, matplotlib দিয়ে আঁকা চিত্র,
+    ২x২ অপশন টেবিল (ক, খ, গ, ঘ), নিচে OMR বৃত্ত সারি এবং উত্তরমালা যুক্ত থাকে।
+
+    questions_json হবে একটি JSON অ্যারে, যেখানে প্রতিটি প্রশ্নের অবজেক্টে থাকবে:
+    {
+      "q_no": "১",
+      "stimulus_title": "(ঐচ্ছিক) উদ্দীপকটি পড়ে ২২ ও ২৩নং প্রশ্নের উত্তর দাও :",
+      "stimulus_text": "(ঐচ্ছিক) উদ্দীপকের অনুচ্ছেদ",
+      "stimulus_table": "(ঐচ্ছিক) ২ডি তালিকা যেমন [['ঋতু', 'সময়কাল'], ['X', 'মার্চ থেকে মে']]",
+      "stimulus_diagram_code": "(ঐচ্ছিক) চিত্র আঁকার Python matplotlib কোড (লেবেল ইংরেজিতে বা সংখ্যায়)",
+      "question_text": "প্রশ্নের মূল লেখা",
+      "roman_statements": "(ঐচ্ছিক) ['i. বিবৃতি ১', 'ii. বিবৃতি ২', 'iii. বিবৃতি ৩']",
+      "roman_prompt": "(ঐচ্ছিক) নিচের কোনটি সঠিক?",
+      "options": {"ক": "অপশন ১", "খ": "অপশন ২", "গ": "অপশন ৩", "ঘ": "অপশন ৪"},
+      "correct_option": "খ",
+      "explanation": "(ঐচ্ছিক) সংক্ষিপ্ত ব্যাখ্যা"
+    }
+    """
+    clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
+    if not clean_name.endswith(".docx"):
+        clean_name += ".docx"
+
+    try:
+        q_list = json.loads(questions_json)
+        if isinstance(q_list, dict) and "questions" in q_list:
+            q_list = q_list["questions"]
+        if not isinstance(q_list, list) or not q_list:
+            return "questions_json অবশ্যই প্রশ্নের একটি অ-শূন্য JSON তালিকা হতে হবে।"
+    except Exception as e:
+        return f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}"
+
+    num_cols = 2 if int(columns) == 2 else 3
+    body_pt = 9.5 if num_cols == 3 else 10.5
+
+    doc = Document()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Kalpurush"
+    normal_style.font.size = Pt(body_pt)
+    normal_style.paragraph_format.line_spacing = 1.0
+    normal_style.paragraph_format.space_before = Pt(0)
+    normal_style.paragraph_format.space_after = Pt(1.5)
+
+    sec0 = doc.sections[0]
+    _configure_compact_margins(sec0, margin_in=0.42)
+    _set_section_columns(sec0, num_cols=1, sep=False)
+
+    # --- ১. শীর্ষ পরীক্ষার শিরোনাম ব্লক (১ কলাম ফুল-উইডথ) ---
+    hdr_tbl = doc.add_table(rows=2, cols=3)
+    hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_table_borderless(hdr_tbl)
+    col_widths = [Inches(2.1), Inches(3.46), Inches(2.1)]
+    for row in hdr_tbl.rows:
+        for idx, w in enumerate(col_widths):
+            row.cells[idx].width = w
+
+    # বাম: সময়
+    p_time = hdr_tbl.cell(0, 0).paragraphs[0]
+    p_time.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    _add_styled_run(p_time, f"সময়—{duration}", size_pt=10, bold=True)
+
+    # মাঝখানে: স্কুলের নাম
+    p_school = hdr_tbl.cell(0, 1).paragraphs[0]
+    p_school.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _add_styled_run(p_school, school_name.strip(), size_pt=14, bold=True)
+
+    # ডান: বিষয় কোড বক্স
+    p_code = hdr_tbl.cell(0, 2).paragraphs[0]
+    p_code.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    code_digits = " | ".join(list(re.sub(r"\s+", "", subject_code)))
+    _add_styled_run(p_code, f"বিষয় কোড : [{code_digits}]", size_pt=10, bold=True)
+
+    # ২য় সারি: বিষয় ও পূর্ণমান
+    p_subj = hdr_tbl.cell(1, 1).paragraphs[0]
+    p_subj.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _add_styled_run(p_subj, subject_name.strip(), size_pt=11, bold=True)
+
+    p_marks = hdr_tbl.cell(1, 2).paragraphs[0]
+    p_marks.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _add_styled_run(p_marks, f"পূর্ণমান—{full_marks}", size_pt=10, bold=True)
+
+    # বিশেষ দ্রষ্টব্য বক্স
+    notice_tbl = doc.add_table(rows=1, cols=1)
+    notice_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    ncell = notice_tbl.cell(0, 0)
+    ncell.width = Inches(7.66)
+    _set_cell_borders(ncell, color="222222", sz="6")
+    _set_cell_shading(ncell, "F8FAFC")
+    np = ncell.paragraphs[0]
+    np.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    np.paragraph_format.line_spacing = 1.0
+    _add_styled_run(np, "বিশেষ দ্রষ্টব্য : ", size_pt=8.5, bold=True)
+    _add_styled_run(
+        np,
+        "সরবরাহকৃত বহুনির্বাচনি অভীক্ষার উত্তরপত্রে প্রশ্নের ক্রমিক নম্বরের বিপরীতে প্রদত্ত "
+        "বর্ণসংবলিত বৃত্তসমূহ হতে সঠিক/সর্বোৎকৃষ্ট উত্তরের বৃত্তটি বল পয়েন্ট কলম দ্বারা সম্পূর্ণ ভরাট কর। "
+        "প্রতিটি প্রশ্নের মান ১। সকল প্রশ্নের উত্তর দিতে হবে। প্রশ্নপত্রে কোনো প্রকার দাগ/চিহ্ন দেওয়া যাবে না।",
+        size_pt=8.5,
+    )
+
+    # --- ২. মূল প্রশ্নপত্র সেকশন (৩-কলাম বা ২-কলাম বোর্ড ফরম্যাট) ---
+    q_sec = doc.add_section(WD_SECTION.NEW_PAGE if False else WD_SECTION.CONTINUOUS)
+    _configure_compact_margins(q_sec, margin_in=0.42)
+    _set_section_columns(q_sec, num_cols=num_cols, sep=True, space_twips=200)
+
+    temp_diagrams = []
+    answer_records = []
+
+    for idx, q in enumerate(q_list, start=1):
+        q_no = str(q.get("q_no") or to_bn_num(idx)).strip().rstrip(".")
+        stim_title = (q.get("stimulus_title") or "").strip()
+        stim_text = (q.get("stimulus_text") or "").strip()
+        stim_table = q.get("stimulus_table")
+        stim_diag_code = (q.get("stimulus_diagram_code") or "").strip()
+        q_text = (q.get("question_text") or "").strip()
+        romans = q.get("roman_statements") or []
+        roman_prompt = (q.get("roman_prompt") or "").strip()
+        raw_opts = q.get("options") or {}
+        corr = str(q.get("correct_option") or "").strip()
+        expl = (q.get("explanation") or "").strip()
+
+        answer_records.append((q_no, corr, expl))
+
+        # উদ্দীপক শিরোনাম ও লেখা
+        if stim_title:
+            pst = doc.add_paragraph()
+            pst.paragraph_format.space_before = Pt(3)
+            pst.paragraph_format.keep_with_next = True
+            _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
+
+        if stim_text:
+            pstx = doc.add_paragraph()
+            pstx.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            pstx.paragraph_format.keep_with_next = True
+            _add_styled_run(pstx, stim_text, size_pt=body_pt)
+
+        # উদ্দীপক টেবিল (নেটিভ Word টেবিল)
+        if isinstance(stim_table, list) and stim_table and isinstance(stim_table[0], list):
+            r_cnt = len(stim_table)
+            c_cnt = max(len(r) for r in stim_table)
+            st_tbl = doc.add_table(rows=r_cnt, cols=c_cnt)
+            st_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+            col_w = Inches(2.25 / max(1, c_cnt)) if num_cols == 3 else Inches(3.4 / max(1, c_cnt))
+            for r_i, row_vals in enumerate(stim_table):
+                for c_i in range(c_cnt):
+                    cell = st_tbl.cell(r_i, c_i)
+                    cell.width = col_w
+                    _set_cell_borders(cell, color="333333", sz="4")
+                    if r_i == 0:
+                        _set_cell_shading(cell, "EEF2F6")
+                    cp = cell.paragraphs[0]
+                    cp.alignment = WD_ALIGN_PARAGRAPH.CENTER if r_i == 0 else WD_ALIGN_PARAGRAPH.LEFT
+                    cp.paragraph_format.line_spacing = 1.0
+                    val_str = str(row_vals[c_i]) if c_i < len(row_vals) else ""
+                    _add_styled_run(cp, val_str, size_pt=body_pt - 0.5, bold=(r_i == 0))
+
+        # উদ্দীপক চিত্র (matplotlib দিয়ে আঁকা ও এম্বেড করা)
+        if stim_diag_code:
+            diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
+            if _render_inline_diagram(stim_diag_code, diag_file):
+                temp_diagrams.append(diag_file)
+                p_img = doc.add_paragraph()
+                p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p_img.paragraph_format.keep_with_next = True
+                img_w = Inches(1.65) if num_cols == 3 else Inches(2.2)
+                p_img.add_run().add_picture(diag_file, width=img_w)
+
+        # মূল প্রশ্ন
+        pq = doc.add_paragraph()
+        pq.paragraph_format.space_before = Pt(2)
+        pq.paragraph_format.keep_with_next = True
+        _add_styled_run(pq, f"{q_no}. ", size_pt=body_pt, bold=True)
+        _add_styled_run(pq, q_text, size_pt=body_pt, bold=bool(romans))
+
+        # বহুপদী বিবৃতি (i, ii, iii)
+        if isinstance(romans, list) and romans:
+            for r_line in romans:
+                pr = doc.add_paragraph()
+                pr.paragraph_format.left_indent = Inches(0.16)
+                pr.paragraph_format.keep_with_next = True
+                _add_styled_run(pr, str(r_line).strip(), size_pt=body_pt)
+            pr_ask = doc.add_paragraph()
+            pr_ask.paragraph_format.keep_with_next = True
+            _add_styled_run(
+                pr_ask,
+                roman_prompt or "নিচের কোনটি সঠিক?",
+                size_pt=body_pt,
+                bold=True,
+            )
+
+        # ৪টি অপশন (ক, খ, গ, ঘ) — ২x২ নেটিভ Word টেবিল
+        opt_labels = ["ক", "খ", "গ", "ঘ"]
+        if isinstance(raw_opts, dict):
+            opt_vals = [
+                str(raw_opts.get(lbl) or raw_opts.get(k_en) or "").strip()
+                for lbl, k_en in zip(opt_labels, ["A", "B", "C", "D"])
+            ]
+        elif isinstance(raw_opts, list):
+            opt_vals = [str(raw_opts[i]).strip() if i < len(raw_opts) else "" for i in range(4)]
+        else:
+            opt_vals = ["", "", "", ""]
+
+        opt_tbl = doc.add_table(rows=2, cols=2)
+        _set_table_borderless(opt_tbl)
+        half_w = Inches(1.16) if num_cols == 3 else Inches(1.78)
+        grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
+        for r_i, c_i, o_idx in grid_map:
+            cell = opt_tbl.cell(r_i, c_i)
+            cell.width = half_w
+            op = cell.paragraphs[0]
+            op.paragraph_format.line_spacing = 1.0
+            op.paragraph_format.space_before = Pt(0)
+            op.paragraph_format.space_after = Pt(1)
+            _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
+            _add_styled_run(op, opt_vals[o_idx], size_pt=body_pt)
+
+    # --- ৩. নিচের OMR বৃত্ত সারি (১ থেকে N পর্যন্ত) ---
+    if include_omr_footer:
+        omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
+        _configure_compact_margins(omr_sec, margin_in=0.42)
+        _set_section_columns(omr_sec, num_cols=1, sep=False)
+
+        omr_cols = 10
+        omr_rows = math.ceil(len(q_list) / omr_cols)
+        omr_tbl = doc.add_table(rows=omr_rows, cols=omr_cols)
+        omr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        cell_w = Inches(7.66 / omr_cols)
+        for r_i in range(omr_rows):
+            for c_i in range(omr_cols):
+                q_idx = r_i * omr_cols + c_i
+                cell = omr_tbl.cell(r_i, c_i)
+                cell.width = cell_w
+                _set_cell_borders(cell, color="444444", sz="4")
+                p = cell.paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.line_spacing = 1.0
+                if q_idx < len(q_list):
+                    bn_i = to_bn_num(q_idx + 1)
+                    _add_styled_run(p, f"{bn_i} ", size_pt=7.5, bold=True)
+                    _add_styled_run(p, "ক খ গ ঘ", size_pt=7.0)
+
+    # --- ৪. উত্তরমালা (Answer Key) ---
+    if include_answer_key and answer_records:
+        ans_sec = doc.add_section(WD_SECTION.NEW_PAGE)
+        _configure_compact_margins(ans_sec, margin_in=0.5)
+        _set_section_columns(ans_sec, num_cols=1, sep=False)
+
+        pa_hdr = doc.add_paragraph()
+        pa_hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _add_styled_run(pa_hdr, f"উত্তরমালা — {school_name} ({subject_name})", size_pt=12, bold=True)
+
+        ans_cols = 5
+        ans_rows = math.ceil(len(answer_records) / ans_cols)
+        ans_tbl = doc.add_table(rows=ans_rows, cols=ans_cols)
+        ans_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        aw = Inches(7.5 / ans_cols)
+        for r_i in range(ans_rows):
+            for c_i in range(ans_cols):
+                idx = r_i * ans_cols + c_i
+                cell = ans_tbl.cell(r_i, c_i)
+                cell.width = aw
+                _set_cell_borders(cell, color="888888", sz="4")
+                p = cell.paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                if idx < len(answer_records):
+                    qn_s, co_s, _ = answer_records[idx]
+                    _add_styled_run(p, f"{qn_s}. ({co_s})", size_pt=9.5, bold=True)
+
+    doc.save(clean_name)
+    for tmp_f in temp_diagrams:
+        if os.path.exists(tmp_f):
+            os.remove(tmp_f)
+
+    st.session_state["latest_docx"] = clean_name
+    if "current_docx" in st.session_state:
+        st.session_state.current_docx.append(clean_name)
+    log_tool(
+        f"📄 বোর্ড মডেল টেস্ট পেপার টুল: '{clean_name}' ({len(q_list)}টি প্রশ্ন, {num_cols} কলাম) তৈরি হয়েছে"
+    )
+    return (
+        f"'{clean_name}' নামে {num_cols}-কলামের বোর্ড-মানের Word প্রশ্নপত্র তৈরি হয়েছে "
+        f"(মোট {len(q_list)}টি প্রশ্ন, চিত্র ও OMRসহ)। নিচে ডাউনলোড বাটন যুক্ত করা হয়েছে।"
+    )
+
 
 def list_pdf_chapters(filename: str = "") -> str:
-    """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম (প্রথম অধ্যায়,
-    দ্বিতীয় অধ্যায়...) এবং তাদের শুরু-শেষ পৃষ্ঠা নম্বরের তালিকা দেখায়।
-    """
+    """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম ও পৃষ্ঠা নম্বরের তালিকা দেখায়।"""
     pdf_doc = _find_pdf_doc(filename)
     if not pdf_doc:
         return "বর্তমানে কোনো PDF বই আপলোড করা নেই।"
@@ -739,10 +1129,7 @@ def list_pdf_chapters(filename: str = "") -> str:
 
 
 def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
-    """ব্যবহারকারী যখন অধ্যায়ের ক্রম (যেমন: 'প্রথম অধ্যায়', 'দ্বিতীয় অধ্যায়',
-    '৩য় অধ্যায়', 'Chapter 2') অথবা অধ্যায়ের নাম বলে পড়তে বা প্রশ্ন বানাতে বলেন,
-    তখন ওই অধ্যায়ের শুরু থেকে শেষ পৃষ্ঠা পর্যন্ত লেখা পড়ে আনে।
-    """
+    """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
     pdf_doc = _find_pdf_doc(filename)
     if not pdf_doc:
         return (
@@ -754,7 +1141,6 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
     chapters = pdf_doc.get("chapters") or []
     target_ch = None
 
-    # ১. প্রথম অধ্যায় / দ্বিতীয় অধ্যায় / ২য় অধ্যায় / Chapter 2 ইত্যাদি সংখ্যা দিয়ে খোঁজা
     ch_num = _parse_chapter_number(query_clean)
     if ch_num is not None and chapters:
         for ch in chapters:
@@ -762,7 +1148,6 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 target_ch = ch
                 break
 
-    # ২. অধ্যায়ের শিরোনামের নাম দিয়ে খোঁজা
     if target_ch is None and chapters:
         for ch in chapters:
             ctitle = unicodedata.normalize("NFC", ch.get("title", "")).lower()
@@ -790,7 +1175,6 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
             )
         return f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}"
 
-    # ৩. ইনডেক্সে না মিললে পুরো বইয়ের সব পৃষ্ঠায় টেক্সট সার্চ করা
     return search_pdf_topic(keyword=query_clean, filename=filename)
 
 
@@ -798,8 +1182,7 @@ def read_pdf_pages(
     start_page: int, end_page: int, filename: str = ""
 ) -> str:
     """আপলোড করা ২০০–৩০০ পৃষ্ঠার বড় বই (PDF) থেকে নির্দিষ্ট start_page থেকে
-    end_page পর্যন্ত (১-ভিত্তিক পৃষ্ঠা নম্বর) লেখা পড়ে আনে।
-    স্ক্যান করা PDF হলেও কেবল ওই পৃষ্ঠাগুলো কেটে OCR করে পড়ে নেয়।
+    end_page পর্যন্ত লেখা পড়ে আনে।
     """
     pdf_doc = _find_pdf_doc(filename)
     if not pdf_doc:
@@ -879,9 +1262,7 @@ def read_pdf_pages(
 
 
 def search_pdf_topic(keyword: str, filename: str = "") -> str:
-    """বড় বইয়ের (PDF) সব পৃষ্ঠা খুঁজে কোনো অধ্যায় বা বিষয়ের নাম কোন কোন
-    পৃষ্ঠায় আছে তার তালিকা ও প্রাসঙ্গিক অংশ বের করে দেয়।
-    """
+    """বড় বইয়ের সব পৃষ্ঠা খুঁজে কোনো অধ্যায় বা বিষয়ের নাম কোন পৃষ্ঠায় আছে তা বের করে।"""
     pdf_doc = _find_pdf_doc(filename)
     if not pdf_doc:
         return "বর্তমানে কোনো PDF ফাইল আপলোড করা নেই।"
@@ -923,9 +1304,7 @@ def search_pdf_topic(keyword: str, filename: str = "") -> str:
 
 
 def export_to_excel(filename: str, sheets_json: str) -> str:
-    """ব্যবহারকারীর দেওয়া মডেল বা ফরম্যাট অনুযায়ী এক বা একাধিক শিটযুক্ত
-    সাজানো Excel (.xlsx) ফাইল তৈরি করে।
-    """
+    """ব্যবহারকারীর দেওয়া মডেল অনুযায়ী এক বা একাধিক শিটযুক্ত Excel (.xlsx) ফাইল তৈরি করে।"""
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".xlsx"):
         clean_name += ".xlsx"
@@ -1342,10 +1721,14 @@ def generate_diagram(
 
 
 def export_to_word(filename: str, title: str, content: str) -> str:
-    """নোট, সারসংক্ষেপ বা প্রশ্নোত্তর Word (.docx) ফাইলে সংরক্ষণ করে।"""
+    """সাধারণ নোট বা সারসংক্ষেপ Word (.docx) ফাইলে সংরক্ষণ করে।
+    (পরীক্ষার প্রশ্নপত্রের জন্য এই টুলের বদলে 'create_board_exam_paper' ব্যবহার করবে।)
+    """
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".docx"):
         clean_name += ".docx"
+    # দুর্ঘটনাবশত HTML ট্যাগ থাকলে পরিষ্কার করা
+    clean_content = re.sub(r"<[^>]+>", " ", content)
     log_tool(f"📝 Word এক্সপোর্ট টুল: '{clean_name}' তৈরি করা হয়েছে")
     doc = Document()
     style = doc.styles["Normal"]
@@ -1353,7 +1736,7 @@ def export_to_word(filename: str, title: str, content: str) -> str:
     style.font.size = Pt(12)
     heading = doc.add_heading(title, level=1)
     heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    for line in content.split("\n"):
+    for line in clean_content.split("\n"):
         if line.strip():
             p = doc.add_paragraph(line.strip())
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
@@ -1486,19 +1869,18 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
+- মডেল প্রশ্নপত্র বা টেস্ট পেপার Word (.docx) ফাইলে তৈরির নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
+  ১) Word ফাইলে কখনোই <html>, <div>, <table>, <style> বা কোনো HTML ট্যাগ লিখবে না।
+  ২) মডেল প্রশ্ন বা টেস্ট পেপার তৈরির জন্য অবশ্যই 'create_board_exam_paper' টুল ব্যবহার করবে।
+  ৩) নমুনা ছবির মতো হলে সব কয়টি প্রশ্ন (যেমন ১ থেকে ৩০ পর্যন্ত সবগুলো প্রশ্ন, একটিও বাদ না দিয়ে) ক্রমানুসারে সাজাবে; ১ পেজে ১টি প্রশ্ন বানাবে না।
+  ৪) উদ্দীপকে কোনো জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে টেক্সট প্লেসহোল্ডার ("[চিত্র]") না লিখে 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে যাতে চিত্রটি সরাসরি Word ফাইলে আঁকা হয়ে বসে (চিত্রের অক্ষর/সংখ্যা ইংরেজিতে বা ডিগ্রি চিহ্নে দেবে যাতে ফন্ট ভেঙে না যায়)।
+  ৫) উদ্দীপকে ছক বা সারণি থাকলে 'stimulus_table'-এ 2D তালিকা আকারে দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
-  ১) ব্যবহারকারী যদি "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়", "৩য় অধ্যায়", "Chapter 2" অথবা কোনো অধ্যায়ের নাম উল্লেখ করেন, তবে সরাসরি 'read_pdf_chapter(chapter_query=...)' চালাবে।
-  ২) ব্যবহারকারী যদি বইয়ের অধ্যায় তালিকা বা সূচিপত্র দেখতে চান, তবে 'list_pdf_chapters' চালাবে।
-  ৩) ব্যবহারকারী যদি নির্দিষ্ট পৃষ্ঠা নম্বর উল্লেখ করেন (যেমন: "পৃষ্ঠা ৮০ থেকে ৯৫ পড়ো"), তবে 'read_pdf_pages(start_page=80, end_page=95)' চালাবে।
-  ৪) কোনো নির্দিষ্ট শব্দ বা বিষয় খুঁজতে বললে 'search_pdf_topic(keyword=...)' চালাবে।
-  ৫) নমুনা Excel/Word ফাইল থাকলে 'read_uploaded_document' দিয়ে মডেল দেখে নেবে এবং 'export_to_excel' বা 'export_to_word' দিয়ে আউটপুট ফাইল বানাবে।
-- ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
-- কোনো ব্যক্তির হোয়াটসঅ্যাপ নম্বর সেভ করতে বললে 'save_whatsapp_contact' টুল চালাবে।
-- হোয়াটসঅ্যাপে কাউকে মেসেজ পাঠাতে বা কল করতে বললে 'prepare_whatsapp_action' টুল চালাবে।
-- ইউটিউব থেকে গান, গজল বা সুর চালাতে বললে 'play_youtube_song' টুল চালাবে।
-- ইমেল লিখতে বললে প্রথমে confirm_send=False দিয়ে খসড়া দেখাবে এবং অনুমতি পেলে confirm_send=True দিয়ে পাঠাবে।
-- ওয়েবসাইট তৈরি করতে বললে 'build_website' টুল দিয়ে সম্পূর্ণ রেসপনসিভ HTML5 কোড তৈরি করবে।
-- গাণিতিক প্রতীক লেখার সময় '$...$' (যেমন $\\triangle ABC$) ব্যবহার করবে।
+  ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
+  ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
+  ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে।
+- কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
+- গাণিতিক প্রতীক লেখার সময় '$...$' ব্যবহার করবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
@@ -1518,6 +1900,7 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                create_board_exam_paper,
                 read_pdf_chapter,
                 list_pdf_chapters,
                 read_pdf_pages,
@@ -1645,6 +2028,26 @@ def run_agent_turn(payload, display_user_text: str):
     with st.chat_message("user"):
         st.markdown(display_user_text)
 
+    # আপলোড করা ছবি থাকলে সরাসরি মাল্টিমোডাল ইনপুটে যুক্ত করা যাতে মডেল নিখুঁতভাবে দেখতে পায়
+    active_images = [
+        d
+        for d in st.session_state.get("uploaded_docs_list", [])
+        if d.get("kind") == "image" and d.get("raw_bytes")
+    ]
+    final_payload = payload
+    if active_images:
+        img_parts = [
+            types.Part.from_bytes(
+                data=img["raw_bytes"],
+                mime_type=img.get("mime_type") or "image/png",
+            )
+            for img in active_images[-2:]
+        ]
+        if isinstance(payload, list):
+            final_payload = img_parts + payload
+        else:
+            final_payload = img_parts + [str(payload)]
+
     with st.chat_message("assistant"):
         st.session_state.current_tools = []
         st.session_state.current_images = []
@@ -1660,7 +2063,7 @@ def run_agent_turn(payload, display_user_text: str):
             reply = ""
             for attempt in range(1, 4):
                 try:
-                    response = st.session_state.chat.send_message(payload)
+                    response = st.session_state.chat.send_message(final_payload)
                     reply = response.text
                     break
                 except errors.ServerError:
@@ -1730,10 +2133,11 @@ def run_agent_turn(payload, display_user_text: str):
             if os.path.exists(doc_path):
                 with open(doc_path, "rb") as f:
                     st.download_button(
-                        label=f"📥 Word ফাইল ডাউনলোড করুন ({doc_path})",
+                        label=f"📥 Word প্রশ্নপত্র ডাউনলোড করুন ({doc_path})",
                         data=f.read(),
                         file_name=doc_path,
                         mime=docx_mime,
+                        type="primary",
                         key=(
                             f"live_dl_{len(st.session_state.messages)}"
                             f"_{d_idx}_{doc_path}"
@@ -1759,6 +2163,7 @@ def run_agent_turn(payload, display_user_text: str):
         if any(
             "সংরক্ষণ টুল" in t
             or "Word এক্সপোর্ট টুল" in t
+            or "বোর্ড মডেল টেস্ট পেপার" in t
             or "Excel এক্সপোর্ট টুল" in t
             or "কন্টাক্ট সেভ" in t
             for t in used_tools
@@ -1797,7 +2202,7 @@ with st.sidebar:
             st.session_state.uploaded_docs_list = []
             st.rerun()
     else:
-        st.caption("নিচের '+' বাটনে ২০০–৩০০ পৃষ্ঠার PDF বই, ছবি বা Word যুক্ত করুন।")
+        st.caption("নিচের '+' বাটনে PDF বই, নমুনা প্রশ্নপত্রের ছবি বা Word যুক্ত করুন।")
 
     st.divider()
     st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
@@ -1866,8 +2271,8 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • অধ্যায় ও পৃষ্ঠাভিত্তিক PDF বই রিডার • Excel/Word মডেল • "
-    "WhatsApp • ইউটিউব গান • ইমেল"
+    "ভয়েস কমান্ড • বোর্ড মডেল টেস্ট পেপার (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
+    "Excel • WhatsApp"
 )
 
 docx_mime_main = (
@@ -1912,10 +2317,11 @@ for idx, msg in enumerate(st.session_state.messages):
             if os.path.exists(doc_path):
                 with open(doc_path, "rb") as f:
                     st.download_button(
-                        label=f"📥 Word ফাইল ডাউনলোড করুন ({doc_path})",
+                        label=f"📥 Word প্রশ্নপত্র ডাউনলোড করুন ({doc_path})",
                         data=f.read(),
                         file_name=doc_path,
                         mime=docx_mime_main,
+                        type="primary",
                         key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
                     )
 
@@ -1972,8 +2378,8 @@ if submission:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন আপনি বলতে পারেন: **'প্রথম অধ্যায় পড়ো'**, **'দ্বিতীয় অধ্যায় থেকে ১০টি কুইজ বানাও'**, "
-                "অথবা **'পৃষ্ঠা ৪৫ থেকে ৬০ পড়ে প্রশ্ন তৈরি করো'**।"
+                "এখন আপনি বলতে পারেন: **'এই মডেল প্রশ্নটির মতো ৩০টি প্রশ্নসহ Word ফাইল বানাও'** "
+                "অথবা **'দ্বিতীয় অধ্যায় থেকে এই মডেলে প্রশ্ন তৈরি করো'**।"
             )
             st.session_state.messages.append(
                 {"role": "assistant", "content": info_msg}
@@ -1986,13 +2392,9 @@ if submission:
             voice_instruction = (
                 "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো এবং সরাসরি সে অনুযায়ী "
                 "কাজ করো বা উত্তর দাও। তুমি কী শুনেছ তা পুনরাবৃত্তি করবে না। "
-                "প্রথম অধ্যায়, দ্বিতীয় অধ্যায় বা কোনো অধ্যায়ের নাম বললে 'read_pdf_chapter', "
-                "সূচিপত্র দেখতে চাইলে 'list_pdf_chapters', "
-                "নির্দিষ্ট পৃষ্ঠা নম্বর বললে 'read_pdf_pages', "
-                "Excel বানাতে বললে 'export_to_excel', "
-                "হোয়াটসঅ্যাপে মেসেজ বা কল করতে বললে 'prepare_whatsapp_action', "
-                "ইউটিউব থেকে গান চালাতে বললে 'play_youtube_song' "
-                "এবং 'যা লেখা হয়েছে তা পড়' বললে 'read_aloud' টুল চালাবে।"
+                "মডেল প্রশ্ন বা টেস্ট পেপার Word (.docx) ফাইলে বানাতে বললে "
+                "অবশ্যই 'create_board_exam_paper' চালাবে (কখনোই HTML ট্যাগ লিখবে না)। "
+                "অধ্যায় পড়তে বললে 'read_pdf_chapter', Excel বানাতে বললে 'export_to_excel' চালাবে।"
             )
             if user_text:
                 voice_instruction += f"\nসাথে লিখিত বার্তা: {user_text}"
