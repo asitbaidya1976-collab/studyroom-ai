@@ -16,6 +16,9 @@ import edge_tts
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 import streamlit as st
 import streamlit.components.v1 as components
 from docx import Document
@@ -67,6 +70,7 @@ st.markdown(
 )
 
 NOTES_FILE = "study_notes.json"
+CONTACTS_FILE = "whatsapp_contacts.json"
 load_dotenv()
 
 
@@ -97,6 +101,26 @@ def load_notes() -> dict:
         return default_notes
     with open(NOTES_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def normalize_bd_phone(raw_phone: str) -> str:
+    """ফোন নম্বরকে আন্তর্জাতিক WhatsApp ফরম্যাটে (যেমন 88017...) রূপান্তর করে।"""
+    digits = re.sub(r"\D", "", raw_phone or "")
+    if digits.startswith("01") and len(digits) == 11:
+        digits = "88" + digits
+    return digits
+
+
+def load_contacts() -> dict:
+    if not os.path.exists(CONTACTS_FILE):
+        with open(CONTACTS_FILE, "w", encoding="utf-8") as f:
+            json.dump({}, f, ensure_ascii=False, indent=2)
+        return {}
+    try:
+        with open(CONTACTS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
 def log_tool(msg: str):
@@ -273,7 +297,31 @@ def is_read_aloud_command(text: str) -> bool:
     return any(t in normalized for t in triggers) and len(normalized) < 60
 
 
+def _vision_ocr_bytes(
+    file_bytes: bytes, mime_type: str, client, prompt_text: str
+) -> tuple[str, str]:
+    """ছবি বা স্ক্যানড PDF থেকে Gemini Vision দিয়ে সব লেখা ও টেবিল পড়ে আনে।"""
+    for attempt in range(1, 4):
+        try:
+            part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=[part, prompt_text],
+                config=types.GenerateContentConfig(temperature=0.1),
+            )
+            return (res.text or "").strip()[:45000], "Vision OCR"
+        except errors.ServerError:
+            if attempt < 3:
+                time.sleep(2)
+            else:
+                return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
+        except Exception as e:
+            return "", f"ত্রুটি: {str(e)}"
+    return "", "OCR ব্যর্থ হয়েছে"
+
+
 def extract_document_text(uploaded_file, client) -> tuple[str, str]:
+    """PDF, ছবি (PNG/JPG/WEBP), Word (.docx) ও নমুনা Excel (.xlsx) পড়তে পারে।"""
     file_bytes = uploaded_file.read()
     name = uploaded_file.name.lower()
     text_parts = []
@@ -287,42 +335,292 @@ def extract_document_text(uploaded_file, client) -> tuple[str, str]:
 
         full_text = "\n\n".join(text_parts).strip()
         if len(full_text) >= 20:
-            return full_text[:30000], "টেক্সট PDF"
+            return full_text[:45000], "টেক্সট PDF"
 
         ocr_prompt = (
-            "এই স্ক্যান করা PDF ডকুমেন্টের সব লেখা, শিরোনাম, "
-            "সংখ্যা ও টেবিলের তথ্য নির্ভুলভাবে টেক্সট আকারে বের করে দাও।"
+            "এই স্ক্যান করা PDF ডকুমেন্টের প্রতিটি পৃষ্ঠার সব লেখা, শিরোনাম, "
+            "প্রশ্ন-উত্তর, সংখ্যা ও টেবিলের সারি-কলাম হুবহু টেক্সট আকারে বের করে দাও।"
         )
-        for attempt in range(1, 4):
-            try:
-                g_file = client.files.upload(
-                    file=io.BytesIO(file_bytes),
-                    config={"mime_type": "application/pdf"},
-                )
-                res = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=[g_file, ocr_prompt],
-                )
-                return (res.text or "").strip()[:30000], "স্ক্যানড PDF (OCR)"
-            except errors.ServerError:
-                if attempt < 3:
-                    time.sleep(2)
-                else:
-                    return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
-            except Exception as e:
-                return "", f"ত্রুটি: {str(e)}"
+        text_out, _ = _vision_ocr_bytes(
+            file_bytes, "application/pdf", client, ocr_prompt
+        )
+        return text_out, "স্ক্যানড PDF (Vision OCR)"
+
+    elif name.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        mime_map = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }
+        ext = os.path.splitext(name)[1]
+        mime_type = mime_map.get(ext, "image/png")
+        img_prompt = (
+            "এই ছবির ভেতরের সব লেখা, শিরোনাম, টেবিলের সারি ও কলাম, "
+            "প্রশ্ন ও বিকল্পসমূহ নির্ভুলভাবে এবং ক্রমানুসারে টেক্সট আকারে বের করে দাও।"
+        )
+        text_out, _ = _vision_ocr_bytes(
+            file_bytes, mime_type, client, img_prompt
+        )
+        return text_out, "ছবি (Image OCR)"
 
     elif name.endswith(".docx"):
         doc = Document(io.BytesIO(file_bytes))
         for para in doc.paragraphs:
             if para.text.strip():
                 text_parts.append(para.text)
-        return "\n\n".join(text_parts)[:30000], "Word ডকুমেন্ট"
+        for t_idx, table in enumerate(doc.tables, 1):
+            rows_txt = []
+            for row in table.rows:
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                rows_txt.append(" | ".join(cells))
+            if rows_txt:
+                text_parts.append(
+                    f"--- টেবিল {t_idx} ---\n" + "\n".join(rows_txt)
+                )
+        return "\n\n".join(text_parts)[:45000], "Word ডকুমেন্ট"
+
+    elif name.endswith(".xlsx"):
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+        for sname in wb.sheetnames:
+            ws = wb[sname]
+            sheet_lines = [f"=== Sheet: {sname} ==="]
+            for r_idx, row in enumerate(
+                ws.iter_rows(values_only=True), start=1
+            ):
+                if r_idx > 25:
+                    break
+                if any(cell is not None for cell in row):
+                    vals = [
+                        "" if cell is None else str(cell) for cell in row
+                    ]
+                    sheet_lines.append(" | ".join(vals))
+            text_parts.append("\n".join(sheet_lines))
+        return "\n\n".join(text_parts)[:45000], "Excel নমুনা/মডেল"
 
     return "", "অসমর্থিত ফাইল"
 
 
-# --- এজেন্টের ১২টি কাস্টম টুল ---
+# --- এজেন্টের ১৫টি কাস্টম টুল ---
+
+def export_to_excel(filename: str, sheets_json: str) -> str:
+    """ব্যবহারকারীর দেওয়া মডেল বা ফরম্যাট অনুযায়ী এক বা একাধিক শিটযুক্ত
+    সাজানো Excel (.xlsx) ফাইল তৈরি করে।
+    sheets_json অবশ্যই একটি বৈধ JSON স্ট্রিং হতে হবে, যেমন:
+    {"Sheet1": [{"কলাম১": "মান১", "কলাম২": "মান২"}]}
+    অথবা একাধিক শিটের জন্য:
+    {"Questions": [{"question": "...", "answer": "..."}], "Groups": [{"group_id": "G1"}]}
+    """
+    clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
+    if not clean_name.endswith(".xlsx"):
+        clean_name += ".xlsx"
+
+    try:
+        parsed = json.loads(sheets_json)
+    except Exception as e:
+        return (
+            f"sheets_json সঠিক JSON ফরম্যাটে নেই: {str(e)}। "
+            "বৈধ JSON অবজেক্ট দিয়ে আবার export_to_excel চালাও।"
+        )
+
+    # ডেটা নরমালাইজেশন: {sheet_name: [row_dicts...]} রূপে আনা
+    sheets_map: dict[str, list[dict]] = {}
+    if isinstance(parsed, list):
+        sheets_map["Sheet1"] = [r for r in parsed if isinstance(r, dict)]
+    elif isinstance(parsed, dict):
+        if "sheets" in parsed and isinstance(parsed["sheets"], list):
+            for idx, sh in enumerate(parsed["sheets"], 1):
+                if isinstance(sh, dict):
+                    sname = str(sh.get("name") or f"Sheet{idx}")
+                    headers = sh.get("headers") or []
+                    rows = sh.get("rows") or []
+                    dict_rows = []
+                    for r in rows:
+                        if isinstance(r, dict):
+                            dict_rows.append(r)
+                        elif isinstance(r, list) and headers:
+                            dict_rows.append(
+                                {
+                                    str(headers[i]): (
+                                        r[i] if i < len(r) else ""
+                                    )
+                                    for i in range(len(headers))
+                                }
+                            )
+                    sheets_map[sname] = dict_rows
+        else:
+            for sname, srows in parsed.items():
+                if isinstance(srows, list):
+                    sheets_map[str(sname)] = [
+                        r for r in srows if isinstance(r, dict)
+                    ]
+
+    if not sheets_map:
+        return "Excel তৈরির জন্য কোনো সারি (Row) ডেটা পাওয়া যায়নি।"
+
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+    wb.remove(default_ws)
+
+    header_font = Font(name="Kalpurush", size=11, bold=True, color="FFFFFF")
+    header_fill = PatternFill(
+        start_color="1F4E78", end_color="1F4E78", fill_type="solid"
+    )
+    body_font = Font(name="Kalpurush", size=11)
+    zebra_fill = PatternFill(
+        start_color="F4F7FA", end_color="F4F7FA", fill_type="solid"
+    )
+    thin_side = Side(border_style="thin", color="D0D7DE")
+    cell_border = Border(
+        left=thin_side, right=thin_side, top=thin_side, bottom=thin_side
+    )
+
+    total_rows_written = 0
+    for sname, rows in sheets_map.items():
+        safe_sheet_title = re.sub(r"[\\/*?:\[\]]", "_", sname)[:31] or "Sheet1"
+        ws = wb.create_sheet(title=safe_sheet_title)
+        if not rows:
+            continue
+
+        # সব রো থেকে ক্রমানুসারে ইউনিক কলাম হেডার সংগ্রহ
+        headers = []
+        for r in rows:
+            for k in r.keys():
+                if k not in headers:
+                    headers.append(k)
+
+        # হেডার রো লেখা
+        for c_idx, h_text in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=c_idx, value=str(h_text))
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(
+                horizontal="center", vertical="center", wrap_text=True
+            )
+            cell.border = cell_border
+        ws.row_dimensions[1].height = 26
+        ws.freeze_panes = "A2"
+
+        # ডেটা রো লেখা
+        for r_idx, r_dict in enumerate(rows, start=2):
+            for c_idx, h_text in enumerate(headers, start=1):
+                val = r_dict.get(h_text, "")
+                if isinstance(val, (list, dict)):
+                    val = json.dumps(val, ensure_ascii=False)
+                cell = ws.cell(row=r_idx, column=c_idx, value=val)
+                cell.font = body_font
+                cell.alignment = Alignment(
+                    vertical="top", wrap_text=True
+                )
+                cell.border = cell_border
+                if r_idx % 2 == 1:
+                    cell.fill = zebra_fill
+            total_rows_written += 1
+
+        # কলাম প্রস্থ স্বয়ংক্রিয়ভাবে সামঞ্জস্য করা
+        for c_idx, h_text in enumerate(headers, start=1):
+            col_letter = get_column_letter(c_idx)
+            max_len = len(str(h_text))
+            for r_idx in range(2, len(rows) + 2):
+                v = ws.cell(row=r_idx, column=c_idx).value
+                if v is not None:
+                    first_line = str(v).split("\n")[0]
+                    max_len = max(max_len, len(first_line))
+            ws.column_dimensions[col_letter].width = min(
+                max(max_len + 4, 14), 52
+            )
+
+    wb.save(clean_name)
+    st.session_state["latest_xlsx"] = clean_name
+    if "current_xlsx" in st.session_state:
+        st.session_state.current_xlsx.append(clean_name)
+    log_tool(
+        f"📊 Excel এক্সপোর্ট টুল: '{clean_name}' ({total_rows_written} সারি) তৈরি হয়েছে"
+    )
+    return (
+        f"'{clean_name}' নামে Excel ফাইলটি তৈরি হয়েছে ({len(sheets_map)}টি শিট, "
+        f"{total_rows_written}টি সারি)। স্ক্রিনে ও সাইডবারে ডাউনলোড বাটন দেওয়া হয়েছে।"
+    )
+
+
+def save_whatsapp_contact(name: str, phone_number: str) -> str:
+    """কোনো ব্যক্তির নাম ও WhatsApp মোবাইল নম্বর স্থায়ীভাবে সংরক্ষণ করে।"""
+    clean_name = (name or "").strip()
+    clean_phone = normalize_bd_phone(phone_number)
+    if not clean_name or len(clean_phone) < 10:
+        return "সঠিক নাম ও কমপক্ষে ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 01711000000)।"
+
+    contacts = load_contacts()
+    contacts[clean_name] = clean_phone
+    with open(CONTACTS_FILE, "w", encoding="utf-8") as f:
+        json.dump(contacts, f, ensure_ascii=False, indent=2)
+
+    log_tool(
+        f"📇 হোয়াটসঅ্যাপ কন্টাক্ট সেভ: '{clean_name}' (+{clean_phone})"
+    )
+    return f"'{clean_name}'-এর হোয়াটসঅ্যাপ নম্বর (+{clean_phone}) সংরক্ষণ করা হয়েছে।"
+
+
+def prepare_whatsapp_action(
+    recipient: str,
+    message: str = "",
+    action_type: str = "message",
+) -> str:
+    """যেকোনো ব্যক্তিকে WhatsApp-এ মেসেজ পাঠানো বা কল করার বাটন তৈরি করে।"""
+    target = (recipient or "").strip()
+    contacts = load_contacts()
+    matched_name = target
+    phone_digits = ""
+
+    for cname, cphone in contacts.items():
+        if target.lower() == cname.lower() or target.lower() in cname.lower():
+            matched_name = cname
+            phone_digits = cphone
+            break
+
+    if not phone_digits:
+        phone_digits = normalize_bd_phone(target)
+
+    if len(phone_digits) < 10:
+        return (
+            f"'{target}' নামে কোনো নম্বর সেভ করা নেই এবং এটি সঠিক মোবাইল নম্বরও নয়। "
+            "ব্যবহারকারীকে ব্যক্তির ১১ ডিজিটের মোবাইল নম্বর বলতে বলো।"
+        )
+
+    wa_base = "https:" + "//wa.me/"
+    clean_msg = (message or "").strip()
+    if clean_msg:
+        encoded_msg = urllib.parse.quote(clean_msg)
+        wa_url = f"{wa_base}{phone_digits}?text={encoded_msg}"
+    else:
+        wa_url = f"{wa_base}{phone_digits}"
+
+    act = "call" if "call" in (action_type or "").lower() else "message"
+    card_data = {
+        "name": matched_name,
+        "phone": phone_digits,
+        "message": clean_msg,
+        "action": act,
+        "url": wa_url,
+    }
+
+    label_action = "কল লিংক" if act == "call" else "মেসেজ লিংক"
+    log_tool(
+        f"💬 হোয়াটসঅ্যাপ টুল: '{matched_name}' (+{phone_digits})-এর {label_action} তৈরি"
+    )
+    if "current_whatsapp" in st.session_state:
+        st.session_state.current_whatsapp.append(card_data)
+
+    if act == "call":
+        return (
+            f"'{matched_name}' (+{phone_digits})-কে WhatsApp-এ কল করার বাটন "
+            "স্ক্রিনে দেওয়া হয়েছে। বাটনে ক্লিক করে WhatsApp খুলে কল আইকনে চাপতে বলো।"
+        )
+    return (
+        f"'{matched_name}' (+{phone_digits})-এর জন্য WhatsApp মেসেজ প্রস্তুত করে "
+        "স্ক্রিনে বাটন দেওয়া হয়েছে।"
+    )
+
 
 def play_youtube_song(song_query: str) -> str:
     """ইউটিউব থেকে যেকোনো গান, গজল বা সুর খুঁজে চ্যাট স্ক্রিনে চালিয়ে দেয়।"""
@@ -453,15 +751,35 @@ def calculate_mcq_score(correct: int, wrong: int) -> float:
 
 
 def read_uploaded_document() -> str:
-    """আপলোড করা PDF বা Word ডকুমেন্টের ভেতরের লেখা পড়ে আনে।"""
-    doc_name = st.session_state.get("uploaded_doc_name", "")
-    doc_text = st.session_state.get("uploaded_doc_text", "")
-    if not doc_name:
-        return "বর্তমানে কোনো PDF বা Word ফাইল আপলোড করা নেই।"
-    if not doc_text:
-        return f"'{doc_name}' ফাইল থেকে পাঠযোগ্য লেখা উদ্ধার করা যায়নি।"
-    log_tool(f"📄 ডকুমেন্ট রিডার টুল: '{doc_name}' ফাইলটি পড়া হয়েছে")
-    return f"ফাইলের নাম: {doc_name}\n\nবিষয়বস্তু:\n{doc_text}"
+    """আপলোড করা সব PDF, ছবি, Word বা নমুনা Excel ফাইলের ভেতরের তথ্য পড়ে আনে।"""
+    docs = st.session_state.get("uploaded_docs_list", [])
+    if not docs:
+        return (
+            "বর্তমানে কোনো PDF, ছবি, Word বা Excel ফাইল আপলোড করা নেই। "
+            "ব্যবহারকারীকে নিচের '+' বাটনে ক্লিক করে ফাইল যুক্ত করতে বলো।"
+        )
+
+    parts = []
+    names = []
+    for idx, item in enumerate(docs, 1):
+        fname = item.get("name", f"File_{idx}")
+        fmode = item.get("mode", "")
+        ftext = item.get("text", "")
+        names.append(fname)
+        if ftext:
+            parts.append(
+                f"=== ফাইল {idx}: {fname} ({fmode}) ===\n{ftext}"
+            )
+        else:
+            parts.append(
+                f"=== ফাইল {idx}: {fname} ({fmode}) ===\n"
+                "[এই ফাইল থেকে পাঠযোগ্য লেখা পাওয়া যায়নি]"
+            )
+
+    log_tool(
+        f"📄 ডকুমেন্ট ও ইমেজ রিডার টুল: {', '.join(names)} পড়া হয়েছে"
+    )
+    return "\n\n".join(parts)[:50000]
 
 
 def generate_diagram(
@@ -634,7 +952,13 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
+- ব্যবহারকারী যখন PDF, ছবি (Image), Word বা নমুনা Excel ফাইল আপলোড করে Excel (.xlsx) ফাইল তৈরি করতে বলবেন:
+  ১) প্রথমে অবশ্যই 'read_uploaded_document' টুল চালিয়ে আপলোড করা সব ফাইলের ডেটা ও নমুনা ফরম্যাট পড়ে নেবে।
+  ২) ব্যবহারকারী যে মডেল, কলামের নাম, শিটের কাঠামো বা শর্ত দেবেন (তা লিখিত হোক, ভয়েসে হোক বা আপলোড করা নমুনা Excel/Word/ছবিতে হোক), হুবহু সেই মডেল ও কলাম অনুসরণ করে সব তথ্য সাজাবে।
+  ৩) এরপর 'export_to_excel' টুল চালিয়ে বাস্তব .xlsx ফাইল তৈরি করবে।
 - ব্যবহারকারী যদি স্পষ্টভাবে বলেন "যা লেখা হয়েছে তা পড়", "পড়ে শোনাও" বা কোনো লেখা পড়ে শোনাতে বলেন, কেবল তখনই 'read_aloud' টুল ব্যবহার করবে। অন্যথায় অডিও পড়ার টুল চালাবে না।
+- কোনো ব্যক্তির হোয়াটসঅ্যাপ নম্বর সেভ করতে বললে 'save_whatsapp_contact' টুল চালাবে।
+- হোয়াটসঅ্যাপে কাউকে মেসেজ পাঠাতে বা কল করতে বললে 'prepare_whatsapp_action' টুল চালাবে।
 - ইউটিউব থেকে গান, গজল বা সুর চালাতে বললে 'play_youtube_song' টুল চালাবে।
 - ইমেল লিখতে বললে প্রথমে confirm_send=False দিয়ে খসড়া দেখাবে এবং অনুমতি পেলে confirm_send=True দিয়ে পাঠাবে।
 - ওয়েবসাইট তৈরি করতে বললে 'build_website' টুল দিয়ে সম্পূর্ণ রেসপনসিভ HTML5 কোড তৈরি করবে।
@@ -658,6 +982,10 @@ if "chat" not in st.session_state:
         config=types.GenerateContentConfig(
             system_instruction=agent_instruction,
             tools=[
+                export_to_excel,
+                read_uploaded_document,
+                save_whatsapp_contact,
+                prepare_whatsapp_action,
                 play_youtube_song,
                 read_aloud,
                 draft_and_send_email,
@@ -666,7 +994,6 @@ if "chat" not in st.session_state:
                 save_study_note,
                 search_study_notes,
                 calculate_mcq_score,
-                read_uploaded_document,
                 generate_diagram,
                 export_to_word,
                 search_live_web,
@@ -677,6 +1004,32 @@ if "chat" not in st.session_state:
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
+if "uploaded_docs_list" not in st.session_state:
+    st.session_state.uploaded_docs_list = []
+
+
+def render_whatsapp_cards(wa_list: list):
+    for wa in wa_list:
+        is_call = wa.get("action") == "call"
+        header = (
+            "📞 হোয়াটসঅ্যাপ কল (WhatsApp Call)"
+            if is_call
+            else "💬 হোয়াটসঅ্যাপ মেসেজ (WhatsApp Message)"
+        )
+        btn_label = (
+            f"📞 {wa.get('name')} -কে WhatsApp-এ কল করতে ওপেন করুন"
+            if is_call
+            else f"💬 {wa.get('name')} -কে WhatsApp-এ মেসেজ পাঠান"
+        )
+        with st.container(border=True):
+            st.caption(header)
+            st.markdown(
+                f"**প্রাপক:** {wa.get('name')} (`+{wa.get('phone')}`)"
+            )
+            if wa.get("message"):
+                st.info(wa.get("message"))
+            st.link_button(btn_label, wa.get("url", ""), type="primary")
 
 
 def render_email_cards(email_list: list):
@@ -756,9 +1109,11 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_tools = []
         st.session_state.current_images = []
         st.session_state.current_docx = []
+        st.session_state.current_xlsx = []
         st.session_state.current_emails = []
         st.session_state.current_websites = []
         st.session_state.current_videos = []
+        st.session_state.current_whatsapp = []
         st.session_state.current_tts_bytes = None
 
         with st.spinner("কাজ চলছে..."):
@@ -780,13 +1135,17 @@ def run_agent_turn(payload, display_user_text: str):
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
         created_docx = list(st.session_state.current_docx)
+        created_xlsx = list(st.session_state.current_xlsx)
         created_emails = list(st.session_state.current_emails)
         created_websites = list(st.session_state.current_websites)
         played_videos = list(st.session_state.current_videos)
+        created_whatsapp = list(st.session_state.current_whatsapp)
         tts_bytes = st.session_state.get("current_tts_bytes")
 
         for t in used_tools:
             st.info(t)
+        if created_whatsapp:
+            render_whatsapp_cards(created_whatsapp)
         if played_videos:
             render_video_players(played_videos, autoplay=True)
         if created_emails:
@@ -803,6 +1162,25 @@ def run_agent_turn(payload, display_user_text: str):
 
         if tts_bytes and not played_videos:
             render_audio_player(tts_bytes, autoplay=True)
+
+        xlsx_mime = (
+            "application/vnd.openxmlformats-officedocument"
+            ".spreadsheetml.sheet"
+        )
+        for x_idx, xlsx_path in enumerate(created_xlsx):
+            if os.path.exists(xlsx_path):
+                with open(xlsx_path, "rb") as f:
+                    st.download_button(
+                        label=f"📊 Excel ফাইল ডাউনলোড করুন ({xlsx_path})",
+                        data=f.read(),
+                        file_name=xlsx_path,
+                        mime=xlsx_mime,
+                        type="primary",
+                        key=(
+                            f"live_xlsx_{len(st.session_state.messages)}"
+                            f"_{x_idx}_{xlsx_path}"
+                        ),
+                    )
 
         docx_mime = (
             "application/vnd.openxmlformats-officedocument"
@@ -829,15 +1207,20 @@ def run_agent_turn(payload, display_user_text: str):
                 "tools": used_tools,
                 "images": drawn_images,
                 "docx_files": created_docx,
+                "xlsx_files": created_xlsx,
                 "emails": created_emails,
                 "websites": created_websites,
                 "videos": played_videos,
+                "whatsapp": created_whatsapp,
                 "tts_bytes": tts_bytes,
             }
         )
 
         if any(
-            "সংরক্ষণ টুল" in t or "Word এক্সপোর্ট টুল" in t
+            "সংরক্ষণ টুল" in t
+            or "Word এক্সপোর্ট টুল" in t
+            or "Excel এক্সপোর্ট টুল" in t
+            or "কন্টাক্ট সেভ" in t
             for t in used_tools
         ):
             st.rerun()
@@ -857,18 +1240,50 @@ with st.sidebar:
     st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
 
     st.divider()
-    if st.session_state.get("uploaded_doc_name"):
-        st.header("📎 সক্রিয় ডকুমেন্ট")
-        dname = st.session_state["uploaded_doc_name"]
-        dlen = len(st.session_state.get("uploaded_doc_text", ""))
-        dmode = st.session_state.get("uploaded_doc_mode", "")
-        st.success(f"{dname} ({dlen} অক্ষর • {dmode})")
-        st.divider()
+    st.header("📎 আপলোড করা ফাইলসমূহ")
+    active_docs = st.session_state.get("uploaded_docs_list", [])
+    if active_docs:
+        for d_item in active_docs:
+            st.success(
+                f"{d_item['name']} ({len(d_item['text'])} অক্ষর • {d_item['mode']})"
+            )
+        if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
+            st.session_state.uploaded_docs_list = []
+            st.rerun()
+    else:
+        st.caption("নিচের '+' বাটনে PDF, ছবি, Word বা নমুনা Excel যুক্ত করুন।")
 
+    st.divider()
+    st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
+    saved_contacts = load_contacts()
+    if saved_contacts:
+        for cname, cphone in saved_contacts.items():
+            st.write(f"• **{cname}**: `+{cphone}`")
+    else:
+        st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
+
+    st.divider()
     st.header("🧠 এজেন্টের স্থায়ী মেমোরি")
     for k, v in load_notes().items():
         with st.expander(f"📌 {k}"):
             st.write(v)
+
+    latest_xlsx = st.session_state.get("latest_xlsx")
+    if latest_xlsx and os.path.exists(latest_xlsx):
+        st.divider()
+        xlsx_mime_sb = (
+            "application/vnd.openxmlformats-officedocument"
+            ".spreadsheetml.sheet"
+        )
+        with open(latest_xlsx, "rb") as f:
+            st.download_button(
+                label=f"📊 সর্বশেষ Excel: {latest_xlsx}",
+                data=f.read(),
+                file_name=latest_xlsx,
+                mime=xlsx_mime_sb,
+                key="sidebar_xlsx_dl",
+                use_container_width=True,
+            )
 
     latest_docx = st.session_state.get("latest_docx")
     if latest_docx and os.path.exists(latest_docx):
@@ -890,13 +1305,13 @@ with st.sidebar:
     st.divider()
     if st.button("🔄 নতুন সেশন শুরু করুন", use_container_width=True):
         st.session_state.messages = []
+        st.session_state.uploaded_docs_list = []
         reset_keys = [
             "chat",
-            "uploaded_doc_name",
-            "uploaded_doc_text",
-            "uploaded_doc_mode",
             "latest_image",
             "latest_website",
+            "latest_xlsx",
+            "latest_docx",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
@@ -905,19 +1320,25 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • ইউটিউব গান প্লেয়ার • ইমেল অটোমেশন • "
-    "ওয়েবসাইট নির্মাতা • একাডেমিক রিসার্চ"
+    "ভয়েস কমান্ড • PDF/ছবি/Word থেকে Excel • WhatsApp • "
+    "ইউটিউব গান • ইমেল • ওয়েবসাইট"
 )
 
 docx_mime_main = (
     "application/vnd.openxmlformats-officedocument"
     ".wordprocessingml.document"
 )
+xlsx_mime_main = (
+    "application/vnd.openxmlformats-officedocument"
+    ".spreadsheetml.sheet"
+)
 
 for idx, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
         for t in msg.get("tools", []):
             st.info(t)
+        if msg.get("whatsapp"):
+            render_whatsapp_cards(msg["whatsapp"])
         if msg.get("videos"):
             render_video_players(msg["videos"], autoplay=False)
         if msg.get("emails"):
@@ -930,6 +1351,17 @@ for idx, msg in enumerate(st.session_state.messages):
         st.markdown(msg["content"])
         if msg.get("tts_bytes") and not msg.get("videos"):
             render_audio_player(msg["tts_bytes"], autoplay=False)
+        for x_idx, xlsx_path in enumerate(msg.get("xlsx_files", [])):
+            if os.path.exists(xlsx_path):
+                with open(xlsx_path, "rb") as f:
+                    st.download_button(
+                        label=f"📊 Excel ফাইল ডাউনলোড করুন ({xlsx_path})",
+                        data=f.read(),
+                        file_name=xlsx_path,
+                        mime=xlsx_mime_main,
+                        type="primary",
+                        key=f"chat_xlsx_{idx}_{x_idx}_{xlsx_path}",
+                    )
         for d_idx, doc_path in enumerate(msg.get("docx_files", [])):
             if os.path.exists(doc_path):
                 with open(doc_path, "rb") as f:
@@ -945,8 +1377,16 @@ for idx, msg in enumerate(st.session_state.messages):
 chat_params = inspect.signature(st.chat_input).parameters
 input_kwargs = {"placeholder": "StudyRoom Agent-কে জিজ্ঞাসা করুন..."}
 if "accept_file" in chat_params:
-    input_kwargs["accept_file"] = True
-    input_kwargs["file_type"] = ["pdf", "docx"]
+    input_kwargs["accept_file"] = "multiple"
+    input_kwargs["file_type"] = [
+        "pdf",
+        "docx",
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "xlsx",
+    ]
 if "accept_audio" in chat_params:
     input_kwargs["accept_audio"] = True
 
@@ -963,20 +1403,35 @@ if submission:
         recorded_audio = getattr(submission, "audio", None)
 
     if attached_files:
-        up_file = attached_files[0]
-        with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
-            extracted, mode = extract_document_text(
-                up_file, st.session_state.client
-            )
-            st.session_state["uploaded_doc_name"] = up_file.name
-            st.session_state["uploaded_doc_text"] = extracted
-            st.session_state["uploaded_doc_mode"] = mode
+        newly_loaded = []
+        for up_file in attached_files:
+            with st.spinner(f"'{up_file.name}' ফাইল প্রসেস হচ্ছে..."):
+                extracted, mode = extract_document_text(
+                    up_file, st.session_state.client
+                )
+                # একই নামের ফাইল আগে থাকলে আপডেট করবে, নাহলে যুক্ত করবে
+                existing = [
+                    d
+                    for d in st.session_state.uploaded_docs_list
+                    if d["name"] != up_file.name
+                ]
+                existing.append(
+                    {
+                        "name": up_file.name,
+                        "text": extracted,
+                        "mode": mode,
+                    }
+                )
+                st.session_state.uploaded_docs_list = existing
+                newly_loaded.append(
+                    f"**{up_file.name}** ({len(extracted)} অক্ষর • {mode})"
+                )
 
         if not user_text and not recorded_audio:
+            joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
-                f"📎 ফাইল লোড হয়েছে: **{up_file.name}** "
-                f"({len(extracted)} অক্ষর • {mode})\n\n"
-                "এখন এই ফাইল সম্পর্কে প্রশ্ন লিখুন বা মাইক্রোফোনে বলুন।"
+                f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
+                "এখন আপনি আরও ফাইল/মডেল যুক্ত করতে পারেন অথবা Excel তৈরির নির্দেশ দিন।"
             )
             st.session_state.messages.append(
                 {"role": "assistant", "content": info_msg}
@@ -989,6 +1444,10 @@ if submission:
             voice_instruction = (
                 "ব্যবহারকারীর এই অডিও নির্দেশনাটি শোনো এবং সরাসরি সে অনুযায়ী "
                 "কাজ করো বা উত্তর দাও। তুমি কী শুনেছ তা পুনরাবৃত্তি করবে না। "
+                "আপলোড করা PDF, ছবি বা Word থেকে Excel বানাতে বললে প্রথমে "
+                "'read_uploaded_document' এবং তারপর 'export_to_excel' চালাবে। "
+                "হোয়াটসঅ্যাপে মেসেজ বা কল করতে বললে 'prepare_whatsapp_action', "
+                "নম্বর সেভ করতে বললে 'save_whatsapp_contact', "
                 "ইউটিউব থেকে গান চালাতে বললে 'play_youtube_song' "
                 "এবং 'যা লেখা হয়েছে তা পড়' বললে 'read_aloud' টুল চালাবে।"
             )
