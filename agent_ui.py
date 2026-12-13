@@ -47,6 +47,7 @@ st.markdown(
     /* মূল ব্যাকগ্রাউন্ড ও ফন্ট */
     .stApp {
         background-color: #FCFAFE !important;
+        color: #1E1B24 !important;
     }
     [data-testid="stMainBlockContainer"] {
         max-width: 780px !important;
@@ -75,6 +76,10 @@ st.markdown(
         padding-left: 6px !important;
         padding-right: 6px !important;
     }
+    [data-testid="stChatInput"] textarea {
+        color: #111827 !important;
+        -webkit-text-fill-color: #111827 !important;
+    }
     [data-testid="stChatInput"] > div:focus-within {
         border-color: #9E2296 !important;
         box-shadow: 0 2px 14px rgba(158, 34, 150, 0.16) !important;
@@ -84,18 +89,19 @@ st.markdown(
     [data-testid="stSidebar"] {
         background-color: #FFFFFF !important;
         border-right: 1px solid #EAE2F2 !important;
+        color: #1E1B24 !important;
     }
     [data-testid="stSidebar"] > div:first-child {
         background-color: #FFFFFF !important;
         padding-top: 1.1rem !important;
     }
 
-    /* সাইডবারের সব বোল্ড হেডিং ছোট ও পরিপাটি করা */
+    /* সাইডবারের সব সেকশন শিরোনাম ছোট ও পরিপাটি করা */
     [data-testid="stSidebar"] h1,
     [data-testid="stSidebar"] h2,
     [data-testid="stSidebar"] h3,
     .sr-sb-title {
-        font-size: 0.86rem !important;
+        font-size: 0.85rem !important;
         font-weight: 700 !important;
         color: #3B1740 !important;
         margin: 2px 0 6px 0 !important;
@@ -123,18 +129,58 @@ st.markdown(
         color: #9E2296 !important;
     }
 
-    /* সাইডবার ইনপুট ও সিলেক্ট বক্স */
+    /* সাইডবার ইনপুট বক্স: ব্যবহারকারীর লেখা যেন গাঢ় ও স্পষ্ট কালো দেখায় (Dark Mode-এও অস্পষ্ট হবে না) */
     [data-testid="stSidebar"] input,
+    [data-testid="stSidebar"] textarea {
+        background-color: #FFFFFF !important;
+        color: #111827 !important;
+        -webkit-text-fill-color: #111827 !important;
+        caret-color: #9E2296 !important;
+        border: 1.5px solid #CBB6DF !important;
+        border-radius: 7px !important;
+        font-size: 0.85rem !important;
+        font-weight: 600 !important;
+        opacity: 1 !important;
+    }
+    [data-testid="stSidebar"] input:focus,
+    [data-testid="stSidebar"] textarea:focus {
+        border-color: #9E2296 !important;
+        box-shadow: 0 0 0 2px rgba(158, 34, 150, 0.15) !important;
+    }
+    [data-testid="stSidebar"] input::placeholder,
+    [data-testid="stSidebar"] textarea::placeholder {
+        color: #6B7280 !important;
+        -webkit-text-fill-color: #6B7280 !important;
+        font-weight: 400 !important;
+        opacity: 1 !important;
+    }
+
+    /* সিলেক্ট বক্স, রেডিও বাটন ও লেবেল স্পষ্ট করা */
     [data-testid="stSidebar"] [data-baseweb="select"] > div {
         background-color: #FFFFFF !important;
-        border-color: #E2D4EE !important;
+        border: 1.5px solid #CBB6DF !important;
         border-radius: 7px !important;
         font-size: 0.84rem !important;
     }
+    [data-testid="stSidebar"] [data-baseweb="select"] span,
+    [data-testid="stSidebar"] [data-baseweb="select"] div {
+        color: #111827 !important;
+        -webkit-text-fill-color: #111827 !important;
+        font-weight: 600 !important;
+    }
+    [data-testid="stSidebar"] label p,
+    [data-testid="stSidebar"] [data-testid="stRadio"] p,
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {
+        color: #1F2937 !important;
+    }
     [data-testid="stSidebar"] label p {
         font-size: 0.80rem !important;
-        color: #334155 !important;
         font-weight: 600 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stNumberInput"] button {
+        background-color: #F6EBFD !important;
+        color: #3B1740 !important;
+        border-color: #CBB6DF !important;
     }
 
     /* প্রাইমারি ও সেকেন্ডারি বাটন (StudyRoom ম্যাজেন্টা-পার্পল) */
@@ -143,6 +189,7 @@ st.markdown(
         background-color: #9E2296 !important;
         border-color: #9E2296 !important;
         color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
         font-weight: 600 !important;
         border-radius: 8px !important;
     }
@@ -154,6 +201,7 @@ st.markdown(
     [data-testid="stSidebar"] button[kind="secondary"] {
         background-color: #F6EBFD !important;
         color: #9E2296 !important;
+        -webkit-text-fill-color: #9E2296 !important;
         border: 1px solid #E3C9F0 !important;
         font-weight: 600 !important;
         font-size: 0.82rem !important;
@@ -913,7 +961,7 @@ def create_board_exam_paper(
     include_omr_footer: bool = True,
     include_answer_key: bool = True,
 ) -> str:
-    """বোর্ড ও স্কুলের টেস্ট পরীক্ষার প্রকৃত ৩-কলাম (বা ২-কলাম) লেআউটে
+    """বোর্ড ও স্কুলের টেস্ট পরীক্ষার প্রকৃত ১-কলাম, ২-কলাম বা ৩-কলাম লেআউটে
     সাজানো Word (.docx) প্রশ্নপত্র তৈরি করে। এতে কোনো কাঁচা HTML ট্যাগ থাকে না—
     বরং নেটিভ Word কলাম, বর্ডারযুক্ত উদ্দীপক সারণি, matplotlib দিয়ে আঁকা চিত্র,
     ২x২ অপশন টেবিল (ক, খ, গ, ঘ), নিচে OMR বৃত্ত সারি এবং উত্তরমালা যুক্ত থাকে।
@@ -931,8 +979,27 @@ def create_board_exam_paper(
     except Exception as e:
         return f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}"
 
-    num_cols = 2 if int(columns) == 2 else 3
-    body_pt = 9.5 if num_cols == 3 else 10.5
+    try:
+        col_val = int(columns)
+    except Exception:
+        col_val = 3
+    num_cols = col_val if col_val in (1, 2, 3) else 3
+
+    if num_cols == 1:
+        body_pt = 11.0
+        half_opt_w = Inches(3.65)
+        stim_tbl_total_w = 6.8
+        img_w = Inches(2.6)
+    elif num_cols == 2:
+        body_pt = 10.5
+        half_opt_w = Inches(1.78)
+        stim_tbl_total_w = 3.4
+        img_w = Inches(2.1)
+    else:
+        body_pt = 9.5
+        half_opt_w = Inches(1.16)
+        stim_tbl_total_w = 2.25
+        img_w = Inches(1.65)
 
     doc = Document()
     normal_style = doc.styles["Normal"]
@@ -940,17 +1007,17 @@ def create_board_exam_paper(
     normal_style.font.size = Pt(body_pt)
     normal_style.paragraph_format.line_spacing = 1.0
     normal_style.paragraph_format.space_before = Pt(0)
-    normal_style.paragraph_format.space_after = Pt(1.5)
+    normal_style.paragraph_format.space_after = Pt(2.0 if num_cols == 1 else 1.5)
 
     sec0 = doc.sections[0]
-    _configure_compact_margins(sec0, margin_in=0.42)
+    _configure_compact_margins(sec0, margin_in=0.45 if num_cols == 1 else 0.42)
     _set_section_columns(sec0, num_cols=1, sep=False)
 
     # --- ১. শীর্ষ পরীক্ষার শিরোনাম ব্লক (১ কলাম ফুল-উইডথ) ---
     hdr_tbl = doc.add_table(rows=2, cols=3)
     hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borderless(hdr_tbl)
-    col_widths = [Inches(2.1), Inches(3.46), Inches(2.1)]
+    col_widths = [Inches(2.1), Inches(3.4), Inches(2.1)]
     for row in hdr_tbl.rows:
         for idx, w in enumerate(col_widths):
             row.cells[idx].width = w
@@ -980,7 +1047,7 @@ def create_board_exam_paper(
     notice_tbl = doc.add_table(rows=1, cols=1)
     notice_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     ncell = notice_tbl.cell(0, 0)
-    ncell.width = Inches(7.66)
+    ncell.width = Inches(7.6)
     _set_cell_borders(ncell, color="222222", sz="6")
     _set_cell_shading(ncell, "F8FAFC")
     np = ncell.paragraphs[0]
@@ -995,10 +1062,14 @@ def create_board_exam_paper(
         size_pt=8.5,
     )
 
-    # --- ২. মূল প্রশ্নপত্র সেকশন (৩-কলাম বা ২-কলাম বোর্ড ফরম্যাট) ---
-    q_sec = doc.add_section(WD_SECTION.CONTINUOUS)
-    _configure_compact_margins(q_sec, margin_in=0.42)
-    _set_section_columns(q_sec, num_cols=num_cols, sep=True, space_twips=200)
+    # --- ২. মূল প্রশ্নপত্র সেকশন (১-কলাম, ২-কলাম বা ৩-কলাম বোর্ড ফরম্যাট) ---
+    if num_cols > 1:
+        q_sec = doc.add_section(WD_SECTION.CONTINUOUS)
+        _configure_compact_margins(q_sec, margin_in=0.42)
+        _set_section_columns(q_sec, num_cols=num_cols, sep=True, space_twips=200)
+    else:
+        p_sp = doc.add_paragraph()
+        p_sp.paragraph_format.space_before = Pt(4)
 
     temp_diagrams = []
     answer_records = []
@@ -1020,7 +1091,7 @@ def create_board_exam_paper(
 
         if stim_title:
             pst = doc.add_paragraph()
-            pst.paragraph_format.space_before = Pt(3)
+            pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
             pst.paragraph_format.keep_with_next = True
             _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
 
@@ -1035,7 +1106,7 @@ def create_board_exam_paper(
             c_cnt = max(len(r) for r in stim_table)
             st_tbl = doc.add_table(rows=r_cnt, cols=c_cnt)
             st_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            col_w = Inches(2.25 / max(1, c_cnt)) if num_cols == 3 else Inches(3.4 / max(1, c_cnt))
+            col_w = Inches(stim_tbl_total_w / max(1, c_cnt))
             for r_i, row_vals in enumerate(stim_table):
                 for c_i in range(c_cnt):
                     cell = st_tbl.cell(r_i, c_i)
@@ -1056,11 +1127,10 @@ def create_board_exam_paper(
                 p_img = doc.add_paragraph()
                 p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p_img.paragraph_format.keep_with_next = True
-                img_w = Inches(1.65) if num_cols == 3 else Inches(2.2)
                 p_img.add_run().add_picture(diag_file, width=img_w)
 
         pq = doc.add_paragraph()
-        pq.paragraph_format.space_before = Pt(2)
+        pq.paragraph_format.space_before = Pt(3 if num_cols == 1 else 2)
         pq.paragraph_format.keep_with_next = True
         _add_styled_run(pq, f"{q_no}. ", size_pt=body_pt, bold=True)
         _add_styled_run(pq, q_text, size_pt=body_pt, bold=bool(romans))
@@ -1068,7 +1138,7 @@ def create_board_exam_paper(
         if isinstance(romans, list) and romans:
             for r_line in romans:
                 pr = doc.add_paragraph()
-                pr.paragraph_format.left_indent = Inches(0.16)
+                pr.paragraph_format.left_indent = Inches(0.22 if num_cols == 1 else 0.16)
                 pr.paragraph_format.keep_with_next = True
                 _add_styled_run(pr, str(r_line).strip(), size_pt=body_pt)
             pr_ask = doc.add_paragraph()
@@ -1093,29 +1163,32 @@ def create_board_exam_paper(
 
         opt_tbl = doc.add_table(rows=2, cols=2)
         _set_table_borderless(opt_tbl)
-        half_w = Inches(1.16) if num_cols == 3 else Inches(1.78)
         grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
         for r_i, c_i, o_idx in grid_map:
             cell = opt_tbl.cell(r_i, c_i)
-            cell.width = half_w
+            cell.width = half_opt_w
             op = cell.paragraphs[0]
             op.paragraph_format.line_spacing = 1.0
             op.paragraph_format.space_before = Pt(0)
-            op.paragraph_format.space_after = Pt(1)
+            op.paragraph_format.space_after = Pt(1.5 if num_cols == 1 else 1.0)
             _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
             _add_styled_run(op, opt_vals[o_idx], size_pt=body_pt)
 
     # --- ৩. নিচের OMR বৃত্ত সারি ---
     if include_omr_footer:
-        omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
-        _configure_compact_margins(omr_sec, margin_in=0.42)
-        _set_section_columns(omr_sec, num_cols=1, sep=False)
+        if num_cols > 1:
+            omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
+            _configure_compact_margins(omr_sec, margin_in=0.42)
+            _set_section_columns(omr_sec, num_cols=1, sep=False)
+        else:
+            p_omr_sp = doc.add_paragraph()
+            p_omr_sp.paragraph_format.space_before = Pt(6)
 
         omr_cols = 10
         omr_rows = math.ceil(len(q_list) / omr_cols)
         omr_tbl = doc.add_table(rows=omr_rows, cols=omr_cols)
         omr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        cell_w = Inches(7.66 / omr_cols)
+        cell_w = Inches(7.6 / omr_cols)
         for r_i in range(omr_rows):
             for c_i in range(omr_cols):
                 q_idx = r_i * omr_cols + c_i
@@ -2281,20 +2354,35 @@ with st.sidebar:
         with st.form("one_click_board_paper_form"):
             sb_school = st.text_input(
                 "প্রতিষ্ঠানের নাম",
-                value="কুমিল্লা হাই স্কুল",
+                value="",
+                placeholder="যেমন: কুমিল্লা হাই স্কুল",
             )
             sb_subject = st.text_input(
                 "বিষয় ও অভীক্ষা",
-                value="অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা",
+                value="",
+                placeholder="যেমন: অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা",
             )
             col_a, col_b = st.columns(2)
-            sb_code = col_a.text_input("বিষয় কোড", value="১০৯")
+            sb_code = col_a.text_input(
+                "বিষয় কোড",
+                value="",
+                placeholder="যেমন: ১০৯",
+            )
             sb_q_count = col_b.number_input(
                 "প্রশ্ন সংখ্যা", min_value=5, max_value=50, value=30, step=5
             )
             col_c, col_d = st.columns(2)
-            sb_duration = col_c.text_input("সময়", value="৩০ মিনিট")
-            sb_cols = col_d.selectbox("কলাম লেআউট", options=[3, 2], index=0)
+            sb_duration = col_c.text_input(
+                "সময়",
+                value="",
+                placeholder="যেমন: ৩০ মিনিট",
+            )
+            sb_cols = col_d.selectbox(
+                "কলাম লেআউট",
+                options=[3, 2, 1],
+                index=0,
+                format_func=lambda c: f"{to_bn_num(c)} কলাম",
+            )
 
             chapter_options = ["নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব"]
             for ch in detected_pdf_chapters:
@@ -2309,6 +2397,7 @@ with st.sidebar:
             )
             sb_custom_target = st.text_input(
                 "অধ্যায়ের নাম বা পৃষ্ঠা নম্বর",
+                value="",
                 placeholder="যেমন: দ্বিতীয় অধ্যায় বা পৃষ্ঠা ৪৫-৬০",
             )
             sb_output_mode = st.radio(
@@ -2326,6 +2415,11 @@ with st.sidebar:
             )
 
         if generate_clicked:
+            final_school = sb_school.strip() or "StudyRoom Model School"
+            final_subject = sb_subject.strip() or "বহুনির্বাচনি অভীক্ষা"
+            final_code = sb_code.strip() or "১১০"
+            final_duration = sb_duration.strip() or "৩০ মিনিট"
+
             target_part = sb_custom_target.strip()
             if not target_part and sb_selected_ch != "নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব":
                 target_part = sb_selected_ch
@@ -2333,6 +2427,7 @@ with st.sidebar:
                 target_part = "প্রথম অধ্যায়"
 
             q_bn = to_bn_num(int(sb_q_count))
+            col_bn = to_bn_num(int(sb_cols))
             also_excel = "Excel" in sb_output_mode
             excel_clause = (
                 " পাশাপাশি একই প্রশ্নগুলো দিয়ে StudyRoom প্রশ্নব্যাংক ফরম্যাটে "
@@ -2342,13 +2437,13 @@ with st.sidebar:
             )
 
             auto_prompt = (
-                f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, নমুনা মডেল প্রশ্নপত্রের "
-                f"{sb_cols}-কলাম বোর্ড লেআউট অনুসরণ করে **{int(sb_q_count)}টি ({q_bn}টি)** "
+                f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, "
+                f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{int(sb_q_count)}টি ({q_bn}টি)** "
                 f"সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো এবং `create_board_exam_paper` টুল "
-                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও।\n\n"
+                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও (columns={int(sb_cols)} দেবে)।\n\n"
                 f"শর্তসমূহ:\n"
-                f"১. প্রতিষ্ঠানের নাম: {sb_school.strip()} | বিষয়: {sb_subject.strip()} | "
-                f"বিষয় কোড: {sb_code.strip()} | সময়: {sb_duration.strip()} | পূর্ণমান: {q_bn} | কলাম: {sb_cols}।\n"
+                f"১. প্রতিষ্ঠানের নাম: {final_school} | বিষয়: {final_subject} | "
+                f"বিষয় কোড: {final_code} | সময়: {final_duration} | পূর্ণমান: {q_bn} | কলাম: {int(sb_cols)}।\n"
                 f"২. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
                 f"৩. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
@@ -2357,7 +2452,7 @@ with st.sidebar:
                 f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{excel_clause}"
             )
             short_badge = (
-                f"📝 ১-ক্লিক বোর্ড প্রশ্নপত্র: **{sb_school.strip()}** — "
+                f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
             st.session_state["pending_sidebar_prompt"] = (
