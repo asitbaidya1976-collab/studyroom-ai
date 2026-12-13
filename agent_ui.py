@@ -3545,6 +3545,110 @@ def generate_video_ad_kit(
     log_tool(f"🎬 ভিডিও অ্যাড কিট টুল: '{product_or_course}'-এর স্ক্রিপ্ট ও ভয়েসওভার তৈরি হয়েছে")
     return script_out
 
+
+def analyze_land_map_plot(
+    plot_no: str,
+    scale_inches_per_mile: float = 16.0,
+    side_lengths_links_or_ft: str = "",
+    unit_is_feet: bool = False,
+    diagram_filename: str = "plot_measurement.png",
+) -> str:
+    """আপলোড করা ম্যাপ PDF/ছবির স্কেল তথ্য মেমরিতে সংরক্ষণ করে, নির্দিষ্ট দাগের
+    পরিমাপ ফুটে রূপান্তর করে, পরিচ্ছন্ন ডায়াগ্রাম আঁকে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) বের করে।
+    """
+    map_mem = st.session_state.setdefault("map_memory", {})
+    feet_per_inch = (5280.0 / float(scale_inches_per_mile)) if scale_inches_per_mile > 0 else 330.0
+    map_mem["scale_inches_per_mile"] = float(scale_inches_per_mile)
+    map_mem["feet_per_inch"] = round(feet_per_inch, 4)
+    map_mem["last_plot_no"] = str(plot_no).strip()
+
+    raw_vals = [
+        float(x) for x in re.findall(r"\d+(?:\.\d+)?", side_lengths_links_or_ft or "")
+    ]
+    feet_sides = []
+    for v in raw_vals:
+        ft_val = v if unit_is_feet else (v * 0.66)
+        feet_sides.append(round(ft_val, 2))
+
+    map_mem["last_feet_sides"] = feet_sides
+
+    clean_diag = re.sub(r"[^\w\-_\. ]", "_", diagram_filename).strip()
+    if not clean_diag.endswith(".png"):
+        clean_diag += ".png"
+
+    plt.close("all")
+    fig, ax = plt.subplots(figsize=(5.2, 3.8), dpi=180)
+    try:
+        n_sides = len(feet_sides)
+        if n_sides >= 3:
+            import numpy as np
+            angles = np.linspace(0, 2 * math.pi, n_sides, endpoint=False) - (math.pi / 2)
+            radii = [max(1.2, s / max(feet_sides)) * 2.5 for s in feet_sides]
+            xs = [r * math.cos(a) for r, a in zip(radii, angles)]
+            ys = [r * math.sin(a) for r, a in zip(radii, angles)]
+            xs_c = xs + [xs[0]]
+            ys_c = ys + [ys[0]]
+            ax.plot(xs_c, ys_c, "o-", color="#1E3A8A", lw=2.0, markersize=5)
+            ax.fill(xs_c, ys_c, color="#DBEAFE", alpha=0.55)
+            for i in range(n_sides):
+                mx = (xs[i] + xs[(i + 1) % n_sides]) / 2.0
+                my = (ys[i] + ys[(i + 1) % n_sides]) / 2.0
+                ax.text(
+                    mx * 1.15,
+                    my * 1.15,
+                    f"S{i+1}: {feet_sides[i]} ft",
+                    ha="center",
+                    va="center",
+                    fontsize=8.5,
+                    fontweight="bold",
+                    color="#111827",
+                )
+            ax.text(0, 0, f"Plot #{plot_no}", ha="center", va="center", fontsize=10, fontweight="bold", color="#9E2296")
+            ax.set_aspect("equal")
+            ax.axis("off")
+        else:
+            ax.text(
+                0.5,
+                0.5,
+                f"Plot #{plot_no}\nScale: {scale_inches_per_mile}\" = 1 Mile\n1 in = {feet_per_inch:.1f} ft",
+                ha="center",
+                va="center",
+                fontsize=10,
+                fontweight="bold",
+            )
+            ax.axis("off")
+
+        plt.tight_layout(pad=0.2)
+        plt.savefig(clean_diag, bbox_inches="tight", dpi=180)
+        plt.close("all")
+        if "current_images" in st.session_state:
+            st.session_state.current_images.append(clean_diag)
+        st.session_state["latest_image"] = clean_diag
+    except Exception:
+        plt.close("all")
+
+    area_sqft = 0.0
+    if len(feet_sides) == 3:
+        a, b, c = feet_sides
+        s = (a + b + c) / 2.0
+        if s > a and s > b and s > c:
+            area_sqft = math.sqrt(max(0.0, s * (s - a) * (s - b) * (s - c)))
+    elif len(feet_sides) >= 4:
+        avg_l = (feet_sides[0] + feet_sides[2]) / 2.0
+        avg_w = (feet_sides[1] + feet_sides[3]) / 2.0
+        area_sqft = avg_l * avg_w
+
+    shotok = (area_sqft / 435.6) if area_sqft > 0 else 0.0
+    log_tool(f"🗺️ ম্যাপ পরিমাপ টুল: দাগ নং {plot_no} ({area_sqft:.2f} বর্গফুট)")
+
+    sides_bn = ", ".join(f"{x} ফুট" for x in feet_sides) if feet_sides else "বাহুর মাপ দেওয়া হয়নি"
+    return (
+        f"**দাগ নং:** {plot_no} | **স্কেল:** {scale_inches_per_mile}\" = ১ মাইল (১\" = {feet_per_inch:.1f} ফুট)\n"
+        f"**বাহুসমূহ (ফুটে):** {sides_bn}\n"
+        f"**আনুমানিক ক্ষেত্রফল:** {area_sqft:.2f} বর্গফুট ({shotok:.3f} শতাংশ)\n"
+        f"**চিত্র:** `{clean_diag}` তৈরি করা হয়েছে।"
+    )
+
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -3591,6 +3695,7 @@ if "chat" not in st.session_state:
                 create_board_exam_paper,
                 batch_evaluate_omr_sheets,
                 generate_video_ad_kit,
+                analyze_land_map_plot,
                 read_pdf_chapter,
                 list_pdf_chapters,
                 read_pdf_pages,
