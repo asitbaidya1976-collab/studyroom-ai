@@ -1455,19 +1455,21 @@ def _extract_en_numbers(text: str) -> list[str]:
     return re.findall(r"\d+(?:\.\d+)?", norm)
 
 
-def _auto_generate_geometry_diagram(q: dict, out_png: str) -> bool:
-    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে কিন্তু LLM চিত্র কোড না দিলে বা কোড ব্যর্থ হলে
-    প্রশ্নের জ্যামিতিক আকার ও সংখ্যা বিশ্লেষণ করে স্বয়ংক্রিয়ভাবে পরিচ্ছন্ন চিত্র আঁকে।
-    """
+def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> bool:
+    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা জ্যামিতিক প্রশ্ন হলে চিত্র এঁকে PNG ফাইল তৈরি করে।"""
     combined = unicodedata.normalize(
         "NFC",
         f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
     )
-    if "চিত্র" not in combined:
-        return False
+    has_explicit_fig = ("চিত্র" in combined) or bool(q.get("stimulus_diagram_code"))
+    geo_keywords = ("সমকোণী", "সমবাহু", "ত্রিভুজ", "বৃত্তকলা", "বৃত্ত", "আয়ত", "আয়ত", "সামান্তরিক", "সিলিন্ডার", "বেলন", "কোণক", "বর্গক্ষেত্র", "রম্বস")
+    has_geo_shape = any(k in combined for k in geo_keywords)
+
+    if not has_explicit_fig:
+        if not has_geo_shape or (q_index % 6 != 0):
+            return False
 
     nums = _extract_en_numbers(combined)
-    # অপশনগুলো থেকেও প্রয়োজনে সংখ্যা দেখা
     opts_joined = " ".join(str(x) for x in (q.get("options") or []))
     opt_nums = _extract_en_numbers(opts_joined)
 
@@ -1478,15 +1480,14 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str) -> bool:
         import matplotlib.patches as patches
 
         if "সমকোণী" in combined or ("ত্রিভুজ" in combined and "সমবাহু" not in combined):
-            b_val = nums[0] if len(nums) >= 1 else "4"
-            h_val = nums[1] if len(nums) >= 2 else "6"
+            b_val = nums[0] if len(nums) >= 1 else "6"
+            h_val = nums[1] if len(nums) >= 2 else "8"
             ax.plot([0, 4, 0, 0], [0, 0, 3, 0], color="#1E3A8A", lw=1.6)
             ax.fill([0, 4, 0], [0, 0, 3], color="#DBEAFE", alpha=0.55)
-            # সমকোণ চিহ্ন
             ax.plot([0, 0.35, 0.35], [0.35, 0.35, 0], color="#1E3A8A", lw=1.0)
             ax.text(2.0, -0.45, f"Base = {b_val} cm", ha="center", fontsize=8, fontweight="bold")
             ax.text(-0.25, 1.5, f"h = {h_val} cm", ha="right", va="center", fontsize=8, fontweight="bold")
-            ax.set_xlim(-1.4, 4.6)
+            ax.set_xlim(-1.5, 4.6)
             ax.set_ylim(-0.8, 3.5)
 
         elif "সমবাহু" in combined:
@@ -1501,7 +1502,8 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str) -> bool:
         elif "বৃত্তকলা" in combined:
             ang = nums[0] if len(nums) >= 1 else "60"
             r_val = nums[1] if len(nums) >= 2 else "6"
-            wedge = patches.Wedge((0, 0), 1.0, 0, float(ang) if float(ang) <= 360 else 60, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.5)
+            ang_f = float(ang) if float(ang) <= 360 else 60.0
+            wedge = patches.Wedge((0, 0), 1.0, 0, ang_f, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.5)
             ax.add_patch(wedge)
             ax.text(0.5, -0.18, f"r = {r_val} cm", ha="center", fontsize=8, fontweight="bold")
             ax.text(0.32, 0.16, f"{ang}°", fontsize=8, fontweight="bold")
@@ -1520,7 +1522,6 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str) -> bool:
             ax.set_ylim(-1.25, 1.25)
 
         elif "আয়ত" in combined or "আয়ত" in combined:
-            # কর্ণ ১৩ হলে সাধারণত ১২ ও ৫ হয়
             if len(nums) >= 2:
                 l_val, w_val = nums[0], nums[1]
             elif "13" in opt_nums:
@@ -1575,7 +1576,6 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str) -> bool:
             ax.set_ylim(-0.55, 2.8)
 
         else:
-            # সাধারণ চতুর্ভুজ/বর্গক্ষেত্র ফলব্যাক
             s_val = nums[0] if len(nums) >= 1 else "5"
             sq = patches.Rectangle((0, 0), 2.2, 2.2, facecolor="#DCFCE7", edgecolor="#166534", lw=1.5)
             ax.add_patch(sq)
@@ -1894,13 +1894,15 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         if stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
         if not has_diag:
-            has_diag = _auto_generate_geometry_diagram(q, diag_file)
+            has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
             temp_diagrams.append(diag_file)
             p_img = doc.add_paragraph()
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
+            if "চিত্র" not in q_text and not stim_text and not stim_title and len(q_text) > 1:
+                q_text = f"নিচের চিত্রে প্রদর্শিত তথ্য অনুযায়ী, {q_text[0].lower() + q_text[1:]}"
 
         pq = doc.add_paragraph()
         pq.paragraph_format.space_before = Pt(3 if num_cols == 1 else 2)
