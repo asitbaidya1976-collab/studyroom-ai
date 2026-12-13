@@ -4032,7 +4032,7 @@ with st.sidebar:
 
     # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
     st.divider()
-    with st.expander("**📊 ব্যাচ OMR খাতা মূল্যায়ন (২০–৪০+ জন)**", expanded=False):
+    with st.expander("**OMR মূল্যায়ন**", expanded=False):
         with st.form("batch_omr_eval_form"):
             omr_exam_title = st.text_input(
                 "পরীক্ষার শিরোনাম",
