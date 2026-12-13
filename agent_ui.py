@@ -1456,17 +1456,21 @@ def _extract_en_numbers(text: str) -> list[str]:
 
 
 def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> bool:
-    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা জ্যামিতিক প্রশ্ন হলে চিত্র এঁকে PNG ফাইল তৈরি করে।"""
+    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা জ্যামিতি/অর্থনীতির রেখাচিত্র থাকলে
+    বিষয় ও বিন্দুসমূহ বিশ্লেষণ করে স্বয়ংক্রিয়ভাবে সঠিক চিত্র এঁকে PNG ফাইল তৈরি করে।
+    """
     combined = unicodedata.normalize(
         "NFC",
         f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
     )
     has_explicit_fig = ("চিত্র" in combined) or bool(q.get("stimulus_diagram_code"))
     geo_keywords = ("সমকোণী", "সমবাহু", "ত্রিভুজ", "বৃত্তকলা", "বৃত্ত", "আয়ত", "আয়ত", "সামান্তরিক", "সিলিন্ডার", "বেলন", "কোণক", "বর্গক্ষেত্র", "রম্বস")
+    econ_keywords = ("চাহিদা", "জোগান", "যোগান", "ভারসাম্য", "উপযোগ", "উৎপাদন সম্ভাবনা", "রেখাচিত্র", "রেখাদ্বয়", "অক্ষ")
     has_geo_shape = any(k in combined for k in geo_keywords)
+    has_econ_graph = any(k in combined for k in econ_keywords)
 
     if not has_explicit_fig:
-        if not has_geo_shape or (q_index % 6 != 0):
+        if (not has_geo_shape and not has_econ_graph) or (q_index % 6 != 0):
             return False
 
     nums = _extract_en_numbers(combined)
@@ -1479,7 +1483,62 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         import numpy as np
         import matplotlib.patches as patches
 
-        if "সমকোণী" in combined or ("ত্রিভুজ" in combined and "সমবাহু" not in combined):
+        # --- অর্থনীতির রেখাচিত্র (চাহিদা, জোগান, ভারসাম্য, উপযোগ, PPC) ---
+        if has_econ_graph and not has_geo_shape:
+            has_demand = ("চাহিদা" in combined) or ("DD" in combined) or ("D'" in combined)
+            has_supply = ("জোগান" in combined) or ("যোগান" in combined) or ("SS" in combined) or ("S'" in combined)
+            has_ppc = ("উৎপাদন সম্ভাবনা" in combined) or ("PPC" in combined)
+            has_utility = ("উপযোগ" in combined) or ("TU" in combined) or ("MU" in combined)
+
+            # অক্ষরেখা (Y-O-X)
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+
+            if has_ppc:
+                t = np.linspace(0, np.pi / 2, 100)
+                ax.plot(3.4 * np.cos(t), 3.0 * np.sin(t), color="#1E3A8A", lw=1.7)
+                ax.text(-0.2, 3.0, "A", fontsize=8, fontweight="bold")
+                ax.text(3.4, -0.32, "B", fontsize=8, fontweight="bold")
+                ax.text(2.1, 2.2, "PPC", fontsize=8, fontweight="bold", color="#1E3A8A")
+            elif has_utility and not has_demand and not has_supply:
+                x = np.linspace(0.2, 3.6, 100)
+                tu = 2.8 * np.sin(x * np.pi / 4.2)
+                ax.plot(x, tu, color="#1E3A8A", lw=1.6)
+                ax.plot([0.3, 3.7], [2.7, 0.2], color="#DC2626", ls="--", lw=1.4)
+                ax.text(2.1, 2.9, "TU", fontsize=8, fontweight="bold", color="#1E3A8A")
+                ax.text(3.55, 0.45, "MU", fontsize=8, fontweight="bold", color="#DC2626")
+            elif has_demand and has_supply:
+                # চাহিদা (DD') ও জোগান (SS') রেখা এবং ভারসাম্য বিন্দু E
+                ax.plot([0.7, 3.3], [3.0, 0.6], color="#1E3A8A", lw=1.6)
+                ax.plot([0.7, 3.3], [0.6, 3.0], color="#DC2626", lw=1.6)
+                # ভারসাম্য বিন্দু E (2.0, 1.8) থেকে অক্ষের দিকে ড্যাশড রেখা
+                ax.plot([0, 2.0], [1.8, 1.8], color="#374151", ls=":", lw=1.1)
+                ax.plot([2.0, 2.0], [0, 1.8], color="#374151", ls=":", lw=1.1)
+                ax.plot(2.0, 1.8, "ko", markersize=3.5)
+                ax.text(0.45, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
+                ax.text(3.38, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
+                ax.text(0.42, 0.48, "S", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.text(3.38, 3.05, "S'", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.text(2.18, 1.75, "E", fontsize=8.5, fontweight="bold")
+                ax.text(-0.32, 1.75, "P", fontsize=8, fontweight="bold")
+                ax.text(1.92, -0.32, "Q", fontsize=8, fontweight="bold")
+            elif has_supply:
+                ax.plot([0.6, 3.4], [0.6, 3.0], color="#DC2626", lw=1.7)
+                ax.text(0.4, 0.45, "S", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.text(3.48, 3.0, "S'", fontsize=8, fontweight="bold", color="#DC2626")
+            else:
+                # ডিফল্ট চাহিদা রেখা (DD')
+                ax.plot([0.6, 3.4], [3.0, 0.6], color="#1E3A8A", lw=1.7)
+                ax.text(0.4, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
+                ax.text(3.48, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
+
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        # --- জ্যামিতি ও পরিমিতির চিত্র ---
+        elif "সমকোণী" in combined or ("ত্রিভুজ" in combined and "সমবাহু" not in combined):
             b_val = nums[0] if len(nums) >= 1 else "6"
             h_val = nums[1] if len(nums) >= 2 else "8"
             ax.plot([0, 4, 0, 0], [0, 0, 3, 0], color="#1E3A8A", lw=1.6)
@@ -1574,6 +1633,17 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
             ax.text(-0.15, 1.2, f"h={h_val}", ha="right", fontsize=7.5, fontweight="bold")
             ax.set_xlim(-1.4, 1.5)
             ax.set_ylim(-0.55, 2.8)
+
+        elif "রম্বস" in combined:
+            d1_val = nums[0] if len(nums) >= 1 else "6"
+            d2_val = nums[1] if len(nums) >= 2 else "8"
+            ax.plot([0, 2.0, 0, -2.0, 0], [1.3, 0, -1.3, 0, 1.3], color="#1E3A8A", lw=1.6)
+            ax.fill([0, 2.0, 0, -2.0], [1.3, 0, -1.3, 0], color="#E0E7FF", alpha=0.55)
+            ax.plot([-2.0, 2.0], [0, 0], color="#DC2626", ls="--", lw=1.1)
+            ax.plot([0, 0], [-1.3, 1.3], color="#DC2626", ls="--", lw=1.1)
+            ax.text(0, -1.65, f"d1={d1_val}, d2={d2_val}", ha="center", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-2.4, 2.4)
+            ax.set_ylim(-1.9, 1.6)
 
         else:
             s_val = nums[0] if len(nums) >= 1 else "5"
@@ -2897,7 +2967,7 @@ agent_instruction = """
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) ব্যবহারকারী 'ছবিযুক্ত প্রশ্ন' চাইলে বা উদ্দীপকে জ্যামিতিক/ভৌগোলিক/বৈজ্ঞানিক চিত্র থাকলে প্রশ্ন ও উদ্দীপকে 'নিচের চিত্রে...' উল্লেখ করবে এবং প্রতিটি চিত্রভিত্তিক প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে—চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন A, B, C, r = 7 cm, 60°) ব্যবহার করবে (বাংলা লেখা দেবে না) এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৫) ব্যবহারকারী 'ছবিযুক্ত প্রশ্ন' চাইলে বা উদ্দীপকে জ্যামিতিক/অর্থনীতির রেখাচিত্র (যেমন চাহিদা রেখা DD', জোগান রেখা SS', ভারসাম্য বিন্দু E, উৎপাদন সম্ভাবনা রেখা PPC) থাকলে প্রশ্ন ও উদ্দীপকে 'নিচের চিত্রে...' উল্লেখ করবে এবং প্রতিটি চিত্রভিত্তিক প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ সঠিক আকার বা রেখাচিত্রের Python matplotlib কোড দেবে (কখনোই অর্থনীতির রেখাচিত্রে বর্গক্ষেত্র আঁকবে না)—চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন Y, O, X, D, D', S, S', E, r = 7 cm, 60°) ব্যবহার করবে এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
