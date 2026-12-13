@@ -919,16 +919,295 @@ def _configure_compact_margins(section, margin_in: float = 0.45):
     section.right_margin = Inches(margin_in)
 
 
-def _add_styled_run(para, text: str, size_pt: float = 9.5, bold: bool = False, italic: bool = False, color_rgb: tuple | None = None):
-    run = para.add_run(text)
-    run.font.name = "Kalpurush"
-    run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
-    run.font.size = Pt(size_pt)
-    run.bold = bold
-    run.italic = italic
-    if color_rgb:
-        run.font.color.rgb = RGBColor(*color_rgb)
-    return run
+def _recover_latex_escapes(text: str) -> str:
+    """JSON পার্সিংয়ের সময় একক ব্যাকস্ল্যাশের কারণে \f, \t, \b নষ্ট হলে তা পুনরুদ্ধার করে।"""
+    if not text:
+        return ""
+    t = str(text)
+    t = t.replace("\x0crac", "\\frac")
+    t = t.replace("\x08eta", "\\beta")
+    t = re.sub(r"\t(imes|heta|riangle|ext|au)", r"\\t\1", t)
+    t = re.sub(r"\r(ight|ho)", r"\\r\1", t)
+    return t
+
+
+def _fix_bangla_glitches(text: str) -> str:
+    """বাংলা যুক্তাক্ষর ও LLM-এর অক্ষর বিভ্রাট (যেমন চিতры -> চিত্রে, ক োড -> কোড) ঠিক করে।"""
+    if not text:
+        return ""
+    t = _recover_latex_escapes(text)
+    t = unicodedata.normalize("NFC", t)
+    # চি-কার বা ও-কারের আগে অপ্রত্যাশিত ফাঁকা স্থান দূর করা
+    t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
+    # LLM স্ক্রিপ্ট স্লিপ সংশোধন
+    t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
+    return t
+
+
+_SUPERSCRIPT_CHAR_MAP = {
+    "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+    "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+    "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ",
+}
+
+_SUBSCRIPT_CHAR_MAP = {
+    "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+    "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+    "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+    "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ",
+    "k": "ₖ", "l": "ₗ", "m": "ₘ", "n": "ₙ", "o": "ₒ",
+    "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ",
+    "v": "ᵥ", "x": "ₓ",
+}
+
+_VULGAR_FRACTIONS = {
+    ("1", "2"): "½", ("1", "3"): "⅓", ("2", "3"): "⅔",
+    ("1", "4"): "¼", ("3", "4"): "¾", ("1", "5"): "⅕",
+    ("2", "5"): "⅖", ("3", "5"): "⅗", ("4", "5"): "⅘",
+    ("1", "6"): "⅙", ("5", "6"): "⅚", ("1", "8"): "⅛",
+    ("3", "8"): "⅜", ("5", "8"): "⅝", ("7", "8"): "⅞",
+}
+
+
+def _format_clean_fraction(num_c: str, den_c: str) -> str:
+    """যেকোনো ভগ্নাংশকে সুন্দর ও স্পষ্ট ফরম্যাটে সাজায় (যেমন 4/3 -> ⁴⁄₃, 1/3 -> ⅓)।"""
+    if (num_c, den_c) in _VULGAR_FRACTIONS:
+        return _VULGAR_FRACTIONS[(num_c, den_c)]
+    if num_c.isdigit() and den_c.isdigit():
+        sup_n = "".join(_SUPERSCRIPT_CHAR_MAP.get(ch, ch) for ch in num_c)
+        sub_d = "".join(_SUBSCRIPT_CHAR_MAP.get(ch, ch) for ch in den_c)
+        return f"{sup_n}⁄{sub_d}"
+    num_fmt = f"({num_c})" if any(op in num_c for op in ("+", "-", " ")) else num_c
+    den_fmt = f"({den_c})" if any(op in den_c for op in ("+", "-", " ")) else den_c
+    return f"{num_fmt}/{den_fmt}"
+
+
+_LATEX_SYMBOL_MAP = {
+    r"\left": "",
+    r"\right": "",
+    r"\triangle": "△",
+    r"\parallel": "∥",
+    r"\approx": "≈",
+    r"\degree": "°",
+    r"\lambda": "λ",
+    r"\times": "×",
+    r"\theta": "θ",
+    r"\alpha": "α",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\Delta": "Δ",
+    r"\sigma": "σ",
+    r"\omega": "ω",
+    r"\angle": "∠",
+    r"\infty": "∞",
+    r"\cdot": "·",
+    r"\prod": "∏",
+    r"\beta": "β",
+    r"\perp": "⊥",
+    r"\cong": "≅",
+    r"\circ": "°",
+    r"\div": "÷",
+    r"\sum": "∑",
+    r"\phi": "φ",
+    r"\sim": "∼",
+    r"\leq": "≤",
+    r"\geq": "≥",
+    r"\neq": "≠",
+    r"\pm": "±",
+    r"\mp": "∓",
+    r"\mu": "μ",
+    r"\pi": "π",
+    r"\le": "≤",
+    r"\ge": "≥",
+    r"\ne": "≠",
+    r"\,": " ",
+    r"\;": " ",
+    r"\:": " ",
+    r"\!": "",
+}
+
+
+def _extract_braced(s: str, start_idx: int) -> tuple[str, int]:
+    """start_idx অবস্থানে '{' থাকলে ম্যাচিং '}' পর্যন্ত ভেতরের লেখা বের করে।"""
+    if start_idx >= len(s) or s[start_idx] != "{":
+        if start_idx < len(s):
+            return s[start_idx], start_idx + 1
+        return "", start_idx
+    depth = 0
+    i = start_idx
+    out = []
+    while i < len(s):
+        ch = s[i]
+        if ch == "{":
+            depth += 1
+            if depth > 1:
+                out.append(ch)
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return "".join(out), i + 1
+            out.append(ch)
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out), i
+
+
+def _latex_expr_to_tokens(expr: str) -> list[tuple[str, str]]:
+    """একটি LaTeX গাণিতিক রাশিকে [('normal'|'sup'|'sub', text), ...] টোকেনে রূপান্তর করে।"""
+    s = _recover_latex_escapes(expr).strip()
+
+    # কমন ম্যাক্রো প্রতিস্থাপন (দীর্ঘতর ম্যাক্রো আগে প্রতিস্থাপন করা হচ্ছে)
+    for mac in sorted(_LATEX_SYMBOL_MAP.keys(), key=len, reverse=True):
+        uni = _LATEX_SYMBOL_MAP[mac]
+        if mac[-1].isalpha():
+            s = re.sub(re.escape(mac) + r"(?![a-zA-Z])", uni, s)
+        else:
+            s = s.replace(mac, uni)
+
+    # \text{...} বা \mathrm{...} আনর‍্যাপ করা
+    s = re.sub(r"\\(?:text|mathrm|mathbf|mathit)\{([^}]*)\}", r"\1", s)
+
+    # নেস্টেড বা সাধারণ \frac{num}{den} রূপান্তর
+    while "\\frac" in s:
+        idx = s.find("\\frac")
+        pos = idx + 5
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        num, pos = _extract_braced(s, pos)
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        den, pos = _extract_braced(s, pos)
+        rep = _format_clean_fraction(num.strip(), den.strip())
+        s = s[:idx] + rep + s[pos:]
+
+    # \sqrt{...} রূপান্তর
+    while "\\sqrt" in s:
+        idx = s.find("\\sqrt")
+        pos = idx + 5
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        rad, pos = _extract_braced(s, pos)
+        rad_c = rad.strip()
+        if len(rad_c) <= 2 and rad_c.isalnum():
+            rep = f"√{rad_c}"
+        else:
+            rep = f"√({rad_c})"
+        s = s[:idx] + rep + s[pos:]
+
+    # ডিগ্রি নোটেশন ^{°} বা ^°
+    s = s.replace("^{°}", "°").replace("^°", "°")
+
+    # সুপারস্ক্রিপ্ট (^) এবং সাবস্ক্রিপ্ট (_) পার্স করে নেটিভ Word রান টোকেন তৈরি করা
+    tokens: list[tuple[str, str]] = []
+    buf = []
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch in ("^", "_"):
+            if buf:
+                tokens.append(("normal", "".join(buf)))
+                buf = []
+            mode = "sup" if ch == "^" else "sub"
+            i += 1
+            if i < len(s) and s[i] == "{":
+                inner, i = _extract_braced(s, i)
+            elif i < len(s):
+                inner = s[i]
+                i += 1
+            else:
+                inner = ""
+            inner_clean = inner.replace("{", "").replace("}", "").strip()
+            if inner_clean:
+                tokens.append((mode, inner_clean))
+        elif ch in ("{", "}"):
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+
+    if buf:
+        tokens.append(("normal", "".join(buf)))
+
+    return tokens
+
+
+def _add_styled_run(
+    para,
+    text: str,
+    size_pt: float = 9.5,
+    bold: bool = False,
+    italic: bool = False,
+    color_rgb: tuple | None = None,
+):
+    """বাংলা টেক্সট এবং যেকোনো $...$ বা LaTeX গাণিতিক চিহ্নকে নেটিভ Word ফন্ট,
+    সুপারস্ক্রিপ্ট, সাবস্ক্রিপ্ট ও ইউনিকোড চিহ্নে নিখুঁতভাবে রেন্ডার করে।
+    """
+    cleaned_text = _fix_bangla_glitches(text)
+    if not cleaned_text:
+        return None
+
+    # ১) $ ... $ ব্লকগুলো আলাদা করা
+    segments = re.split(r"(\$[^\$]+?\$)", cleaned_text)
+    last_run = None
+
+    for seg in segments:
+        if not seg:
+            continue
+        is_math = seg.startswith("$") and seg.endswith("$") and len(seg) >= 2
+        inner = seg[1:-1] if is_math else seg
+
+        # ২) $ চিহ্ন ছাড়াও যদি কোনো LaTeX কমান্ড থাকে তাও ধরা
+        has_raw_latex = is_math or bool(
+            re.search(
+                r"(\\(?:frac|sqrt|pi|times|div|pm|sum|theta|alpha|beta|Delta|angle|degree|circ|leq|geq|neq)|[A-Za-z0-9\)]\^[0-9a-zA-Z\{]|[A-Za-z0-9\)]_[0-9a-zA-Z\{])",
+                inner,
+            )
+        )
+
+        if has_raw_latex:
+            tok_list = _latex_expr_to_tokens(inner)
+            for mode, tok_txt in tok_list:
+                if not tok_txt:
+                    continue
+                run = para.add_run(tok_txt)
+                run.font.name = "Kalpurush"
+                run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
+                run.font.size = Pt(size_pt)
+                run.bold = bold
+                run.italic = italic
+                if mode == "sup":
+                    run.font.superscript = True
+                elif mode == "sub":
+                    run.font.subscript = True
+                if color_rgb:
+                    run.font.color.rgb = RGBColor(*color_rgb)
+                last_run = run
+        else:
+            run = para.add_run(inner)
+            run.font.name = "Kalpurush"
+            run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
+            run.font.size = Pt(size_pt)
+            run.bold = bold
+            run.italic = italic
+            if color_rgb:
+                run.font.color.rgb = RGBColor(*color_rgb)
+            last_run = run
+
+    return last_run
+
+
+def _sanitize_matplotlib_code(code_str: str) -> str:
+    """Matplotlib চিত্রে বাংলা ফন্ট না থাকায় যেন বক্স (□□□□) না আসে, সেজন্য
+    যেকোনো বাংলা অক্ষর ও সংখ্যাকে ইংরেজি/গণিত প্রতীকে রূপান্তর করে।
+    """
+    s = unicodedata.normalize("NFC", code_str or "")
+    s = s.translate(_BN_DIGITS_MAP)
+    for bn_word, en_word in _DIAGRAM_BN_TO_EN:
+        s = s.replace(bn_word, en_word)
+    # অবশিষ্ট কোনো বাংলা ইউনিকোড ব্লক (0980-09FF) থাকলে সরানো যাতে তোফু বক্স না আসে
+    s = re.sub(r"[\u0980-\u09FF]+", "", s)
+    return s
 
 
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
@@ -936,8 +1215,9 @@ def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     plt.close("all")
     fig, ax = plt.subplots(figsize=(2.4, 2.1), dpi=180)
     safe_globals = {"plt": plt, "math": math, "__builtins__": __builtins__}
+    clean_code = _sanitize_matplotlib_code(matplotlib_code)
     try:
-        exec(matplotlib_code, safe_globals, {"fig": fig, "ax": ax})
+        exec(clean_code, safe_globals, {"fig": fig, "ax": ax})
         plt.tight_layout(pad=0.2)
         plt.savefig(out_png, bbox_inches="tight", dpi=180)
         plt.close("all")
@@ -957,7 +1237,6 @@ def _clean_single_option_value(val) -> str:
                 txt = str(val.get(k)).strip()
                 break
         else:
-            # code/key বাদ দিয়ে অন্য মান নেওয়া
             parts = [
                 str(v).strip()
                 for k, v in val.items()
@@ -969,51 +1248,44 @@ def _clean_single_option_value(val) -> str:
     else:
         txt = str(val).strip()
 
-    # শুরুতে অতিরিক্ত '(ক) ' বা 'ক. ' থাকলে পরিষ্কার করা
     txt = re.sub(r"^[\(\[]?[কখগঘABCDabcd][\)\]\.:]\s*", "", txt).strip()
-    return txt
+    return _fix_bangla_glitches(txt)
 
 
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
-    """Gemini যেকোনো কী-নামে (question / question_text / options list of dicts)
-    ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।
-    """
+    """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
         return {
             "q_no": to_bn_num(fallback_idx),
-            "question_text": str(q).strip(),
+            "question_text": _fix_bangla_glitches(str(q).strip()),
             "options": ["", "", "", ""],
             "correct_option": "",
             "explanation": "",
         }
 
-    # ১. প্রশ্ন নম্বর
     raw_qno = q.get("q_no") or q.get("number") or q.get("serial") or to_bn_num(fallback_idx)
     q_no = str(raw_qno).strip().rstrip(".")
 
-    # ২. মূল প্রশ্নের লেখা (সব সম্ভাব্য কী-নাম পরীক্ষা)
     q_text = ""
     for q_key in ("question_text", "question", "stem", "q_text", "text", "title", "prompt", "প্রশ্ন"):
         cand = q.get(q_key)
         if cand is not None and str(cand).strip():
             q_text = str(cand).strip()
             break
-    # প্রশ্নের শুরুতে ডুপ্লিকেট ক্রমিক নম্বর থাকলে ছাঁটা
-    q_text = re.sub(r"^[০-৯0-9]+[\.\)]\s*", "", q_text).strip()
+    q_text = _fix_bangla_glitches(re.sub(r"^[০-৯0-9]+[\.\)]\s*", "", q_text).strip())
 
-    # ৩. উদ্দীপক ও টেবিল/চিত্র
-    stim_title = str(q.get("stimulus_title") or q.get("context_title") or "").strip()
-    stim_text = str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip()
+    stim_title = _fix_bangla_glitches(str(q.get("stimulus_title") or q.get("context_title") or "").strip())
+    stim_text = _fix_bangla_glitches(str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip())
     stim_table = q.get("stimulus_table") or q.get("table")
     stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or "").strip()
 
-    # ৪. বহুপদী বিবৃতি
     romans = q.get("roman_statements") or q.get("statements") or []
     if isinstance(romans, str):
-        romans = [ln.strip() for ln in romans.splitlines() if ln.strip()]
-    roman_prompt = str(q.get("roman_prompt") or "").strip()
+        romans = [_fix_bangla_glitches(ln.strip()) for ln in romans.splitlines() if ln.strip()]
+    elif isinstance(romans, list):
+        romans = [_fix_bangla_glitches(str(ln).strip()) for ln in romans if str(ln).strip()]
+    roman_prompt = _fix_bangla_glitches(str(q.get("roman_prompt") or "").strip())
 
-    # ৫. ৪টি অপশন (list of dicts, list of strings, dict, বা flat keys)
     raw_opts = q.get("options") or q.get("choices") or q.get("opts")
     opt_labels_bn = ["ক", "খ", "গ", "ঘ"]
     opt_labels_en = ["A", "B", "C", "D"]
@@ -1048,15 +1320,16 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
                     break
             opt_vals[i] = _clean_single_option_value(found)
 
-    # ৬. সঠিক উত্তর নরমালাইজেশন
     raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
     if isinstance(raw_corr, dict):
         raw_corr = raw_corr.get("code") or raw_corr.get("answer") or raw_corr.get("text") or ""
     corr_str = str(raw_corr).strip().strip("().")
     en_to_bn_opt = {"A": "ক", "a": "ক", "B": "খ", "b": "খ", "C": "গ", "c": "গ", "D": "ঘ", "d": "ঘ", "1": "ক", "2": "খ", "3": "গ", "4": "ঘ"}
     corr_bn = en_to_bn_opt.get(corr_str, corr_str)
+    if corr_bn not in ("ক", "খ", "গ", "ঘ"):
+        corr_bn = "ক"
 
-    expl = str(q.get("explanation") or q.get("explain") or "").strip()
+    expl = _fix_bangla_glitches(str(q.get("explanation") or q.get("explain") or "").strip())
 
     return {
         "q_no": q_no,
@@ -1075,10 +1348,10 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
 def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     """সঞ্চিত সব প্রশ্ন থেকে সম্পূর্ণ Word (.docx) প্রশ্নপত্র রেন্ডার করে।"""
-    school_name = state["school_name"]
-    subject_name = state["subject_name"]
+    school_name = _fix_bangla_glitches(state["school_name"])
+    subject_name = _fix_bangla_glitches(state["subject_name"])
     subject_code = state["subject_code"]
-    duration = state["duration"]
+    duration = _fix_bangla_glitches(state["duration"])
     full_marks = state["full_marks"]
     num_cols = state["columns"]
     include_omr_footer = state["include_omr_footer"]
@@ -1265,7 +1538,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             val_txt = opt_vals[o_idx] if o_idx < len(opt_vals) else ""
             _add_styled_run(op, val_txt, size_pt=body_pt)
 
-    # --- ৩. নিচের OMR বৃত্ত সারি (১ থেকে N পর্যন্ত, ১০০+ প্রশ্নেও সম্পূর্ণ সাজানো) ---
+    # --- ৩. নিচের OMR বৃত্ত সারি ---
     if include_omr_footer:
         if num_cols > 1:
             omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
@@ -1361,7 +1634,11 @@ def create_board_exam_paper(
         if not isinstance(q_raw, list) or not q_raw:
             return "questions_json অবশ্যই প্রশ্নের একটি অ-শূন্য JSON তালিকা হতে হবে।"
     except Exception as e:
-        return f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}"
+        return (
+            f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}। "
+            "JSON স্ট্রিংয়ের ভেতরে LaTeX লিখলে ডাবল ব্যাকস্ল্যাশ (\\frac, \\sqrt) "
+            "অথবা সরাসরি ইউনিকোড (π, √3, ×, 1/2) ব্যবহার করে আবার চালাও।"
+        )
 
     try:
         col_val = int(columns)
@@ -1388,18 +1665,21 @@ def create_board_exam_paper(
 
     start_idx = len(state["questions"]) + 1
     normalized_batch = []
-    empty_q_count = 0
+    incomplete_qs = []
     for offset, item in enumerate(q_raw):
-        norm_q = _normalize_question_dict(item, start_idx + offset)
-        if not norm_q["question_text"]:
-            empty_q_count += 1
+        q_serial = start_idx + offset
+        norm_q = _normalize_question_dict(item, q_serial)
+        opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
+        if not norm_q["question_text"] or not opts_ok:
+            incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
-    if empty_q_count > 0:
+    if incomplete_qs:
+        bad_list = ", ".join(incomplete_qs[:8])
         return (
-            f"ত্রুটি: পাঠানো {len(q_raw)}টি প্রশ্নের মধ্যে {empty_q_count}টি প্রশ্নের মূল লেখা "
-            "('question_text') ফাঁকা রয়েছে। প্রতিটি অবজেক্টে অবশ্যই 'question_text' এবং "
-            "'options': {'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'} দিয়ে আবার কল করো।"
+            f"ত্রুটি: প্রশ্ন নং ({bad_list})-এর মূল প্রশ্ন অথবা চারটি অপশন (ক, খ, গ, ঘ)-এর "
+            "মধ্যে কোনো একটি ফাঁকা রয়েছে। প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text' এবং "
+            "চারটি অপশন ('ক', 'খ', 'গ', 'ঘ') পূর্ণ করে আবার কল করো।"
         )
 
     state["questions"].extend(normalized_batch)
@@ -2071,9 +2351,10 @@ def export_to_word(filename: str, title: str, content: str) -> str:
     heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for line in clean_content.split("\n"):
         if line.strip():
-            p = doc.add_paragraph(line.strip())
+            p = doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             p.paragraph_format.line_spacing = 1.0
+            _add_styled_run(p, line.strip(), size_pt=12)
     latest_img = st.session_state.get("latest_image")
     if latest_img and os.path.exists(latest_img):
         doc.add_picture(latest_img, width=Inches(4.5))
@@ -2214,7 +2495,7 @@ agent_instruction = """
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) উদ্দীপকে জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৫) উদ্দীপকে জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে—চিত্রে অবশ্যই কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন A, B, C, r = 7 cm, 60°) ব্যবহার করবে (কখনোই বাংলা লেখা দেবে না, নাহলে চিত্রে বক্স দেখাবে) এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
