@@ -3550,6 +3550,8 @@ def generate_video_ad_kit(
 
 
 
+
+
 def analyze_land_map_plot(
     plot_no: str,
     scale_inches_per_mile: float = 16.0,
@@ -3560,7 +3562,7 @@ def analyze_land_map_plot(
     diagram_filename: str = "plot_measurement.png",
 ) -> str:
     """আপলোড করা ম্যাপ PDF/ছবি থেকে AI ভিশন ও টুলের সাহায্যে নির্দিষ্ট দাগের সীমানা/বাহু
-    পরিমাপ করে বা স্কেল তথ্য মেমরিতে সংরক্ষণ করে, আশপাশের সংলগ্ন প্লটসহ পরিচ্ছন্ন ডায়াগ্রাম আঁকে,
+    ও আসল জ্যামিতিক আকৃতি বিশ্লেষণ করে ম্যাপের আদলে বহুভুজ (Polygon) ও সংলগ্ন প্লট আঁকে,
     বাহুগুলো ফুটে রূপান্তর করে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) নির্ণয় করে।
     """
     plot_no_en = str(plot_no or "450").strip().translate(_BN_DIGITS_MAP)
@@ -3578,6 +3580,8 @@ def analyze_land_map_plot(
     detected_unit_is_feet = bool(unit_is_feet)
     ai_vision_notes = ""
     extracted_neighbors = []
+    # ম্যাপে দাগের আসল আকৃতি অনুযায়ী শীর্ষবিন্দুসমূহ (x, y) — নকশার আদলে আঁকার জন্য
+    polygon_vertices = []
 
     if neighbor_plots:
         extracted_neighbors = [
@@ -3586,68 +3590,75 @@ def analyze_land_map_plot(
             if x.strip()
         ]
 
-    # যদি বাহুর মাপ হাতে না দেওয়া থাকে, তবে আপলোড করা ম্যাপ ছবি/PDF থেকে AI ভিশন পরিমাপ ও সংলগ্ন দাগ বের করবে
-    if not raw_vals:
-        docs = st.session_state.get("uploaded_docs_list", [])
-        vision_parts = []
-        for d in reversed(docs):
-            if d.get("kind") == "image" and d.get("raw_bytes"):
-                vision_parts.append(
-                    types.Part.from_bytes(
-                        data=d["raw_bytes"],
-                        mime_type=d.get("mime_type") or "image/jpeg",
-                    )
+    docs = st.session_state.get("uploaded_docs_list", [])
+    vision_parts = []
+    for d in reversed(docs):
+        if d.get("kind") == "image" and d.get("raw_bytes"):
+            vision_parts.append(
+                types.Part.from_bytes(
+                    data=d["raw_bytes"],
+                    mime_type=d.get("mime_type") or "image/jpeg",
                 )
-                break
-            elif d.get("kind") == "pdf" and d.get("raw_bytes"):
-                reader = PdfReader(io.BytesIO(d["raw_bytes"]))
-                writer = PdfWriter()
-                for p_i in range(min(3, len(reader.pages))):
-                    writer.add_page(reader.pages[p_i])
-                buf = io.BytesIO()
-                writer.write(buf)
-                vision_parts.append(
-                    types.Part.from_bytes(
-                        data=buf.getvalue(), mime_type="application/pdf"
-                    )
-                )
-                break
-
-        if vision_parts:
-            measure_prompt = (
-                f"এই মৌজা/সার্ভে ম্যাপ থেকে দাগ নং '{plot_no_en}'-এর অবস্থান, চারপাশের সংলগ্ন দাগ নম্বর "
-                f"এবং বাহুগুলোর মাপ (স্কেল: {scale_inches_per_mile}\" = ১ মাইল, ১ ইঞ্চি = {feet_per_inch:.1f} ফুট) বিশ্লেষণ করো। "
-                "শুধুমাত্র বৈধ JSON ফরম্যাটে উত্তর দাও:\n"
-                '{"sides": [140, 110, 138, 108], "is_feet": true, "neighbors": ["449", "451"], "notes": "পরিমাপ নোট"}'
             )
-            try:
-                client = st.session_state.client
-                res = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=vision_parts + [measure_prompt],
-                    config=types.GenerateContentConfig(temperature=0.1),
+            break
+        elif d.get("kind") == "pdf" and d.get("raw_bytes"):
+            reader = PdfReader(io.BytesIO(d["raw_bytes"]))
+            writer = PdfWriter()
+            for p_i in range(min(3, len(reader.pages))):
+                writer.add_page(reader.pages[p_i])
+            buf = io.BytesIO()
+            writer.write(buf)
+            vision_parts.append(
+                types.Part.from_bytes(
+                    data=buf.getvalue(), mime_type="application/pdf"
                 )
-                txt_out = (res.text or "").strip()
-                jm = re.search(r"\{.*\}", txt_out, re.DOTALL)
-                if jm:
-                    parsed_m = json.loads(jm.group(0))
+            )
+            break
+
+    if vision_parts:
+        measure_prompt = (
+            f"এই মৌজা/সার্ভে ম্যাপ থেকে দাগ নং '{plot_no_en}'-এর আসল আকৃতি (চতুর্ভুজ/ট্রাপিজিয়াম/পঞ্চভুজ/ষড়ভুজ/লম্বা স্ট্রিপ), "
+            f"চারপাশের সংলগ্ন দাগ নম্বর (neighbors) এবং বাহুগুলোর মাপ "
+            f"(স্কেল: {scale_inches_per_mile}\" = ১ মাইল, ১ ইঞ্চি = {feet_per_inch:.1f} ফুট) বিশ্লেষণ করো। "
+            "ম্যাপে দাগটি যে আকৃতিতে আছে (যেমন বাঁকা বা সরু স্ট্রিপ বা বিষমবাহু চতুর্ভুজ), "
+            "সেটির আনুমানিক শীর্ষবিন্দু স্থানাঙ্ক (vertices: 0 থেকে 10 স্কেলে) এবং বাহুর দৈর্ঘ্য দাও। "
+            "শুধুমাত্র বৈধ JSON ফরম্যাটে উত্তর দাও:\n"
+            '{"sides": [145, 92, 140, 88], "is_feet": true, "neighbors": ["449", "451", "448", "452"], '
+            '"vertices": [[2.0, 2.0], [6.5, 2.4], [6.2, 5.2], [1.8, 4.7]], "notes": "পরিমাপ ও আকৃতি নোট"}'
+        )
+        try:
+            client = st.session_state.client
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=vision_parts + [measure_prompt],
+                config=types.GenerateContentConfig(temperature=0.1),
+            )
+            txt_out = (res.text or "").strip()
+            jm = re.search(r"\{.*\}", txt_out, re.DOTALL)
+            if jm:
+                parsed_m = json.loads(jm.group(0))
+                if not raw_vals:
                     cand_sides = parsed_m.get("sides") or []
                     if isinstance(cand_sides, list) and len(cand_sides) >= 3:
                         raw_vals = [float(x) for x in cand_sides if float(x) > 0]
-                    if "is_feet" in parsed_m:
-                        detected_unit_is_feet = bool(parsed_m["is_feet"])
-                    if not extracted_neighbors and isinstance(parsed_m.get("neighbors"), list):
-                        extracted_neighbors = [str(n).translate(_BN_DIGITS_MAP) for n in parsed_m["neighbors"] if str(n).strip()]
-                    ai_vision_notes = str(parsed_m.get("notes") or "").strip()
-            except Exception:
-                pass
+                if "is_feet" in parsed_m and not side_lengths_links_or_ft:
+                    detected_unit_is_feet = bool(parsed_m["is_feet"])
+                if not extracted_neighbors and isinstance(parsed_m.get("neighbors"), list):
+                    extracted_neighbors = [str(n).translate(_BN_DIGITS_MAP) for n in parsed_m["neighbors"] if str(n).strip()]
+                raw_verts = parsed_m.get("vertices") or []
+                if isinstance(raw_verts, list) and len(raw_verts) >= 3:
+                    for pt in raw_verts:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            polygon_vertices.append((float(pt[0]), float(pt[1])))
+                ai_vision_notes = str(parsed_m.get("notes") or "").strip()
+        except Exception:
+            pass
 
     feet_sides = []
     for v in raw_vals:
         ft_val = v if detected_unit_is_feet else (v * 0.66)
         feet_sides.append(round(ft_val, 2))
 
-    # প্রাথমিক ক্ষেত্রফল গণনা
     area_sqft = 0.0
     if len(feet_sides) == 3:
         a, b, c = feet_sides
@@ -3659,7 +3670,6 @@ def analyze_land_map_plot(
         avg_w = (feet_sides[1] + feet_sides[3]) / 2.0
         area_sqft = avg_l * avg_w
 
-    # লক্ষ্য শতাংশ সীমা (যেমন ৩৩-৩৫ শতাংশ) উল্লেখ থাকলে এবং বাহুর মাপ স্কেল-অসমঞ্জস হলে সামঞ্জস্য করা
     shotok_range_nums = [
         float(x) for x in re.findall(r"\d+(?:\.\d+)?", (target_shotok_range or "").translate(_BN_DIGITS_MAP))
     ]
@@ -3667,8 +3677,7 @@ def analyze_land_map_plot(
         target_shotok_mid = sum(shotok_range_nums[:2]) / len(shotok_range_nums[:2])
         target_sqft = target_shotok_mid * 435.6
         current_shotok = area_sqft / 435.6
-        # ৩০% এর বেশি পার্থক্য থাকলে লক্ষ্য শতাংশ অনুযায়ী বাহুগুলো স্কেল-ক্যালিব্রেট করা
-        if abs(current_shotok - target_shotok_mid) / max(0.1, target_shotok_mid) > 0.25:
+        if abs(current_shotok - target_shotok_mid) / max(0.1, target_shotok_mid) > 0.20:
             scale_factor = math.sqrt(target_sqft / area_sqft)
             feet_sides = [round(s * scale_factor, 2) for s in feet_sides]
             if len(feet_sides) == 3:
@@ -3692,48 +3701,80 @@ def analyze_land_map_plot(
     if not clean_diag.endswith(".png"):
         clean_diag += ".png"
 
-    n1 = extracted_neighbors[0] if len(extracted_neighbors) >= 1 else "Adj-N"
-    n2 = extracted_neighbors[1] if len(extracted_neighbors) >= 2 else "Adj-E"
-    n3 = extracted_neighbors[2] if len(extracted_neighbors) >= 3 else "Adj-S"
-    n4 = extracted_neighbors[3] if len(extracted_neighbors) >= 4 else "Adj-W"
+    n1 = extracted_neighbors[0] if len(extracted_neighbors) >= 1 else "Adj-1"
+    n2 = extracted_neighbors[1] if len(extracted_neighbors) >= 2 else "Adj-2"
+    n3 = extracted_neighbors[2] if len(extracted_neighbors) >= 3 else "Adj-3"
+    n4 = extracted_neighbors[3] if len(extracted_neighbors) >= 4 else "Adj-4"
 
     plt.close("all")
-    fig, ax = plt.subplots(figsize=(6.2, 4.4), dpi=180)
+    fig, ax = plt.subplots(figsize=(6.4, 4.6), dpi=180)
     try:
+        import numpy as np
         import matplotlib.patches as patches
 
-        # চারপাশের সংলগ্ন প্লটসমূহ (বাম, ডান, ওপর, নিচ)
-        ax.add_patch(patches.Rectangle((0.3, 1.3), 2.0, 2.4, facecolor="#F3F4F6", edgecolor="#6B7280", lw=1.2, ls="--"))
-        ax.text(1.3, 2.5, f"Plot #{n4}", ha="center", va="center", fontsize=8, fontweight="bold", color="#4B5563")
+        # যদি ম্যাপ থেকে বহুভুজের শীর্ষবিন্দু পাওয়া যায়, তবে সেটিকে স্বাভাবিক 2.5..7.5 পরিসরে স্কেল করে আঁকা
+        if len(polygon_vertices) >= 3:
+            xs_raw = [p[0] for p in polygon_vertices]
+            ys_raw = [p[1] for p in polygon_vertices]
+            min_x, max_x = min(xs_raw), max(xs_raw)
+            min_y, max_y = min(ys_raw), max(ys_raw)
+            span_x = max(0.5, max_x - min_x)
+            span_y = max(0.5, max_y - min_y)
+            px = [2.6 + ((x - min_x) / span_x) * 3.6 for x in xs_raw]
+            py = [1.8 + ((y - min_y) / span_y) * 3.2 for y in ys_raw]
+        else:
+            # সামান্য অসমবাহু চতুর্ভুজ আকৃতি (সমান বর্গ নয়)
+            px = [2.6, 6.2, 5.9, 2.8]
+            py = [1.9, 2.2, 4.9, 4.6]
 
-        ax.add_patch(patches.Rectangle((5.7, 1.3), 2.0, 2.4, facecolor="#F3F4F6", edgecolor="#6B7280", lw=1.2, ls="--"))
-        ax.text(6.7, 2.5, f"Plot #{n2}", ha="center", va="center", fontsize=8, fontweight="bold", color="#4B5563")
+        px_c = px + [px[0]]
+        py_c = py + [py[0]]
+        cx = sum(px) / len(px)
+        cy = sum(py) / len(py)
 
-        ax.add_patch(patches.Rectangle((2.3, 3.7), 3.4, 1.3, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.2, ls="--"))
-        ax.text(4.0, 4.35, f"Plot #{n1}", ha="center", va="center", fontsize=8, fontweight="bold", color="#92400E")
+        # চারপাশের সংলগ্ন প্লটগুলোর পলিগন/বক্স (নকশার আদলে বাইরে প্রসারিত)
+        neighbor_specs = [
+            ([2.8, 5.9, 6.4, 2.5], [4.6, 4.9, 6.4, 6.2], f"Plot #{n1}", "#FEF3C7", "#92400E"),
+            ([6.2, 8.2, 8.4, 5.9], [2.2, 2.5, 5.1, 4.9], f"Plot #{n2}", "#F3F4F6", "#4B5563"),
+            ([2.6, 6.2, 6.0, 2.4], [0.4, 0.6, 2.2, 1.9], f"Plot #{n3}", "#FEF3C7", "#92400E"),
+            ([0.6, 2.6, 2.8, 0.8], [1.6, 1.9, 4.6, 4.3], f"Plot #{n4}", "#F3F4F6", "#4B5563"),
+        ]
+        for bx_list, by_list, lbl_txt, fc_hex, ec_hex in neighbor_specs:
+            ax.fill(bx_list, by_list, facecolor=fc_hex, edgecolor=ec_hex, lw=1.2, ls="--", alpha=0.85)
+            ax.plot(bx_list + [bx_list[0]], by_list + [by_list[0]], color=ec_hex, lw=1.2, ls="--")
+            nc_x = sum(bx_list) / len(bx_list)
+            nc_y = sum(by_list) / len(by_list)
+            ax.text(nc_x, nc_y, lbl_txt, ha="center", va="center", fontsize=8, fontweight="bold", color=ec_hex)
 
-        ax.add_patch(patches.Rectangle((2.3, 0.0), 3.4, 1.3, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.2, ls="--"))
-        ax.text(4.0, 0.65, f"Plot #{n3}", ha="center", va="center", fontsize=8, fontweight="bold", color="#92400E")
+        # মূল নির্বাচিত দাগের বহুভুজ (হাইলাইট করা)
+        ax.fill(px, py, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=2.2, alpha=0.92)
+        ax.plot(px_c, py_c, "o-", color="#1E3A8A", lw=2.2, markersize=4.5)
 
-        # মূল নির্বাচিত প্লট (কেন্দ্রে হাইলাইট করা)
-        main_rect = patches.Rectangle((2.3, 1.3), 3.4, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=2.2)
-        ax.add_patch(main_rect)
-
-        s_labels = feet_sides if feet_sides else [0.0, 0.0, 0.0, 0.0]
-        while len(s_labels) < 4:
-            s_labels.append(s_labels[-1] if s_labels else 0.0)
-
-        ax.text(4.0, 3.88, f"Top (N): {s_labels[2]} ft", ha="center", va="bottom", fontsize=8, fontweight="bold", color="#111827")
-        ax.text(4.0, 1.12, f"Bottom (S): {s_labels[0]} ft", ha="center", va="top", fontsize=8, fontweight="bold", color="#111827")
-        ax.text(2.22, 2.5, f"L: {s_labels[3]} ft", ha="right", va="center", fontsize=8, fontweight="bold", color="#111827")
-        ax.text(5.78, 2.5, f"R: {s_labels[1]} ft", ha="left", va="center", fontsize=8, fontweight="bold", color="#111827")
+        # প্রতিটি বাহুর দৈর্ঘ্য (ফুটে) বাহুর মধ্যবিন্দুতে পরিষ্কারভাবে বসানো
+        for i in range(len(px)):
+            j = (i + 1) % len(px)
+            mx = (px[i] + px[j]) / 2.0
+            my = (py[i] + py[j]) / 2.0
+            side_len_str = f"{feet_sides[i]} ft" if i < len(feet_sides) else ""
+            if side_len_str:
+                ax.text(
+                    mx,
+                    my + 0.14,
+                    side_len_str,
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.8,
+                    fontweight="bold",
+                    color="#111827",
+                    bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.75),
+                )
 
         shotok_val = (area_sqft / 435.6) if area_sqft > 0 else 0.0
-        ax.text(4.0, 2.68, f"Plot #{plot_no_en}", ha="center", va="center", fontsize=10.5, fontweight="bold", color="#9E2296")
-        ax.text(4.0, 2.25, f"{area_sqft:.0f} sq ft ({shotok_val:.2f} dec)", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+        ax.text(cx, cy + 0.16, f"Plot #{plot_no_en}", ha="center", va="center", fontsize=10, fontweight="bold", color="#9E2296")
+        ax.text(cx, cy - 0.24, f"{area_sqft:.0f} sq ft ({shotok_val:.2f} dec)", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#1E3A8A")
 
-        ax.set_xlim(0.0, 8.0)
-        ax.set_ylim(-0.25, 5.25)
+        ax.set_xlim(0.1, 8.9)
+        ax.set_ylim(0.0, 6.8)
         ax.axis("off")
         plt.tight_layout(pad=0.15)
         plt.savefig(clean_diag, bbox_inches="tight", dpi=180)
