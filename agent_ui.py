@@ -819,21 +819,6 @@ def create_board_exam_paper(
     সাজানো Word (.docx) প্রশ্নপত্র তৈরি করে। এতে কোনো কাঁচা HTML ট্যাগ থাকে না—
     বরং নেটিভ Word কলাম, বর্ডারযুক্ত উদ্দীপক সারণি, matplotlib দিয়ে আঁকা চিত্র,
     ২x২ অপশন টেবিল (ক, খ, গ, ঘ), নিচে OMR বৃত্ত সারি এবং উত্তরমালা যুক্ত থাকে।
-
-    questions_json হবে একটি JSON অ্যারে, যেখানে প্রতিটি প্রশ্নের অবজেক্টে থাকবে:
-    {
-      "q_no": "১",
-      "stimulus_title": "(ঐচ্ছিক) উদ্দীপকটি পড়ে ২২ ও ২৩নং প্রশ্নের উত্তর দাও :",
-      "stimulus_text": "(ঐচ্ছিক) উদ্দীপকের অনুচ্ছেদ",
-      "stimulus_table": "(ঐচ্ছিক) ২ডি তালিকা যেমন [['ঋতু', 'সময়কাল'], ['X', 'মার্চ থেকে মে']]",
-      "stimulus_diagram_code": "(ঐচ্ছিক) চিত্র আঁকার Python matplotlib কোড (লেবেল ইংরেজিতে বা সংখ্যায়)",
-      "question_text": "প্রশ্নের মূল লেখা",
-      "roman_statements": "(ঐচ্ছিক) ['i. বিবৃতি ১', 'ii. বিবৃতি ২', 'iii. বিবৃতি ৩']",
-      "roman_prompt": "(ঐচ্ছিক) নিচের কোনটি সঠিক?",
-      "options": {"ক": "অপশন ১", "খ": "অপশন ২", "গ": "অপশন ৩", "ঘ": "অপশন ৪"},
-      "correct_option": "খ",
-      "explanation": "(ঐচ্ছিক) সংক্ষিপ্ত ব্যাখ্যা"
-    }
     """
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".docx"):
@@ -872,23 +857,19 @@ def create_board_exam_paper(
         for idx, w in enumerate(col_widths):
             row.cells[idx].width = w
 
-    # বাম: সময়
     p_time = hdr_tbl.cell(0, 0).paragraphs[0]
     p_time.alignment = WD_ALIGN_PARAGRAPH.LEFT
     _add_styled_run(p_time, f"সময়—{duration}", size_pt=10, bold=True)
 
-    # মাঝখানে: স্কুলের নাম
     p_school = hdr_tbl.cell(0, 1).paragraphs[0]
     p_school.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _add_styled_run(p_school, school_name.strip(), size_pt=14, bold=True)
 
-    # ডান: বিষয় কোড বক্স
     p_code = hdr_tbl.cell(0, 2).paragraphs[0]
     p_code.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     code_digits = " | ".join(list(re.sub(r"\s+", "", subject_code)))
     _add_styled_run(p_code, f"বিষয় কোড : [{code_digits}]", size_pt=10, bold=True)
 
-    # ২য় সারি: বিষয় ও পূর্ণমান
     p_subj = hdr_tbl.cell(1, 1).paragraphs[0]
     p_subj.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _add_styled_run(p_subj, subject_name.strip(), size_pt=11, bold=True)
@@ -917,7 +898,7 @@ def create_board_exam_paper(
     )
 
     # --- ২. মূল প্রশ্নপত্র সেকশন (৩-কলাম বা ২-কলাম বোর্ড ফরম্যাট) ---
-    q_sec = doc.add_section(WD_SECTION.NEW_PAGE if False else WD_SECTION.CONTINUOUS)
+    q_sec = doc.add_section(WD_SECTION.CONTINUOUS)
     _configure_compact_margins(q_sec, margin_in=0.42)
     _set_section_columns(q_sec, num_cols=num_cols, sep=True, space_twips=200)
 
@@ -939,7 +920,6 @@ def create_board_exam_paper(
 
         answer_records.append((q_no, corr, expl))
 
-        # উদ্দীপক শিরোনাম ও লেখা
         if stim_title:
             pst = doc.add_paragraph()
             pst.paragraph_format.space_before = Pt(3)
@@ -952,7 +932,6 @@ def create_board_exam_paper(
             pstx.paragraph_format.keep_with_next = True
             _add_styled_run(pstx, stim_text, size_pt=body_pt)
 
-        # উদ্দীপক টেবিল (নেটিভ Word টেবিল)
         if isinstance(stim_table, list) and stim_table and isinstance(stim_table[0], list):
             r_cnt = len(stim_table)
             c_cnt = max(len(r) for r in stim_table)
@@ -972,7 +951,6 @@ def create_board_exam_paper(
                     val_str = str(row_vals[c_i]) if c_i < len(row_vals) else ""
                     _add_styled_run(cp, val_str, size_pt=body_pt - 0.5, bold=(r_i == 0))
 
-        # উদ্দীপক চিত্র (matplotlib দিয়ে আঁকা ও এম্বেড করা)
         if stim_diag_code:
             diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
             if _render_inline_diagram(stim_diag_code, diag_file):
@@ -983,14 +961,12 @@ def create_board_exam_paper(
                 img_w = Inches(1.65) if num_cols == 3 else Inches(2.2)
                 p_img.add_run().add_picture(diag_file, width=img_w)
 
-        # মূল প্রশ্ন
         pq = doc.add_paragraph()
         pq.paragraph_format.space_before = Pt(2)
         pq.paragraph_format.keep_with_next = True
         _add_styled_run(pq, f"{q_no}. ", size_pt=body_pt, bold=True)
         _add_styled_run(pq, q_text, size_pt=body_pt, bold=bool(romans))
 
-        # বহুপদী বিবৃতি (i, ii, iii)
         if isinstance(romans, list) and romans:
             for r_line in romans:
                 pr = doc.add_paragraph()
@@ -1006,7 +982,6 @@ def create_board_exam_paper(
                 bold=True,
             )
 
-        # ৪টি অপশন (ক, খ, গ, ঘ) — ২x২ নেটিভ Word টেবিল
         opt_labels = ["ক", "খ", "গ", "ঘ"]
         if isinstance(raw_opts, dict):
             opt_vals = [
@@ -1032,7 +1007,7 @@ def create_board_exam_paper(
             _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
             _add_styled_run(op, opt_vals[o_idx], size_pt=body_pt)
 
-    # --- ৩. নিচের OMR বৃত্ত সারি (১ থেকে N পর্যন্ত) ---
+    # --- ৩. নিচের OMR বৃত্ত সারি ---
     if include_omr_footer:
         omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
         _configure_compact_margins(omr_sec, margin_in=0.42)
@@ -1721,13 +1696,10 @@ def generate_diagram(
 
 
 def export_to_word(filename: str, title: str, content: str) -> str:
-    """সাধারণ নোট বা সারসংক্ষেপ Word (.docx) ফাইলে সংরক্ষণ করে।
-    (পরীক্ষার প্রশ্নপত্রের জন্য এই টুলের বদলে 'create_board_exam_paper' ব্যবহার করবে।)
-    """
+    """সাধারণ নোট বা সারসংক্ষেপ Word (.docx) ফাইলে সংরক্ষণ করে।"""
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".docx"):
         clean_name += ".docx"
-    # দুর্ঘটনাবশত HTML ট্যাগ থাকলে পরিষ্কার করা
     clean_content = re.sub(r"<[^>]+>", " ", content)
     log_tool(f"📝 Word এক্সপোর্ট টুল: '{clean_name}' তৈরি করা হয়েছে")
     doc = Document()
@@ -2028,7 +2000,6 @@ def run_agent_turn(payload, display_user_text: str):
     with st.chat_message("user"):
         st.markdown(display_user_text)
 
-    # আপলোড করা ছবি থাকলে সরাসরি মাল্টিমোডাল ইনপুটে যুক্ত করা যাতে মডেল নিখুঁতভাবে দেখতে পায়
     active_images = [
         d
         for d in st.session_state.get("uploaded_docs_list", [])
@@ -2187,11 +2158,13 @@ with st.sidebar:
     st.divider()
     st.header("📎 আপলোড করা বই ও ফাইল")
     active_docs = st.session_state.get("uploaded_docs_list", [])
+    detected_pdf_chapters = []
     if active_docs:
         for d_item in active_docs:
             st.success(f"{d_item['name']} ({d_item['mode']})")
             ch_list = d_item.get("chapters") or []
             if ch_list:
+                detected_pdf_chapters = ch_list
                 with st.expander(f"📑 অধ্যায় সূচি ({len(ch_list)}টি)"):
                     for c in ch_list:
                         ct = f": {c['title']}" if c.get("title") else ""
@@ -2203,6 +2176,97 @@ with st.sidebar:
             st.rerun()
     else:
         st.caption("নিচের '+' বাটনে PDF বই, নমুনা প্রশ্নপত্রের ছবি বা Word যুক্ত করুন।")
+
+    # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
+    st.divider()
+    with st.expander("📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি", expanded=True):
+        with st.form("one_click_board_paper_form"):
+            sb_school = st.text_input(
+                "প্রতিষ্ঠানের নাম",
+                value="কুমিল্লা হাই স্কুল",
+            )
+            sb_subject = st.text_input(
+                "বিষয় ও অভীক্ষা",
+                value="অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা",
+            )
+            col_a, col_b = st.columns(2)
+            sb_code = col_a.text_input("বিষয় কোড", value="১০৯")
+            sb_q_count = col_b.number_input(
+                "প্রশ্ন সংখ্যা", min_value=5, max_value=50, value=30, step=5
+            )
+            col_c, col_d = st.columns(2)
+            sb_duration = col_c.text_input("সময়", value="৩০ মিনিট")
+            sb_cols = col_d.selectbox("কলাম লেআউট", options=[3, 2], index=0)
+
+            chapter_options = ["নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব"]
+            for ch in detected_pdf_chapters:
+                ct = f" — {ch['title']}" if ch.get("title") else ""
+                chapter_options.append(
+                    f"{ch['label']}{ct} (পৃষ্ঠা {ch['start_page']}–{ch['end_page']})"
+                )
+
+            sb_selected_ch = st.selectbox(
+                "শনাক্তকৃত অধ্যায় বাছাই (ঐচ্ছিক)",
+                options=chapter_options,
+            )
+            sb_custom_target = st.text_input(
+                "অধ্যায়ের নাম বা পৃষ্ঠা নম্বর",
+                placeholder="যেমন: দ্বিতীয় অধ্যায় বা পৃষ্ঠা ৪৫-৬০",
+            )
+            sb_output_mode = st.radio(
+                "আউটপুট ফরম্যাট",
+                options=[
+                    "শুধু Word প্রশ্নপত্র (.docx)",
+                    "Word (.docx) + StudyRoom Excel (.xlsx)",
+                ],
+                index=0,
+            )
+            generate_clicked = st.form_submit_button(
+                "✨ প্রশ্নপত্র তৈরি করুন",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if generate_clicked:
+            target_part = sb_custom_target.strip()
+            if not target_part and sb_selected_ch != "নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব":
+                target_part = sb_selected_ch
+            if not target_part:
+                target_part = "প্রথম অধ্যায়"
+
+            q_bn = to_bn_num(int(sb_q_count))
+            also_excel = "Excel" in sb_output_mode
+            excel_clause = (
+                " পাশাপাশি একই প্রশ্নগুলো দিয়ে StudyRoom প্রশ্নব্যাংক ফরম্যাটে "
+                "('Questions' ও 'Groups' শিটসহ) export_to_excel টুল দিয়ে একটি Excel (.xlsx) ফাইলও তৈরি করবে।"
+                if also_excel
+                else ""
+            )
+
+            auto_prompt = (
+                f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, নমুনা মডেল প্রশ্নপত্রের "
+                f"{sb_cols}-কলাম বোর্ড লেআউট অনুসরণ করে **{int(sb_q_count)}টি ({q_bn}টি)** "
+                f"সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো এবং `create_board_exam_paper` টুল "
+                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও।\n\n"
+                f"শর্তসমূহ:\n"
+                f"১. প্রতিষ্ঠানের নাম: {sb_school.strip()} | বিষয়: {sb_subject.strip()} | "
+                f"বিষয় কোড: {sb_code.strip()} | সময়: {sb_duration.strip()} | পূর্ণমান: {q_bn} | কলাম: {sb_cols}।\n"
+                f"২. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
+                f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
+                f"৩. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
+                f"প্রাসঙ্গিক জ্যামিতিক/গ্রাফ চিত্র (stimulus_diagram_code ব্যবহার করে) যুক্ত করবে।\n"
+                f"৪. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
+                f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{excel_clause}"
+            )
+            short_badge = (
+                f"📝 ১-ক্লিক বোর্ড প্রশ্নপত্র: **{sb_school.strip()}** — "
+                f"{target_part} ({q_bn}টি প্রশ্ন)"
+            )
+            st.session_state["pending_sidebar_prompt"] = (
+                auto_prompt,
+                short_badge,
+            )
+            st.rerun()
 
     st.divider()
     st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
@@ -2263,6 +2327,7 @@ with st.sidebar:
             "latest_website",
             "latest_xlsx",
             "latest_docx",
+            "pending_sidebar_prompt",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
@@ -2271,7 +2336,7 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • বোর্ড মডেল টেস্ট পেপার (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
+    "ভয়েস কমান্ড • ১-ক্লিক বোর্ড প্রশ্নপত্র (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
     "Excel • WhatsApp"
 )
 
@@ -2324,6 +2389,12 @@ for idx, msg in enumerate(st.session_state.messages):
                         type="primary",
                         key=f"chat_dl_{idx}_{d_idx}_{doc_path}",
                     )
+
+# --- সাইডবার ১-ক্লিক ফরম থেকে আসা অনুরোধ প্রসেস করা ---
+pending_form_req = st.session_state.pop("pending_sidebar_prompt", None)
+if pending_form_req:
+    p_prompt, p_label = pending_form_req
+    run_agent_turn(p_prompt, p_label)
 
 # --- নিচের মাঝ বরাবর ছোট একক পিল বার ---
 chat_params = inspect.signature(st.chat_input).parameters
@@ -2378,8 +2449,8 @@ if submission:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন আপনি বলতে পারেন: **'এই মডেল প্রশ্নটির মতো ৩০টি প্রশ্নসহ Word ফাইল বানাও'** "
-                "অথবা **'দ্বিতীয় অধ্যায় থেকে এই মডেলে প্রশ্ন তৈরি করো'**।"
+                "এখন বাম পাশের সাইডবারের **'📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি'** ফরমে "
+                "অধ্যায় ও প্রতিষ্ঠানের নাম দিয়ে বাটনে ক্লিক করুন, অথবা নিচে লিখে/বলে নির্দেশ দিন।"
             )
             st.session_state.messages.append(
                 {"role": "assistant", "content": info_msg}
