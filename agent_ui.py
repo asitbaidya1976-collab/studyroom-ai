@@ -40,15 +40,19 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- চ্যাট এলাকা ও নিচের পিল বক্সকে ছোট করে মাঝ বরাবর রাখার CSS ---
+# --- StudyRoom.com.bd কালার থিম (ম্যাজেন্টা-পার্পল ও সফট ল্যাভেন্ডার) ও চ্যাট CSS ---
 st.markdown(
     """
     <style>
+    /* মূল ব্যাকগ্রাউন্ড ও ফন্ট */
+    .stApp {
+        background-color: #FCFAFE !important;
+    }
     [data-testid="stMainBlockContainer"] {
         max-width: 780px !important;
         margin-left: auto !important;
         margin-right: auto !important;
-        padding-top: 2rem !important;
+        padding-top: 1.8rem !important;
     }
     [data-testid="stBottomBlockContainer"] {
         max-width: 720px !important;
@@ -56,6 +60,7 @@ st.markdown(
         margin-right: auto !important;
         padding-left: 1rem !important;
         padding-right: 1rem !important;
+        background-color: transparent !important;
     }
     [data-testid="stChatInput"] {
         max-width: 680px !important;
@@ -64,10 +69,103 @@ st.markdown(
     }
     [data-testid="stChatInput"] > div {
         border-radius: 28px !important;
-        border: 1px solid rgba(128, 128, 128, 0.32) !important;
-        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08) !important;
+        border: 1.5px solid #E2D4EE !important;
+        background-color: #FFFFFF !important;
+        box-shadow: 0 2px 12px rgba(158, 34, 150, 0.08) !important;
         padding-left: 6px !important;
         padding-right: 6px !important;
+    }
+    [data-testid="stChatInput"] > div:focus-within {
+        border-color: #9E2296 !important;
+        box-shadow: 0 2px 14px rgba(158, 34, 150, 0.16) !important;
+    }
+
+    /* সাইডবার: studyroom.com.bd ড্যাশবোর্ডের সাথে মিল রেখে সাদা ও সফট ল্যাভেন্ডার থিম */
+    [data-testid="stSidebar"] {
+        background-color: #FFFFFF !important;
+        border-right: 1px solid #EAE2F2 !important;
+    }
+    [data-testid="stSidebar"] > div:first-child {
+        background-color: #FFFFFF !important;
+        padding-top: 1.1rem !important;
+    }
+
+    /* সাইডবারের সব বোল্ড হেডিং ছোট ও পরিপাটি করা */
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3,
+    .sr-sb-title {
+        font-size: 0.86rem !important;
+        font-weight: 700 !important;
+        color: #3B1740 !important;
+        margin: 2px 0 6px 0 !important;
+        padding: 4px 8px !important;
+        background-color: #F6EBFD !important;
+        border-radius: 7px !important;
+        letter-spacing: 0.1px !important;
+    }
+
+    /* ১-ক্লিক বোর্ড প্রশ্নপত্র এক্সপ্যান্ডার শিরোনাম বোল্ড ও ব্র্যান্ড পার্পল করা */
+    [data-testid="stSidebar"] [data-testid="stExpander"] {
+        border: 1px solid #E5D4F0 !important;
+        border-radius: 10px !important;
+        background-color: #FCF9FE !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary {
+        background-color: #F6EBFD !important;
+        border-radius: 9px !important;
+        padding: 6px 10px !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary p,
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary strong {
+        font-size: 0.88rem !important;
+        font-weight: 800 !important;
+        color: #9E2296 !important;
+    }
+
+    /* সাইডবার ইনপুট ও সিলেক্ট বক্স */
+    [data-testid="stSidebar"] input,
+    [data-testid="stSidebar"] [data-baseweb="select"] > div {
+        background-color: #FFFFFF !important;
+        border-color: #E2D4EE !important;
+        border-radius: 7px !important;
+        font-size: 0.84rem !important;
+    }
+    [data-testid="stSidebar"] label p {
+        font-size: 0.80rem !important;
+        color: #334155 !important;
+        font-weight: 600 !important;
+    }
+
+    /* প্রাইমারি ও সেকেন্ডারি বাটন (StudyRoom ম্যাজেন্টা-পার্পল) */
+    button[kind="primary"],
+    [data-testid="stFormSubmitButton"] button {
+        background-color: #9E2296 !important;
+        border-color: #9E2296 !important;
+        color: #FFFFFF !important;
+        font-weight: 600 !important;
+        border-radius: 8px !important;
+    }
+    button[kind="primary"]:hover,
+    [data-testid="stFormSubmitButton"] button:hover {
+        background-color: #821A7B !important;
+        border-color: #821A7B !important;
+    }
+    [data-testid="stSidebar"] button[kind="secondary"] {
+        background-color: #F6EBFD !important;
+        color: #9E2296 !important;
+        border: 1px solid #E3C9F0 !important;
+        font-weight: 600 !important;
+        font-size: 0.82rem !important;
+        border-radius: 8px !important;
+    }
+    [data-testid="stSidebar"] button[kind="secondary"]:hover {
+        background-color: #EDD8F9 !important;
+        border-color: #9E2296 !important;
+    }
+    [data-testid="stSidebar"] hr {
+        margin: 0.65rem 0 !important;
+        border-color: #ECE4F4 !important;
     }
     </style>
     """,
@@ -2144,7 +2242,7 @@ def run_agent_turn(payload, display_user_text: str):
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
-    st.header("🔊 ভয়েস রিডার সেটিংস")
+    st.markdown('<div class="sr-sb-title">🔊 ভয়েস রিডার সেটিংস</div>', unsafe_allow_html=True)
     voice_choice = st.selectbox(
         "পড়ে শোনানোর কণ্ঠস্বর",
         options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
@@ -2156,7 +2254,7 @@ with st.sidebar:
     st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
 
     st.divider()
-    st.header("📎 আপলোড করা বই ও ফাইল")
+    st.markdown('<div class="sr-sb-title">📎 আপলোড করা বই ও ফাইল</div>', unsafe_allow_html=True)
     active_docs = st.session_state.get("uploaded_docs_list", [])
     detected_pdf_chapters = []
     if active_docs:
@@ -2165,7 +2263,7 @@ with st.sidebar:
             ch_list = d_item.get("chapters") or []
             if ch_list:
                 detected_pdf_chapters = ch_list
-                with st.expander(f"📑 অধ্যায় সূচি ({len(ch_list)}টি)"):
+                with st.expander(f"**📑 অধ্যায় সূচি ({len(ch_list)}টি)**"):
                     for c in ch_list:
                         ct = f": {c['title']}" if c.get("title") else ""
                         st.caption(
@@ -2179,7 +2277,7 @@ with st.sidebar:
 
     # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
     st.divider()
-    with st.expander("📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি", expanded=True):
+    with st.expander("**📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি**", expanded=True):
         with st.form("one_click_board_paper_form"):
             sb_school = st.text_input(
                 "প্রতিষ্ঠানের নাম",
@@ -2269,7 +2367,7 @@ with st.sidebar:
             st.rerun()
 
     st.divider()
-    st.header("📱 হোয়াটসঅ্যাপ কন্টাক্টস")
+    st.markdown('<div class="sr-sb-title">📱 হোয়াটসঅ্যাপ কন্টাক্টস</div>', unsafe_allow_html=True)
     saved_contacts = load_contacts()
     if saved_contacts:
         for cname, cphone in saved_contacts.items():
@@ -2278,10 +2376,9 @@ with st.sidebar:
         st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
 
     st.divider()
-    st.header("🧠 এজেন্টের স্থায়ী মেমোরি")
-    for k, v in load_notes().items():
-        with st.expander(f"📌 {k}"):
-            st.write(v)
+    with st.expander("**🧠 এজেন্টের স্থায়ী মেমোরি**", expanded=False):
+        for k, v in load_notes().items():
+            st.markdown(f"**📌 {k}:** {v}")
 
     latest_xlsx = st.session_state.get("latest_xlsx")
     if latest_xlsx and os.path.exists(latest_xlsx):
