@@ -3503,6 +3503,48 @@ def search_live_web(query: str) -> str:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
 
 
+
+def generate_video_ad_kit(
+    product_or_course: str,
+    target_audience: str = "শিক্ষার্থী ও শিক্ষকবৃন্দ",
+    duration_sec: int = 30,
+    cta_text: str = "আজই ভিজিট করুন studyroom.com.bd",
+    save_audio: bool = True,
+) -> str:
+    """ভিডিও অ্যাডের জন্য সিন-বাই-সিন স্ক্রিপ্ট, অন-স্ক্রিন টেক্সট ও ভয়েসওভার অডিও তৈরি করে।"""
+    client = st.session_state.client
+    prompt = (
+        f"নিচের তথ্যের ভিত্তিতে একটি আকর্ষণীয় {int(duration_sec)} সেকেন্ডের বাংলা ভিডিও অ্যাড স্ক্রিপ্ট ও "
+        f"স্টোরিবোর্ড তৈরি করো:\n"
+        f"- বিষয়/অফার: {product_or_course}\n"
+        f"- দর্শক: {target_audience}\n"
+        f"- কল-টু-অ্যাকশন (CTA): {cta_text}\n\n"
+        "নিচের অংশগুলো স্পষ্টভাবে সাজাও:\n"
+        "১. **হুক (প্রথম ৩ সেকেন্ড):** নজর কাড়ার মতো বাক্য।\n"
+        "২. **সিন-বাই-সিন টেবিল:** সময় | ভিজ্যুয়াল দৃশ্য | অন-স্ক্রিন টেক্সট | ভয়েসওভার।\n"
+        "৩. **সম্পূর্ণ ভয়েসওভার ন্যারেশন:** একটানা পড়ার মতো পরিচ্ছন্ন বাংলা স্ক্রিপ্ট।"
+    )
+    res = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.4),
+    )
+    script_out = (res.text or "").strip()
+
+    if save_audio and script_out:
+        vo_match = re.search(
+            r"(?:সম্পূর্ণ ভয়েসওভার ন্যারেশন|ভয়েসওভার)[:\s*]*([\s\S]+)$",
+            script_out,
+        )
+        narration = vo_match.group(1).strip() if vo_match else script_out
+        voice = st.session_state.get("selected_voice", "bn-BD-NabanitaNeural")
+        audio_bytes = generate_voice_reply(narration, voice)
+        if audio_bytes:
+            st.session_state["current_tts_bytes"] = audio_bytes
+
+    log_tool(f"🎬 ভিডিও অ্যাড কিট টুল: '{product_or_course}'-এর স্ক্রিপ্ট ও ভয়েসওভার তৈরি হয়েছে")
+    return script_out
+
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -3548,6 +3590,7 @@ if "chat" not in st.session_state:
             tools=[
                 create_board_exam_paper,
                 batch_evaluate_omr_sheets,
+                generate_video_ad_kit,
                 read_pdf_chapter,
                 list_pdf_chapters,
                 read_pdf_pages,
