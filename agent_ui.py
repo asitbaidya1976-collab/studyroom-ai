@@ -3546,6 +3546,8 @@ def generate_video_ad_kit(
     return script_out
 
 
+
+
 def analyze_land_map_plot(
     plot_no: str,
     scale_inches_per_mile: float = 16.0,
@@ -3553,8 +3555,9 @@ def analyze_land_map_plot(
     unit_is_feet: bool = False,
     diagram_filename: str = "plot_measurement.png",
 ) -> str:
-    """আপলোড করা ম্যাপ PDF/ছবির স্কেল তথ্য মেমরিতে সংরক্ষণ করে, নির্দিষ্ট দাগের
-    পরিমাপ ফুটে রূপান্তর করে, পরিচ্ছন্ন ডায়াগ্রাম আঁকে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) বের করে।
+    """আপলোড করা ম্যাপ PDF/ছবি থেকে AI ভিশন ও টুলের সাহায্যে নির্দিষ্ট দাগের সীমানা/বাহু
+    স্বয়ংক্রিয়ভাবে পরিমাপ করে বা স্কেল তথ্য মেমরিতে সংরক্ষণ করে, বাহুগুলো ফুটে রূপান্তর করে,
+    পরিচ্ছন্ন ডায়াগ্রাম আঁকে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) বের করে।
     """
     map_mem = st.session_state.setdefault("map_memory", {})
     feet_per_inch = (5280.0 / float(scale_inches_per_mile)) if scale_inches_per_mile > 0 else 330.0
@@ -3565,12 +3568,75 @@ def analyze_land_map_plot(
     raw_vals = [
         float(x) for x in re.findall(r"\d+(?:\.\d+)?", side_lengths_links_or_ft or "")
     ]
+    detected_unit_is_feet = bool(unit_is_feet)
+    ai_vision_notes = ""
+
+    # যদি বাহুর মাপ হাতে না দেওয়া থাকে, তবে আপলোড করা ম্যাপ ছবি/PDF থেকে AI নিজেই পরিমাপ বের করবে
+    if not raw_vals:
+        docs = st.session_state.get("uploaded_docs_list", [])
+        vision_parts = []
+        for d in reversed(docs):
+            if d.get("kind") == "image" and d.get("raw_bytes"):
+                vision_parts.append(
+                    types.Part.from_bytes(
+                        data=d["raw_bytes"],
+                        mime_type=d.get("mime_type") or "image/jpeg",
+                    )
+                )
+                break
+            elif d.get("kind") == "pdf" and d.get("raw_bytes"):
+                reader = PdfReader(io.BytesIO(d["raw_bytes"]))
+                writer = PdfWriter()
+                for p_i in range(min(3, len(reader.pages))):
+                    writer.add_page(reader.pages[p_i])
+                buf = io.BytesIO()
+                writer.write(buf)
+                vision_parts.append(
+                    types.Part.from_bytes(
+                        data=buf.getvalue(), mime_type="application/pdf"
+                    )
+                )
+                break
+
+        if vision_parts:
+            measure_prompt = (
+                f"এই মৌজা/সার্ভে ম্যাপ থেকে দাগ নং '{plot_no}'-এর অবস্থান, সীমানা ও বাহুগুলোর মাপ "
+                f"(স্কেল: {scale_inches_per_mile}\" = ১ মাইল, ১ ইঞ্চি = {feet_per_inch:.1f} ফুট) বিশ্লেষণ করো। "
+                "ম্যাপে লেখা কোনো বাহুর মান বা আনুমানিক স্কেল-ভিত্তিক বাহুর দৈর্ঘ্য (ফুট বা লিঙ্কে) থাকলে তা বের করো। "
+                "নিচের JSON ফরম্যাটে উত্তর দাও:\n"
+                '{"sides": [100, 80, 95, 75], "is_feet": true, "notes": "পরিমাপ ও পর্যবেক্ষণ নোট"}'
+            )
+            try:
+                client = st.session_state.client
+                res = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=vision_parts + [measure_prompt],
+                    config=types.GenerateContentConfig(temperature=0.1),
+                )
+                txt_out = (res.text or "").strip()
+                jm = re.search(r"\{.*\}", txt_out, re.DOTALL)
+                if jm:
+                    parsed_m = json.loads(jm.group(0))
+                    cand_sides = parsed_m.get("sides") or []
+                    if isinstance(cand_sides, list) and len(cand_sides) >= 3:
+                        raw_vals = [float(x) for x in cand_sides if float(x) > 0]
+                    if "is_feet" in parsed_m:
+                        detected_unit_is_feet = bool(parsed_m["is_feet"])
+                    ai_vision_notes = str(parsed_m.get("notes") or "").strip()
+            except Exception:
+                pass
+
     feet_sides = []
     for v in raw_vals:
-        ft_val = v if unit_is_feet else (v * 0.66)
+        ft_val = v if detected_unit_is_feet else (v * 0.66)
         feet_sides.append(round(ft_val, 2))
 
     map_mem["last_feet_sides"] = feet_sides
+    map_mem.setdefault("history", []).append({
+        "plot_no": str(plot_no).strip(),
+        "feet_sides": feet_sides,
+        "notes": ai_vision_notes,
+    })
 
     clean_diag = re.sub(r"[^\w\-_\. ]", "_", diagram_filename).strip()
     if not clean_diag.endswith(".png"):
@@ -3583,7 +3649,8 @@ def analyze_land_map_plot(
         if n_sides >= 3:
             import numpy as np
             angles = np.linspace(0, 2 * math.pi, n_sides, endpoint=False) - (math.pi / 2)
-            radii = [max(1.2, s / max(feet_sides)) * 2.5 for s in feet_sides]
+            max_s = max(feet_sides) if max(feet_sides) > 0 else 1.0
+            radii = [max(1.2, s / max_s) * 2.5 for s in feet_sides]
             xs = [r * math.cos(a) for r, a in zip(radii, angles)]
             ys = [r * math.sin(a) for r, a in zip(radii, angles)]
             xs_c = xs + [xs[0]]
@@ -3641,12 +3708,13 @@ def analyze_land_map_plot(
     shotok = (area_sqft / 435.6) if area_sqft > 0 else 0.0
     log_tool(f"🗺️ ম্যাপ পরিমাপ টুল: দাগ নং {plot_no} ({area_sqft:.2f} বর্গফুট)")
 
-    sides_bn = ", ".join(f"{x} ফুট" for x in feet_sides) if feet_sides else "বাহুর মাপ দেওয়া হয়নি"
+    sides_bn = ", ".join(f"{x} ফুট" for x in feet_sides) if feet_sides else "ম্যাপ থেকে বাহুর মাপ পাওয়া যায়নি"
+    note_line = f"\n**পর্যবেক্ষণ নোট:** {ai_vision_notes}" if ai_vision_notes else ""
     return (
         f"**দাগ নং:** {plot_no} | **স্কেল:** {scale_inches_per_mile}\" = ১ মাইল (১\" = {feet_per_inch:.1f} ফুট)\n"
         f"**বাহুসমূহ (ফুটে):** {sides_bn}\n"
         f"**আনুমানিক ক্ষেত্রফল:** {area_sqft:.2f} বর্গফুট ({shotok:.3f} শতাংশ)\n"
-        f"**চিত্র:** `{clean_diag}` তৈরি করা হয়েছে।"
+        f"**চিত্র:** `{clean_diag}` তৈরি করা হয়েছে।{note_line}"
     )
 
 agent_instruction = """
@@ -3672,6 +3740,7 @@ agent_instruction = """
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
+- জমির ম্যাপ বা দাগের পরিমাপ/ক্ষেত্রফল বের করতে বললে অবশ্যই 'analyze_land_map_plot' টুল চালিয়ে স্কেল ও বাহুগুলো ফুটে রূপান্তর করে চিত্র ও বর্গফুট হিসাব দেবে।
 - গাণিতিক প্রতীক, সূত্র, ভগ্নাংশ, বর্গমূল, কোণ ও ঘাত লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\\frac{\\sqrt{3}}{4}a^2$, $\\frac{b}{4}\\sqrt{4a^2-b^2}$, $2\\pi r$, $\\pi r^2$, $s = \\frac{\\pi r \\theta}{180}$, $6\\sqrt{3}$)। কখনোই 'root3', 'pi', 'theta' বা '1/2' সাধারণ ইংরেজি অক্ষরে লিখবে না।
 """
 
