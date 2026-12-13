@@ -947,43 +947,143 @@ def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
         return False
 
 
-# --- এজেন্টের ২০টি কাস্টম টুল ---
+def _clean_single_option_value(val) -> str:
+    """যেকোনো dict বা str অপশন থেকে কেবল আসল টেক্সট বের করে আনে।"""
+    if val is None:
+        return ""
+    if isinstance(val, dict):
+        for k in ("text", "value", "content", "option_text", "label", "name", "ans"):
+            if val.get(k) is not None and str(val.get(k)).strip():
+                txt = str(val.get(k)).strip()
+                break
+        else:
+            # code/key বাদ দিয়ে অন্য মান নেওয়া
+            parts = [
+                str(v).strip()
+                for k, v in val.items()
+                if str(k).lower() not in ("code", "key", "id", "index", "letter")
+                and v is not None
+                and str(v).strip()
+            ]
+            txt = " ".join(parts)
+    else:
+        txt = str(val).strip()
 
-def create_board_exam_paper(
-    filename: str,
-    school_name: str,
-    subject_name: str,
-    questions_json: str,
-    subject_code: str = "১১০",
-    duration: str = "৩০ মিনিট",
-    full_marks: str = "৩০",
-    columns: int = 3,
-    include_omr_footer: bool = True,
-    include_answer_key: bool = True,
-) -> str:
-    """বোর্ড ও স্কুলের টেস্ট পরীক্ষার প্রকৃত ১-কলাম, ২-কলাম বা ৩-কলাম লেআউটে
-    সাজানো Word (.docx) প্রশ্নপত্র তৈরি করে। এতে কোনো কাঁচা HTML ট্যাগ থাকে না—
-    বরং নেটিভ Word কলাম, বর্ডারযুক্ত উদ্দীপক সারণি, matplotlib দিয়ে আঁকা চিত্র,
-    ২x২ অপশন টেবিল (ক, খ, গ, ঘ), নিচে OMR বৃত্ত সারি এবং উত্তরমালা যুক্ত থাকে।
+    # শুরুতে অতিরিক্ত '(ক) ' বা 'ক. ' থাকলে পরিষ্কার করা
+    txt = re.sub(r"^[\(\[]?[কখগঘABCDabcd][\)\]\.:]\s*", "", txt).strip()
+    return txt
+
+
+def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
+    """Gemini যেকোনো কী-নামে (question / question_text / options list of dicts)
+    ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।
     """
-    clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
-    if not clean_name.endswith(".docx"):
-        clean_name += ".docx"
+    if not isinstance(q, dict):
+        return {
+            "q_no": to_bn_num(fallback_idx),
+            "question_text": str(q).strip(),
+            "options": ["", "", "", ""],
+            "correct_option": "",
+            "explanation": "",
+        }
 
-    try:
-        q_list = json.loads(questions_json)
-        if isinstance(q_list, dict) and "questions" in q_list:
-            q_list = q_list["questions"]
-        if not isinstance(q_list, list) or not q_list:
-            return "questions_json অবশ্যই প্রশ্নের একটি অ-শূন্য JSON তালিকা হতে হবে।"
-    except Exception as e:
-        return f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}"
+    # ১. প্রশ্ন নম্বর
+    raw_qno = q.get("q_no") or q.get("number") or q.get("serial") or to_bn_num(fallback_idx)
+    q_no = str(raw_qno).strip().rstrip(".")
 
-    try:
-        col_val = int(columns)
-    except Exception:
-        col_val = 3
-    num_cols = col_val if col_val in (1, 2, 3) else 3
+    # ২. মূল প্রশ্নের লেখা (সব সম্ভাব্য কী-নাম পরীক্ষা)
+    q_text = ""
+    for q_key in ("question_text", "question", "stem", "q_text", "text", "title", "prompt", "প্রশ্ন"):
+        cand = q.get(q_key)
+        if cand is not None and str(cand).strip():
+            q_text = str(cand).strip()
+            break
+    # প্রশ্নের শুরুতে ডুপ্লিকেট ক্রমিক নম্বর থাকলে ছাঁটা
+    q_text = re.sub(r"^[০-৯0-9]+[\.\)]\s*", "", q_text).strip()
+
+    # ৩. উদ্দীপক ও টেবিল/চিত্র
+    stim_title = str(q.get("stimulus_title") or q.get("context_title") or "").strip()
+    stim_text = str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip()
+    stim_table = q.get("stimulus_table") or q.get("table")
+    stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or "").strip()
+
+    # ৪. বহুপদী বিবৃতি
+    romans = q.get("roman_statements") or q.get("statements") or []
+    if isinstance(romans, str):
+        romans = [ln.strip() for ln in romans.splitlines() if ln.strip()]
+    roman_prompt = str(q.get("roman_prompt") or "").strip()
+
+    # ৫. ৪টি অপশন (list of dicts, list of strings, dict, বা flat keys)
+    raw_opts = q.get("options") or q.get("choices") or q.get("opts")
+    opt_labels_bn = ["ক", "খ", "গ", "ঘ"]
+    opt_labels_en = ["A", "B", "C", "D"]
+    opt_vals = ["", "", "", ""]
+
+    if isinstance(raw_opts, list):
+        for i in range(min(4, len(raw_opts))):
+            opt_vals[i] = _clean_single_option_value(raw_opts[i])
+    elif isinstance(raw_opts, dict):
+        for i in range(4):
+            lbl_bn = opt_labels_bn[i]
+            lbl_en = opt_labels_en[i]
+            found = None
+            for k_try in (lbl_bn, lbl_en, lbl_en.lower(), str(i + 1), f"option_{lbl_en.lower()}"):
+                if k_try in raw_opts and raw_opts[k_try] is not None:
+                    found = raw_opts[k_try]
+                    break
+            opt_vals[i] = _clean_single_option_value(found)
+    else:
+        for i in range(4):
+            lbl_bn = opt_labels_bn[i]
+            lbl_en = opt_labels_en[i]
+            found = None
+            for k_try in (
+                f"option_{lbl_en.lower()}",
+                f"opt_{lbl_en.lower()}",
+                lbl_bn,
+                f"option_{i + 1}",
+            ):
+                if k_try in q and q[k_try] is not None:
+                    found = q[k_try]
+                    break
+            opt_vals[i] = _clean_single_option_value(found)
+
+    # ৬. সঠিক উত্তর নরমালাইজেশন
+    raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
+    if isinstance(raw_corr, dict):
+        raw_corr = raw_corr.get("code") or raw_corr.get("answer") or raw_corr.get("text") or ""
+    corr_str = str(raw_corr).strip().strip("().")
+    en_to_bn_opt = {"A": "ক", "a": "ক", "B": "খ", "b": "খ", "C": "গ", "c": "গ", "D": "ঘ", "d": "ঘ", "1": "ক", "2": "খ", "3": "গ", "4": "ঘ"}
+    corr_bn = en_to_bn_opt.get(corr_str, corr_str)
+
+    expl = str(q.get("explanation") or q.get("explain") or "").strip()
+
+    return {
+        "q_no": q_no,
+        "stimulus_title": stim_title,
+        "stimulus_text": stim_text,
+        "stimulus_table": stim_table,
+        "stimulus_diagram_code": stim_diag_code,
+        "question_text": q_text,
+        "roman_statements": romans,
+        "roman_prompt": roman_prompt,
+        "options": opt_vals,
+        "correct_option": corr_bn,
+        "explanation": expl,
+    }
+
+
+def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
+    """সঞ্চিত সব প্রশ্ন থেকে সম্পূর্ণ Word (.docx) প্রশ্নপত্র রেন্ডার করে।"""
+    school_name = state["school_name"]
+    subject_name = state["subject_name"]
+    subject_code = state["subject_code"]
+    duration = state["duration"]
+    full_marks = state["full_marks"]
+    num_cols = state["columns"]
+    include_omr_footer = state["include_omr_footer"]
+    include_answer_key = state["include_answer_key"]
+    q_list = state["questions"]
 
     if num_cols == 1:
         body_pt = 11.0
@@ -1013,7 +1113,7 @@ def create_board_exam_paper(
     _configure_compact_margins(sec0, margin_in=0.45 if num_cols == 1 else 0.42)
     _set_section_columns(sec0, num_cols=1, sep=False)
 
-    # --- ১. শীর্ষ পরীক্ষার শিরোনাম ব্লক (১ কলাম ফুল-উইডথ) ---
+    # --- ১. শীর্ষ পরীক্ষার শিরোনাম ব্লক ---
     hdr_tbl = doc.add_table(rows=2, cols=3)
     hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borderless(hdr_tbl)
@@ -1062,7 +1162,7 @@ def create_board_exam_paper(
         size_pt=8.5,
     )
 
-    # --- ২. মূল প্রশ্নপত্র সেকশন (১-কলাম, ২-কলাম বা ৩-কলাম বোর্ড ফরম্যাট) ---
+    # --- ২. মূল প্রশ্নপত্র সেকশন (১, ২ বা ৩ কলাম) ---
     if num_cols > 1:
         q_sec = doc.add_section(WD_SECTION.CONTINUOUS)
         _configure_compact_margins(q_sec, margin_in=0.42)
@@ -1075,17 +1175,17 @@ def create_board_exam_paper(
     answer_records = []
 
     for idx, q in enumerate(q_list, start=1):
-        q_no = str(q.get("q_no") or to_bn_num(idx)).strip().rstrip(".")
-        stim_title = (q.get("stimulus_title") or "").strip()
-        stim_text = (q.get("stimulus_text") or "").strip()
+        q_no = to_bn_num(idx)
+        stim_title = q.get("stimulus_title", "")
+        stim_text = q.get("stimulus_text", "")
         stim_table = q.get("stimulus_table")
-        stim_diag_code = (q.get("stimulus_diagram_code") or "").strip()
-        q_text = (q.get("question_text") or "").strip()
+        stim_diag_code = q.get("stimulus_diagram_code", "")
+        q_text = q.get("question_text", "")
         romans = q.get("roman_statements") or []
-        roman_prompt = (q.get("roman_prompt") or "").strip()
-        raw_opts = q.get("options") or {}
-        corr = str(q.get("correct_option") or "").strip()
-        expl = (q.get("explanation") or "").strip()
+        roman_prompt = q.get("roman_prompt", "")
+        opt_vals = q.get("options") or ["", "", "", ""]
+        corr = q.get("correct_option", "")
+        expl = q.get("explanation", "")
 
         answer_records.append((q_no, corr, expl))
 
@@ -1151,16 +1251,6 @@ def create_board_exam_paper(
             )
 
         opt_labels = ["ক", "খ", "গ", "ঘ"]
-        if isinstance(raw_opts, dict):
-            opt_vals = [
-                str(raw_opts.get(lbl) or raw_opts.get(k_en) or "").strip()
-                for lbl, k_en in zip(opt_labels, ["A", "B", "C", "D"])
-            ]
-        elif isinstance(raw_opts, list):
-            opt_vals = [str(raw_opts[i]).strip() if i < len(raw_opts) else "" for i in range(4)]
-        else:
-            opt_vals = ["", "", "", ""]
-
         opt_tbl = doc.add_table(rows=2, cols=2)
         _set_table_borderless(opt_tbl)
         grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
@@ -1172,9 +1262,10 @@ def create_board_exam_paper(
             op.paragraph_format.space_before = Pt(0)
             op.paragraph_format.space_after = Pt(1.5 if num_cols == 1 else 1.0)
             _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
-            _add_styled_run(op, opt_vals[o_idx], size_pt=body_pt)
+            val_txt = opt_vals[o_idx] if o_idx < len(opt_vals) else ""
+            _add_styled_run(op, val_txt, size_pt=body_pt)
 
-    # --- ৩. নিচের OMR বৃত্ত সারি ---
+    # --- ৩. নিচের OMR বৃত্ত সারি (১ থেকে N পর্যন্ত, ১০০+ প্রশ্নেও সম্পূর্ণ সাজানো) ---
     if include_omr_footer:
         if num_cols > 1:
             omr_sec = doc.add_section(WD_SECTION.CONTINUOUS)
@@ -1200,8 +1291,8 @@ def create_board_exam_paper(
                 p.paragraph_format.line_spacing = 1.0
                 if q_idx < len(q_list):
                     bn_i = to_bn_num(q_idx + 1)
-                    _add_styled_run(p, f"{bn_i} ", size_pt=7.5, bold=True)
-                    _add_styled_run(p, "ক খ গ ঘ", size_pt=7.0)
+                    _add_styled_run(p, f"{bn_i} ", size_pt=7.2, bold=True)
+                    _add_styled_run(p, "ক খ গ ঘ", size_pt=6.8)
 
     # --- ৪. উত্তরমালা (Answer Key) ---
     if include_answer_key and answer_records:
@@ -1235,15 +1326,101 @@ def create_board_exam_paper(
         if os.path.exists(tmp_f):
             os.remove(tmp_f)
 
+    return len(q_list)
+
+
+# --- এজেন্টের ২০টি কাস্টম টুল ---
+
+def create_board_exam_paper(
+    filename: str,
+    school_name: str,
+    subject_name: str,
+    questions_json: str,
+    subject_code: str = "১১০",
+    duration: str = "৩০ মিনিট",
+    full_marks: str = "৩০",
+    columns: int = 3,
+    include_omr_footer: bool = True,
+    include_answer_key: bool = True,
+    append_mode: bool = False,
+) -> str:
+    """বোর্ড ও স্কুলের টেস্ট পরীক্ষার ১-কলাম, ২-কলাম বা ৩-কলাম লেআউটে
+    সাজানো Word (.docx) প্রশ্নপত্র তৈরি করে।
+    ১০, ২০, ৩০, ৫০ বা ১০০+ প্রশ্নের ক্ষেত্রে বড় সেট হলে ২৫–৩০টি করে ব্যাচে
+    প্রথমবার append_mode=False এবং পরের ব্যাচগুলোতে একই filename দিয়ে
+    append_mode=True চালালে সব প্রশ্ন ধারাবাহিকভাবে একটি ফাইলে যুক্ত হবে।
+    """
+    clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
+    if not clean_name.endswith(".docx"):
+        clean_name += ".docx"
+
+    try:
+        q_raw = json.loads(questions_json)
+        if isinstance(q_raw, dict) and "questions" in q_raw:
+            q_raw = q_raw["questions"]
+        if not isinstance(q_raw, list) or not q_raw:
+            return "questions_json অবশ্যই প্রশ্নের একটি অ-শূন্য JSON তালিকা হতে হবে।"
+    except Exception as e:
+        return f"questions_json সঠিক JSON ফরম্যাটে নেই: {str(e)}"
+
+    try:
+        col_val = int(columns)
+    except Exception:
+        col_val = 3
+    num_cols = col_val if col_val in (1, 2, 3) else 3
+
+    papers_store = st.session_state.setdefault("active_exam_papers", {})
+    if append_mode and clean_name in papers_store:
+        state = papers_store[clean_name]
+    else:
+        state = {
+            "school_name": school_name.strip() or "StudyRoom Model School",
+            "subject_name": subject_name.strip() or "বহুনির্বাচনি অভীক্ষা",
+            "subject_code": subject_code.strip() or "১১০",
+            "duration": duration.strip() or "৩০ মিনিট",
+            "full_marks": full_marks.strip() or to_bn_num(len(q_raw)),
+            "columns": num_cols,
+            "include_omr_footer": bool(include_omr_footer),
+            "include_answer_key": bool(include_answer_key),
+            "questions": [],
+        }
+        papers_store[clean_name] = state
+
+    start_idx = len(state["questions"]) + 1
+    normalized_batch = []
+    empty_q_count = 0
+    for offset, item in enumerate(q_raw):
+        norm_q = _normalize_question_dict(item, start_idx + offset)
+        if not norm_q["question_text"]:
+            empty_q_count += 1
+        normalized_batch.append(norm_q)
+
+    if empty_q_count > 0:
+        return (
+            f"ত্রুটি: পাঠানো {len(q_raw)}টি প্রশ্নের মধ্যে {empty_q_count}টি প্রশ্নের মূল লেখা "
+            "('question_text') ফাঁকা রয়েছে। প্রতিটি অবজেক্টে অবশ্যই 'question_text' এবং "
+            "'options': {'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'} দিয়ে আবার কল করো।"
+        )
+
+    state["questions"].extend(normalized_batch)
+    if full_marks and str(full_marks).strip():
+        state["full_marks"] = str(full_marks).strip()
+    else:
+        state["full_marks"] = to_bn_num(len(state["questions"]))
+
+    total_now = _render_board_docx_from_state(clean_name, state)
+
     st.session_state["latest_docx"] = clean_name
-    if "current_docx" in st.session_state:
+    if "current_docx" in st.session_state and clean_name not in st.session_state.current_docx:
         st.session_state.current_docx.append(clean_name)
+
+    action_word = "যুক্ত হয়ে মোট" if append_mode else "তৈরি হয়েছে ("
     log_tool(
-        f"📄 বোর্ড মডেল টেস্ট পেপার টুল: '{clean_name}' ({len(q_list)}টি প্রশ্ন, {num_cols} কলাম) তৈরি হয়েছে"
+        f"📄 বোর্ড মডেল টেস্ট পেপার টুল: '{clean_name}' ({to_bn_num(total_now)}টি প্রশ্ন, {to_bn_num(num_cols)} কলাম)"
     )
     return (
-        f"'{clean_name}' নামে {num_cols}-কলামের বোর্ড-মানের Word প্রশ্নপত্র তৈরি হয়েছে "
-        f"(মোট {len(q_list)}টি প্রশ্ন, চিত্র ও OMRসহ)। নিচে ডাউনলোড বাটন যুক্ত করা হয়েছে।"
+        f"'{clean_name}' ফাইলে {to_bn_num(len(normalized_batch))}টি প্রশ্ন {action_word} "
+        f"{to_bn_num(total_now)}টি প্রশ্ন সম্পন্ন হয়েছে ({to_bn_num(num_cols)} কলাম, OMR ও উত্তরমালাসহ)।"
     )
 
 
@@ -1449,8 +1626,12 @@ def search_pdf_topic(keyword: str, filename: str = "") -> str:
     )
 
 
-def export_to_excel(filename: str, sheets_json: str) -> str:
-    """ব্যবহারকারীর দেওয়া মডেল অনুযায়ী এক বা একাধিক শিটযুক্ত Excel (.xlsx) ফাইল তৈরি করে।"""
+def export_to_excel(
+    filename: str, sheets_json: str, append_mode: bool = False
+) -> str:
+    """ব্যবহারকারীর দেওয়া মডেল অনুযায়ী এক বা একাধিক শিটযুক্ত Excel (.xlsx) ফাইল তৈরি করে।
+    ১০০+ প্রশ্ন বা সারির ক্ষেত্রে পরের ব্যাচগুলো append_mode=True দিয়ে একই ফাইলে যোগ করা যাবে।
+    """
     clean_name = re.sub(r"[^\w\-_\. ]", "_", filename).strip()
     if not clean_name.endswith(".xlsx"):
         clean_name += ".xlsx"
@@ -1496,6 +1677,15 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
 
     if not sheets_map:
         return "Excel তৈরির জন্য কোনো সারি (Row) ডেটা পাওয়া যায়নি।"
+
+    excel_store = st.session_state.setdefault("active_excel_sheets", {})
+    if append_mode and clean_name in excel_store:
+        merged_sheets = excel_store[clean_name]
+        for sname, srows in sheets_map.items():
+            merged_sheets.setdefault(sname, []).extend(srows)
+        sheets_map = merged_sheets
+    else:
+        excel_store[clean_name] = sheets_map
 
     wb = openpyxl.Workbook()
     default_ws = wb.active
@@ -1567,7 +1757,7 @@ def export_to_excel(filename: str, sheets_json: str) -> str:
 
     wb.save(clean_name)
     st.session_state["latest_xlsx"] = clean_name
-    if "current_xlsx" in st.session_state:
+    if "current_xlsx" in st.session_state and clean_name not in st.session_state.current_xlsx:
         st.session_state.current_xlsx.append(clean_name)
     log_tool(
         f"📊 Excel এক্সপোর্ট টুল: '{clean_name}' ({total_rows_written} সারি) তৈরি হয়েছে"
@@ -2015,13 +2205,20 @@ agent_instruction = """
 - মডেল প্রশ্নপত্র বা টেস্ট পেপার Word (.docx) ফাইলে তৈরির নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
   ১) Word ফাইলে কখনোই <html>, <div>, <table>, <style> বা কোনো HTML ট্যাগ লিখবে না।
   ২) মডেল প্রশ্ন বা টেস্ট পেপার তৈরির জন্য অবশ্যই 'create_board_exam_paper' টুল ব্যবহার করবে।
-  ৩) নমুনা ছবির মতো হলে সব কয়টি প্রশ্ন (যেমন ১ থেকে ৩০ পর্যন্ত সবগুলো প্রশ্ন, একটিও বাদ না দিয়ে) ক্রমানুসারে সাজাবে; ১ পেজে ১টি প্রশ্ন বানাবে না।
-  ৪) উদ্দীপকে কোনো জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে টেক্সট প্লেসহোল্ডার ("[চিত্র]") না লিখে 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে যাতে চিত্রটি সরাসরি Word ফাইলে আঁকা হয়ে বসে (চিত্রের অক্ষর/সংখ্যা ইংরেজিতে বা ডিগ্রি চিহ্নে দেবে যাতে ফন্ট ভেঙে না যায়)।
-  ৫) উদ্দীপকে ছক বা সারণি থাকলে 'stimulus_table'-এ 2D তালিকা আকারে দেবে।
+  ৩) প্রতিটি প্রশ্নের JSON অবজেক্টে অবশ্যই নিচের ফরম্যাট হুবহু মানবে:
+     - "q_no": "১"
+     - "question_text": "প্রশ্নের সম্পূর্ণ মূল বাক্যটি এখানে লিখবে (কখনোই ফাঁকা রাখবে না)"
+     - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
+     - "correct_option": "ক" (বা খ/গ/ঘ)
+     (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
+  ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
+     - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+  ৫) উদ্দীপকে জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
-  ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে।
+  ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - গাণিতিক প্রতীক লেখার সময় '$...$' ব্যবহার করবে।
 """
@@ -2369,7 +2566,12 @@ with st.sidebar:
                 placeholder="যেমন: ১০৯",
             )
             sb_q_count = col_b.number_input(
-                "প্রশ্ন সংখ্যা", min_value=5, max_value=50, value=30, step=5
+                "প্রশ্ন সংখ্যা",
+                min_value=1,
+                max_value=250,
+                value=30,
+                step=5,
+                help="১০, ২০, ৩০, ৫০ বা ১০০+ যেকোনো সংখ্যা লিখুন",
             )
             col_c, col_d = st.columns(2)
             sb_duration = col_c.text_input(
@@ -2418,7 +2620,9 @@ with st.sidebar:
             final_school = sb_school.strip() or "StudyRoom Model School"
             final_subject = sb_subject.strip() or "বহুনির্বাচনি অভীক্ষা"
             final_code = sb_code.strip() or "১১০"
-            final_duration = sb_duration.strip() or "৩০ মিনিট"
+            q_total_int = int(sb_q_count)
+            q_bn = to_bn_num(q_total_int)
+            final_duration = sb_duration.strip() or f"{q_bn} মিনিট"
 
             target_part = sb_custom_target.strip()
             if not target_part and sb_selected_ch != "নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব":
@@ -2426,7 +2630,6 @@ with st.sidebar:
             if not target_part:
                 target_part = "প্রথম অধ্যায়"
 
-            q_bn = to_bn_num(int(sb_q_count))
             col_bn = to_bn_num(int(sb_cols))
             also_excel = "Excel" in sb_output_mode
             excel_clause = (
@@ -2436,20 +2639,30 @@ with st.sidebar:
                 else ""
             )
 
+            batch_clause = (
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
+                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
+                if q_total_int > 30
+                else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
+            )
+
             auto_prompt = (
                 f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, "
-                f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{int(sb_q_count)}টি ({q_bn}টি)** "
+                f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{q_total_int}টি ({q_bn}টি)** "
                 f"সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো এবং `create_board_exam_paper` টুল "
-                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও (columns={int(sb_cols)} দেবে)।\n\n"
+                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও (columns={int(sb_cols)}, full_marks='{q_bn}' দেবে)।\n\n"
                 f"শর্তসমূহ:\n"
                 f"১. প্রতিষ্ঠানের নাম: {final_school} | বিষয়: {final_subject} | "
                 f"বিষয় কোড: {final_code} | সময়: {final_duration} | পূর্ণমান: {q_bn} | কলাম: {int(sb_cols)}।\n"
-                f"২. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
+                f"২. প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text' লিখবে এবং 'options' হবে "
+                f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
+                f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৩. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
                 f"প্রাসঙ্গিক জ্যামিতিক/গ্রাফ চিত্র (stimulus_diagram_code ব্যবহার করে) যুক্ত করবে।\n"
-                f"৪. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
-                f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{excel_clause}"
+                f"৫. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
+                f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
             )
             short_badge = (
                 f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
@@ -2520,6 +2733,8 @@ with st.sidebar:
             "latest_xlsx",
             "latest_docx",
             "pending_sidebar_prompt",
+            "active_exam_papers",
+            "active_excel_sheets",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
