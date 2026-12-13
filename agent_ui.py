@@ -1027,109 +1027,370 @@ _LATEX_SYMBOL_MAP = {
 }
 
 
-def _extract_braced(s: str, start_idx: int) -> tuple[str, int]:
-    """start_idx অবস্থানে '{' থাকলে ম্যাচিং '}' পর্যন্ত ভেতরের লেখা বের করে।"""
-    if start_idx >= len(s) or s[start_idx] != "{":
-        if start_idx < len(s):
-            return s[start_idx], start_idx + 1
-        return "", start_idx
-    depth = 0
-    i = start_idx
-    out = []
-    while i < len(s):
-        ch = s[i]
-        if ch == "{":
-            depth += 1
-            if depth > 1:
+OMML_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+_OMML_SYMBOLS = {
+    r"\pi": "π",
+    r"\times": "×",
+    r"\div": "÷",
+    r"\pm": "±",
+    r"\mp": "∓",
+    r"\cdot": "·",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\int": "∫",
+    r"\theta": "θ",
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\Delta": "Δ",
+    r"\sigma": "σ",
+    r"\mu": "μ",
+    r"\lambda": "λ",
+    r"\omega": "ω",
+    r"\phi": "φ",
+    r"\rho": "ρ",
+    r"\tau": "τ",
+    r"\angle": "∠",
+    r"\triangle": "△",
+    r"\perp": "⊥",
+    r"\parallel": "∥",
+    r"\cong": "≅",
+    r"\sim": "∼",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\infty": "∞",
+    r"\degree": "°",
+    r"\circ": "°",
+    r"\therefore": "∴",
+    r"\because": "∵",
+    r"\in": "∈",
+    r"\notin": "∉",
+    r"\subset": "⊂",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\emptyset": "∅",
+    r"\to": "→",
+    r"\rightarrow": "→",
+    r"\leftarrow": "←",
+    r"\Rightarrow": "⇒",
+    r"\Leftrightarrow": "⇔",
+}
+
+
+def _xml_esc(txt: str) -> str:
+    return (
+        txt.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _omml_run(txt: str, normal_text: bool = False) -> str:
+    if not txt:
+        return ""
+    if normal_text:
+        return (
+            f'<m:r><m:rPr><m:nor/></m:rPr>'
+            f'<m:t xml:space="preserve">{_xml_esc(txt)}</m:t></m:r>'
+        )
+    return f'<m:r><m:t xml:space="preserve">{_xml_esc(txt)}</m:t></m:r>'
+
+
+class _LatexToOmmlParser:
+    """যেকোনো LaTeX গাণিতিক সূত্রকে Microsoft Word-এর নেটিভ OMML XML-এ রূপান্তর করে।"""
+
+    def __init__(self, s: str):
+        self.s = s.strip()
+        self.pos = 0
+        self.n = len(self.s)
+
+    def _skip_ws(self):
+        while self.pos < self.n and self.s[self.pos].isspace():
+            self.pos += 1
+
+    def _read_braced_str(self) -> str:
+        self._skip_ws()
+        if self.pos >= self.n:
+            return ""
+        if self.s[self.pos] != "{":
+            ch = self.s[self.pos]
+            self.pos += 1
+            return ch
+        depth = 0
+        out = []
+        while self.pos < self.n:
+            ch = self.s[self.pos]
+            self.pos += 1
+            if ch == "{":
+                depth += 1
+                if depth > 1:
+                    out.append(ch)
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return "".join(out)
                 out.append(ch)
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(out), i + 1
-            out.append(ch)
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out), i
-
-
-def _latex_expr_to_tokens(expr: str) -> list[tuple[str, str]]:
-    """একটি LaTeX গাণিতিক রাশিকে [('normal'|'sup'|'sub', text), ...] টোকেনে রূপান্তর করে।"""
-    s = _recover_latex_escapes(expr).strip()
-
-    # কমন ম্যাক্রো প্রতিস্থাপন (দীর্ঘতর ম্যাক্রো আগে প্রতিস্থাপন করা হচ্ছে)
-    for mac in sorted(_LATEX_SYMBOL_MAP.keys(), key=len, reverse=True):
-        uni = _LATEX_SYMBOL_MAP[mac]
-        if mac[-1].isalpha():
-            s = re.sub(re.escape(mac) + r"(?![a-zA-Z])", uni, s)
-        else:
-            s = s.replace(mac, uni)
-
-    # \text{...} বা \mathrm{...} আনর‍্যাপ করা
-    s = re.sub(r"\\(?:text|mathrm|mathbf|mathit)\{([^}]*)\}", r"\1", s)
-
-    # নেস্টেড বা সাধারণ \frac{num}{den} রূপান্তর
-    while "\\frac" in s:
-        idx = s.find("\\frac")
-        pos = idx + 5
-        while pos < len(s) and s[pos].isspace():
-            pos += 1
-        num, pos = _extract_braced(s, pos)
-        while pos < len(s) and s[pos].isspace():
-            pos += 1
-        den, pos = _extract_braced(s, pos)
-        rep = _format_clean_fraction(num.strip(), den.strip())
-        s = s[:idx] + rep + s[pos:]
-
-    # \sqrt{...} রূপান্তর
-    while "\\sqrt" in s:
-        idx = s.find("\\sqrt")
-        pos = idx + 5
-        while pos < len(s) and s[pos].isspace():
-            pos += 1
-        rad, pos = _extract_braced(s, pos)
-        rad_c = rad.strip()
-        if len(rad_c) <= 2 and rad_c.isalnum():
-            rep = f"√{rad_c}"
-        else:
-            rep = f"√({rad_c})"
-        s = s[:idx] + rep + s[pos:]
-
-    # ডিগ্রি নোটেশন ^{°} বা ^°
-    s = s.replace("^{°}", "°").replace("^°", "°")
-
-    # সুপারস্ক্রিপ্ট (^) এবং সাবস্ক্রিপ্ট (_) পার্স করে নেটিভ Word রান টোকেন তৈরি করা
-    tokens: list[tuple[str, str]] = []
-    buf = []
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if ch in ("^", "_"):
-            if buf:
-                tokens.append(("normal", "".join(buf)))
-                buf = []
-            mode = "sup" if ch == "^" else "sub"
-            i += 1
-            if i < len(s) and s[i] == "{":
-                inner, i = _extract_braced(s, i)
-            elif i < len(s):
-                inner = s[i]
-                i += 1
             else:
-                inner = ""
-            inner_clean = inner.replace("{", "").replace("}", "").strip()
-            if inner_clean:
-                tokens.append((mode, inner_clean))
-        elif ch in ("{", "}"):
-            i += 1
-        else:
-            buf.append(ch)
-            i += 1
+                out.append(ch)
+        return "".join(out)
 
-    if buf:
-        tokens.append(("normal", "".join(buf)))
+    def _parse_group(self) -> str:
+        self._skip_ws()
+        if self.pos >= self.n:
+            return ""
+        if self.s[self.pos] == "{":
+            inner = self._read_braced_str()
+            return _LatexToOmmlParser(inner).parse()
+        return self._parse_atom()
 
-    return tokens
+    def _parse_atom(self) -> str:
+        self._skip_ws()
+        if self.pos >= self.n:
+            return ""
+        ch = self.s[self.pos]
+
+        if ch == "\\":
+            self.pos += 1
+            if self.pos >= self.n:
+                return ""
+            if not self.s[self.pos].isalpha():
+                sym = self.s[self.pos]
+                self.pos += 1
+                if sym in (",", ";", ":", "!"):
+                    return _omml_run(" ") if sym != "!" else ""
+                return _omml_run(sym)
+
+            start = self.pos
+            while self.pos < self.n and self.s[self.pos].isalpha():
+                self.pos += 1
+            cmd = "\\" + self.s[start:self.pos]
+
+            if cmd in (r"\left", r"\right"):
+                self._skip_ws()
+                if self.pos < self.n:
+                    delim = self.s[self.pos]
+                    self.pos += 1
+                    if delim == ".":
+                        return ""
+                    if delim == "\\" and self.pos < self.n and self.s[self.pos] in "{}":
+                        delim = self.s[self.pos]
+                        self.pos += 1
+                    return _omml_run(delim)
+                return ""
+
+            if cmd in (r"\frac", r"\dfrac", r"\tfrac"):
+                num_omml = self._parse_group()
+                den_omml = self._parse_group()
+                return f"<m:f><m:num>{num_omml}</m:num><m:den>{den_omml}</m:den></m:f>"
+
+            if cmd == r"\sqrt":
+                self._skip_ws()
+                deg_omml = ""
+                if self.pos < self.n and self.s[self.pos] == "[":
+                    self.pos += 1
+                    deg_buf = []
+                    while self.pos < self.n and self.s[self.pos] != "]":
+                        deg_buf.append(self.s[self.pos])
+                        self.pos += 1
+                    if self.pos < self.n and self.s[self.pos] == "]":
+                        self.pos += 1
+                    deg_omml = _LatexToOmmlParser("".join(deg_buf)).parse()
+                rad_omml = self._parse_group()
+                if deg_omml:
+                    return f"<m:rad><m:deg>{deg_omml}</m:deg><m:e>{rad_omml}</m:e></m:rad>"
+                return (
+                    '<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>'
+                    f"<m:deg/><m:e>{rad_omml}</m:e></m:rad>"
+                )
+
+            if cmd in (r"\overline", r"\bar"):
+                base_omml = self._parse_group()
+                return f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>{base_omml}</m:e></m:bar>'
+
+            if cmd in (r"\vec", r"\hat"):
+                accent_ch = "⃗" if cmd == r"\vec" else "̂"
+                base_omml = self._parse_group()
+                return f'<m:acc><m:accPr><m:chr m:val="{accent_ch}"/></m:accPr><m:e>{base_omml}</m:e></m:acc>'
+
+            if cmd in (r"\text", r"\mathrm", r"\mathbf", r"\mathit", r"\operatorname"):
+                txt_inner = self._read_braced_str()
+                return _omml_run(txt_inner, normal_text=True)
+
+            if cmd in (r"\sin", r"\cos", r"\tan", r"\cot", r"\sec", r"\csc", r"\log", r"\ln", r"\lim"):
+                return _omml_run(cmd[1:], normal_text=True)
+
+            if cmd in _OMML_SYMBOLS:
+                return _omml_run(_OMML_SYMBOLS[cmd])
+
+            return _omml_run(cmd[1:])
+
+        if ch == "{":
+            return self._parse_group()
+
+        self.pos += 1
+        return _omml_run(ch)
+
+    def _parse_factor(self) -> str:
+        base = self._parse_atom()
+        if not base:
+            return ""
+        sup = None
+        sub = None
+        while True:
+            self._skip_ws()
+            if self.pos < self.n and self.s[self.pos] == "^" and sup is None:
+                self.pos += 1
+                sup = self._parse_group()
+            elif self.pos < self.n and self.s[self.pos] == "_" and sub is None:
+                self.pos += 1
+                sub = self._parse_group()
+            else:
+                break
+
+        if sup is not None and sub is not None:
+            return f"<m:sSubSup><m:e>{base}</m:e><m:sub>{sub}</m:sub><m:sup>{sup}</m:sup></m:sSubSup>"
+        if sup is not None:
+            return f"<m:sSup><m:e>{base}</m:e><m:sup>{sup}</m:sup></m:sSup>"
+        if sub is not None:
+            return f"<m:sSub><m:e>{base}</m:e><m:sub>{sub}</m:sub></m:sSub>"
+        return base
+
+    def parse(self) -> str:
+        parts = []
+        while self.pos < self.n:
+            self._skip_ws()
+            if self.pos >= self.n:
+                break
+            frag = self._parse_factor()
+            if frag:
+                parts.append(frag)
+        return "".join(parts)
+
+
+def latex_to_omml_element(latex_expr: str):
+    """LaTeX রাশিকে Word-এর আসল নেটিভ Equation (m:oMath) XML এলিমেন্টে রূপান্তর করে।"""
+    cleaned = _recover_latex_escapes(latex_expr).strip()
+    inner_xml = _LatexToOmmlParser(cleaned).parse()
+    omath_xml = f"<m:oMath {OMML_NS}>{inner_xml}</m:oMath>"
+    return parse_xml(omath_xml)
+
+
+def _plain_math_to_latex(text: str) -> str:
+    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত লেখে
+    (যেমন 'root3/4 a^2', 'b/4 root(4a^2 - b^2)', '2 pi r', '6 root 3', '1/2 d1 d2',
+    's = pi r theta / 180', '(theta / 360) * pi r^2'), তবে সেটিকে স্বয়ংক্রিয়ভাবে
+    LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
+    """
+    t = text.strip()
+    if not t:
+        return t
+    # বাংলা অক্ষর থাকলে সাধারণ টেক্সট হিসেবে রাখা (তবে মিশ্র অংশে আগে আলাদা করা হবে)
+    if re.search(r"[\u0980-\u09FF]", t):
+        return t
+
+    # root(...) -> \sqrt{...}
+    while re.search(r"\broot\s*\(", t):
+        m = re.search(r"\broot\s*\(", t)
+        start = m.start()
+        open_idx = m.end() - 1
+        depth = 0
+        end_idx = open_idx
+        while end_idx < len(t):
+            if t[end_idx] == "(":
+                depth += 1
+            elif t[end_idx] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end_idx += 1
+        inner = t[open_idx + 1 : end_idx]
+        t = t[:start] + f"\\sqrt{{{inner}}}" + t[end_idx + 1 :]
+
+    # root 3 বা root3 -> \sqrt{3}
+    t = re.sub(r"\broot\s*([0-9]+|[a-zA-Z])", r"\\sqrt{\1}", t)
+
+    # pi, theta, alpha, beta, deg
+    t = re.sub(r"\bpi\b", r"\\pi ", t)
+    t = re.sub(r"\btheta\b", r"\\theta ", t)
+    t = re.sub(r"\balpha\b", r"\\alpha ", t)
+    t = re.sub(r"\bbeta\b", r"\\beta ", t)
+    t = re.sub(r"\bdeg\b", r"^\\circ ", t)
+    t = t.replace("*", r" \times ")
+
+    # d1, d2, f1, f2 -> d_1, d_2, f_1, f_2
+    t = re.sub(r"\b([a-zA-Z])([1-9])\b", r"\1_\2", t)
+
+    # সরল ভগ্নাংশ যেমন 1/2, 3/4, \sqrt{3}/4, b/4, na^2/4, 180/n, 360/n -> rac{num}{den}
+    frac_pat = re.compile(
+        r"(\\sqrt\{[^}]+\}|[a-zA-Z0-9_\^\{\}]+)\s*/\s*([a-zA-Z0-9_\^\{\}]+)"
+    )
+    t = frac_pat.sub(r"\\frac{\1}{\2}", t)
+
+    return t
+
+
+def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
+    """একই বাক্যে বাংলা ও ইংরেজি গাণিতিক রাশি মিশে থাকলে (যেমন '৬০ ডিগ্রি' বনাম '6 root 3 বর্গমিটার')
+    গাণিতিক অংশগুলো আলাদা করে OMML ইকুয়েশনের জন্য চিহ্নিত করে।
+    """
+    # প্রথমে $...$ বা $$...$$ ব্লক আলাদা করা
+    raw_segs = re.split(r"(\$\$[^\$]+?\$\$|\$[^\$]+?\$)", text)
+    result: list[tuple[bool, str]] = []
+
+    plain_math_re = re.compile(
+        r"("
+        r"(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
+        r"|(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)\s*/\s*(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)"
+        r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
+        r"|[a-zA-Z0-9\)]+\^[0-9a-zA-Z\{\}]+(?:\s*[\+\-\*/]\s*[a-zA-Z0-9_\^\{\}]+)*"
+        r"|\b[a-zA-Z][1-9]\b(?:\s+[a-zA-Z][1-9]\b)*"
+        r")"
+    )
+
+    for seg in raw_segs:
+        if not seg:
+            continue
+        if seg.startswith("$$") and seg.endswith("$$") and len(seg) >= 4:
+            result.append((True, seg[2:-2]))
+            continue
+        if seg.startswith("$") and seg.endswith("$") and len(seg) >= 2:
+            result.append((True, seg[1:-1]))
+            continue
+
+        # যদি সেগমেন্টে কোনো বাংলা অক্ষর না থাকে এবং এতে LaTeX বা প্লেইন ম্যাথ থাকে
+        if not re.search(r"[\u0980-\u09FF]", seg):
+            has_math = bool(
+                re.search(
+                    r"(\\(?:frac|dfrac|sqrt|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|angle|triangle|degree|circ|leq|geq|neq|overline|bar)|\b(?:root|pi|theta)\b|[a-zA-Z0-9\)]\^[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(])",
+                    seg,
+                )
+            )
+            if has_math:
+                result.append((True, _plain_math_to_latex(seg)))
+            else:
+                result.append((False, seg))
+            continue
+
+        # বাংলা ও গণিত মিশ্রিত বাক্যে ইনলাইন প্লেইন-ম্যাথ অংশগুলো আলাদা করা
+        pos = 0
+        for m in plain_math_re.finditer(seg):
+            if m.start() > pos:
+                result.append((False, seg[pos : m.start()]))
+            math_cand = m.group(0).strip()
+            result.append((True, _plain_math_to_latex(math_cand)))
+            pos = m.end()
+        if pos < len(seg):
+            result.append((False, seg[pos:]))
+
+    return result
 
 
 def _add_styled_run(
@@ -1140,59 +1401,37 @@ def _add_styled_run(
     italic: bool = False,
     color_rgb: tuple | None = None,
 ):
-    """বাংলা টেক্সট এবং যেকোনো $...$ বা LaTeX গাণিতিক চিহ্নকে নেটিভ Word ফন্ট,
-    সুপারস্ক্রিপ্ট, সাবস্ক্রিপ্ট ও ইউনিকোড চিহ্নে নিখুঁতভাবে রেন্ডার করে।
+    """বাংলা লেখা এবং $...$, LaTeX বা সাধারণ গাণিতিক সূত্রকে সরাসরি Microsoft Word-এর
+    আসল নেটিভ Equation (m:oMath — প্রকৃত ভগ্নাংশ রেখা, রুট চিহ্ন, ঘাত ও সাবস্ক্রিপ্টসহ)
+    আকারে যুক্ত করে।
     """
     cleaned_text = _fix_bangla_glitches(text)
     if not cleaned_text:
         return None
 
-    # ১) $ ... $ ব্লকগুলো আলাদা করা
-    segments = re.split(r"(\$[^\$]+?\$)", cleaned_text)
+    chunks = _split_mixed_text_and_math(cleaned_text)
     last_run = None
 
-    for seg in segments:
-        if not seg:
+    for is_math, inner in chunks:
+        if not inner:
             continue
-        is_math = seg.startswith("$") and seg.endswith("$") and len(seg) >= 2
-        inner = seg[1:-1] if is_math else seg
+        if is_math:
+            try:
+                omath_el = latex_to_omml_element(inner)
+                para._p.append(omath_el)
+                continue
+            except Exception:
+                pass
 
-        # ২) $ চিহ্ন ছাড়াও যদি কোনো LaTeX কমান্ড বা বাংলা/ইংরেজি ঘাত (^২, ^2, _c) থাকে তাও ধরা
-        has_raw_latex = is_math or bool(
-            re.search(
-                r"(\\(?:frac|sqrt|pi|times|div|pm|sum|theta|alpha|beta|Delta|angle|degree|circ|leq|geq|neq)|\S\^[0-9০-৯a-zA-Z\{\(]|\S_[0-9০-৯a-zA-Z\{\(])",
-                inner,
-            )
-        )
-
-        if has_raw_latex:
-            tok_list = _latex_expr_to_tokens(inner)
-            for mode, tok_txt in tok_list:
-                if not tok_txt:
-                    continue
-                run = para.add_run(tok_txt)
-                run.font.name = "Kalpurush"
-                run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
-                run.font.size = Pt(size_pt)
-                run.bold = bold
-                run.italic = italic
-                if mode == "sup":
-                    run.font.superscript = True
-                elif mode == "sub":
-                    run.font.subscript = True
-                if color_rgb:
-                    run.font.color.rgb = RGBColor(*color_rgb)
-                last_run = run
-        else:
-            run = para.add_run(inner)
-            run.font.name = "Kalpurush"
-            run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
-            run.font.size = Pt(size_pt)
-            run.bold = bold
-            run.italic = italic
-            if color_rgb:
-                run.font.color.rgb = RGBColor(*color_rgb)
-            last_run = run
+        run = para.add_run(inner)
+        run.font.name = "Kalpurush"
+        run._element.rPr.rFonts.set(qn("w:cs"), "Kalpurush")
+        run.font.size = Pt(size_pt)
+        run.bold = bold
+        run.italic = italic
+        if color_rgb:
+            run.font.color.rgb = RGBColor(*color_rgb)
+        last_run = run
 
     return last_run
 
@@ -1434,7 +1673,7 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     stim_title = _fix_bangla_glitches(str(q.get("stimulus_title") or q.get("context_title") or "").strip())
     stim_text = _fix_bangla_glitches(str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip())
     stim_table = q.get("stimulus_table") or q.get("table")
-    stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or "").strip()
+    stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or q.get("figure_code") or q.get("plot_code") or q.get("matplotlib_code") or "").strip()
 
     romans = q.get("roman_statements") or q.get("statements") or []
     if isinstance(romans, str):
@@ -2656,13 +2895,13 @@ agent_instruction = """
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) উদ্দীপকে জ্যামিতিক বা ভৌগোলিক চিত্র থাকলে 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে—চিত্রে অবশ্যই কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন A, B, C, r = 7 cm, 60°) ব্যবহার করবে (কখনোই বাংলা লেখা দেবে না, নাহলে চিত্রে বক্স দেখাবে) এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৫) ব্যবহারকারী 'ছবিযুক্ত প্রশ্ন' চাইলে বা উদ্দীপকে জ্যামিতিক/ভৌগোলিক/বৈজ্ঞানিক চিত্র থাকলে প্রশ্ন ও উদ্দীপকে 'নিচের চিত্রে...' উল্লেখ করবে এবং প্রতিটি চিত্রভিত্তিক প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ Python matplotlib কোড দেবে—চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন A, B, C, r = 7 cm, 60°) ব্যবহার করবে (বাংলা লেখা দেবে না) এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
-- গাণিতিক প্রতীক লেখার সময় '$...$' ব্যবহার করবে।
+- গাণিতিক প্রতীক, সূত্র, ভগ্নাংশ, বর্গমূল, কোণ ও ঘাত লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\\frac{\\sqrt{3}}{4}a^2$, $\\frac{b}{4}\\sqrt{4a^2-b^2}$, $2\\pi r$, $\\pi r^2$, $s = \\frac{\\pi r \\theta}{180}$, $6\\sqrt{3}$)। কখনোই 'root3', 'pi', 'theta' বা '1/2' সাধারণ ইংরেজি অক্ষরে লিখবে না।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
@@ -3104,7 +3343,9 @@ with st.sidebar:
                 f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
                 f"কমপক্ষে ৪–৫টি জ্যামিতিক/পরিমিতি চিত্রভিত্তিক প্রশ্ন রাখবে—যেসব প্রশ্নে 'চিত্রে' লেখা থাকবে "
                 f"সেগুলোর প্রতিটিতে অবশ্যই 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড ও প্রয়োজনীয় মান (যেমন Base=4 cm, Height=6 cm, r=7 cm) দেবে।\n"
-                f"৫. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
+                f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
+                f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
+                f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
                 f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
             )
             short_badge = (
