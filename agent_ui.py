@@ -2397,6 +2397,337 @@ def create_board_exam_paper(
     )
 
 
+# --- ব্যাচ OMR মূল্যায়ন (একসাথে ২০–৪০+ শিক্ষার্থীর OMR ও উত্তরপত্র যাচাই + Excel রেজাল্ট) ---
+
+def _build_omr_result_excel(clean_name: str, exam_title: str, students_data: list[dict], neg_mark: float, mark_per_q: float) -> str:
+    """২০–৪০+ শিক্ষার্থীর OMR মূল্যায়নের ফলাফল থেকে স্টাইলড Excel (.xlsx) রেজাল্ট শিট তৈরি করে।"""
+    wb = openpyxl.Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "Result_Sheet"
+
+    header_font = Font(name="Kalpurush", size=11, bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="9E2296", end_color="9E2296", fill_type="solid")
+    sub_fill = PatternFill(start_color="F6EBFD", end_color="F6EBFD", fill_type="solid")
+    body_font = Font(name="Kalpurush", size=11)
+    bold_font = Font(name="Kalpurush", size=11, bold=True)
+    zebra_fill = PatternFill(start_color="FAF7FC", end_color="FAF7FC", fill_type="solid")
+    pass_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+    fail_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+    thin_side = Side(border_style="thin", color="D8CCE2")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    # শিরোনাম ব্যানার
+    ws_sum.merge_cells("A1:J1")
+    title_cell = ws_sum["A1"]
+    title_cell.value = f"{exam_title} — OMR ফলাফল তালিকা (মোট পরীক্ষার্থী: {to_bn_num(len(students_data))} জন)"
+    title_cell.font = Font(name="Kalpurush", size=13, bold=True, color="3B1740")
+    title_cell.fill = sub_fill
+    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws_sum.row_dimensions[1].height = 28
+
+    headers = [
+        "মেধাক্রম",
+        "রোল / আইডি",
+        "পরীক্ষার্থীর নাম",
+        "ফাইল / পৃষ্ঠা",
+        "মোট প্রশ্ন",
+        "সঠিক উত্তর",
+        "ভুল উত্তর",
+        "উত্তর দেয়নি",
+        "নেগেটিভ কাটা",
+        "প্রাপ্ত নম্বর",
+    ]
+    for c_idx, h_txt in enumerate(headers, start=1):
+        c = ws_sum.cell(row=2, column=c_idx, value=h_txt)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = cell_border
+    ws_sum.row_dimensions[2].height = 25
+    ws_sum.freeze_panes = "A3"
+
+    # প্রাপ্ত নম্বর অনুযায়ী মেধাক্রম সাজানো
+    enriched = []
+    for st_item in students_data:
+        total_q = int(st_item.get("total_questions") or 0)
+        correct = int(st_item.get("correct") or 0)
+        wrong = int(st_item.get("wrong") or 0)
+        unanswered = max(0, total_q - correct - wrong) if total_q else int(st_item.get("unanswered") or 0)
+        deducted = round(wrong * float(neg_mark), 2)
+        net_score = round((correct * float(mark_per_q)) - deducted, 2)
+        enriched.append({
+            **st_item,
+            "total_q": total_q,
+            "correct": correct,
+            "wrong": wrong,
+            "unanswered": unanswered,
+            "deducted": deducted,
+            "net_score": net_score,
+        })
+
+    enriched.sort(key=lambda x: x["net_score"], reverse=True)
+
+    for rank_idx, item in enumerate(enriched, start=1):
+        r_num = rank_idx + 2
+        row_vals = [
+            rank_idx,
+            item.get("roll") or "-",
+            item.get("student_name") or f"পরীক্ষার্থী {rank_idx}",
+            item.get("source_ref") or "-",
+            item["total_q"],
+            item["correct"],
+            item["wrong"],
+            item["unanswered"],
+            item["deducted"],
+            item["net_score"],
+        ]
+        for c_idx, val in enumerate(row_vals, start=1):
+            c = ws_sum.cell(row=r_num, column=c_idx, value=val)
+            c.font = bold_font if c_idx in (1, 10) else body_font
+            c.alignment = Alignment(
+                horizontal="left" if c_idx in (3, 4) else "center",
+                vertical="center",
+            )
+            c.border = cell_border
+            if r_num % 2 == 1:
+                c.fill = zebra_fill
+            if c_idx == 10:
+                pass_thresh = (item["total_q"] * float(mark_per_q)) * 0.33 if item["total_q"] else 0
+                c.fill = pass_fill if item["net_score"] >= pass_thresh else fail_fill
+
+    col_widths = [10, 14, 26, 20, 12, 12, 12, 12, 14, 14]
+    for idx, w in enumerate(col_widths, start=1):
+        ws_sum.column_dimensions[get_column_letter(idx)].width = w
+
+    # ২য় শিট: প্রশ্নভিত্তিক বিস্তারিত (Question-by-Question Log)
+    ws_det = wb.create_sheet(title="Detailed_Answers")
+    det_headers = ["রোল / আইডি", "পরীক্ষার্থীর নাম", "সঠিক উত্তরসমূহ / ভুল প্রশ্ন তালিকা", "মন্তব্য"]
+    for c_idx, h_txt in enumerate(det_headers, start=1):
+        c = ws_det.cell(row=1, column=c_idx, value=h_txt)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = cell_border
+    ws_det.freeze_panes = "A2"
+
+    for idx, item in enumerate(enriched, start=2):
+        wrong_list = item.get("wrong_details") or ""
+        if isinstance(wrong_list, list):
+            wrong_list = ", ".join(str(x) for x in wrong_list)
+        vals = [
+            item.get("roll") or "-",
+            item.get("student_name") or f"পরীক্ষার্থী {idx - 1}",
+            wrong_list or "সবগুলো সঠিক বা বিবরণ সংযুক্ত",
+            item.get("remarks") or "",
+        ]
+        for c_idx, val in enumerate(vals, start=1):
+            c = ws_det.cell(row=idx, column=c_idx, value=val)
+            c.font = body_font
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+            c.border = cell_border
+
+    for idx, w in enumerate([15, 25, 55, 25], start=1):
+        ws_det.column_dimensions[get_column_letter(idx)].width = w
+
+    wb.save(clean_name)
+    return clean_name
+
+
+def batch_evaluate_omr_sheets(
+    exam_title: str = "মডেল টেস্ট OMR ফলাফল",
+    answer_key_text: str = "",
+    negative_mark_per_wrong: float = 0.0,
+    marks_per_question: float = 1.0,
+    excel_filename: str = "OMR_Batch_Result.xlsx",
+) -> str:
+    """একসাথে ২০–৪০+ জন শিক্ষার্থীর OMR খাতার ছবি (বা স্ক্যানড PDF পৃষ্ঠাসমূহ) এবং
+    উত্তরপত্রের ছবি/টেক্সট মিলিয়ে সবার ফলাফল তৈরি করে এবং Excel (.xlsx) ফাইলে সেভ করে।
+    """
+    clean_xlsx = re.sub(r"[^\w\-_\. ]", "_", excel_filename).strip()
+    if not clean_xlsx.endswith(".xlsx"):
+        clean_xlsx += ".xlsx"
+
+    docs = st.session_state.get("uploaded_docs_list", [])
+    if not docs:
+        return (
+            "বর্তমানে কোনো OMR খাতার ছবি বা PDF আপলোড করা নেই। "
+            "নিচের '+' বাটন থেকে উত্তরপত্র এবং ২০–৪০টি OMR ছবি (বা স্ক্যানড PDF) একসাথে আপলোড করুন।"
+        )
+
+    client = st.session_state.client
+
+    # সব আপলোড করা ইমেজ ও স্ক্যানড PDF পৃষ্ঠাগুলোকে একক তালিকায় আনা
+    sheet_items: list[dict] = []
+    for d in docs:
+        kind = d.get("kind")
+        fname = d.get("name", "sheet")
+        if kind == "image" and d.get("raw_bytes"):
+            sheet_items.append({
+                "label": fname,
+                "bytes": d["raw_bytes"],
+                "mime": d.get("mime_type") or "image/jpeg",
+            })
+        elif kind == "pdf" and d.get("raw_bytes"):
+            reader = PdfReader(io.BytesIO(d["raw_bytes"]))
+            for p_idx, page in enumerate(reader.pages, start=1):
+                writer = PdfWriter()
+                writer.add_page(page)
+                buf = io.BytesIO()
+                writer.write(buf)
+                sheet_items.append({
+                    "label": f"{fname} (পৃষ্ঠা {p_idx})",
+                    "bytes": buf.getvalue(),
+                    "mime": "application/pdf",
+                })
+
+    if not sheet_items:
+        return "মূল্যায়নের জন্য কোনো ছবি বা PDF পৃষ্ঠা পাওয়া যায়নি।"
+
+    # ধাপ ১: উত্তরপত্র (Answer Key) শনাক্ত ও এক্সট্র্যাক্ট করা
+    resolved_answer_key = (answer_key_text or "").strip()
+    omr_sheets_to_grade = list(sheet_items)
+
+    if not resolved_answer_key and len(sheet_items) >= 2:
+        # প্রথম বা শেষ ফাইলগুলোর মধ্যে কোনটি Answer Key তা Vision দিয়ে শনাক্ত করা
+        probe_candidates = [sheet_items[0]]
+        if len(sheet_items) > 1:
+            probe_candidates.append(sheet_items[-1])
+
+        for cand in probe_candidates:
+            check_prompt = (
+                "এই ছবি/পৃষ্ঠাটি কি কোনো পরীক্ষার 'উত্তরমালা / উত্তরপত্র (Answer Key)' "
+                "(যেখানে ১. (ক), ২. (খ)... আকারে সঠিক উত্তর লেখা আছে), নাকি কোনো শিক্ষার্থীর "
+                "বৃত্ত ভরাট করা OMR উত্তরপত্র? "
+                "যদি এটি উত্তরমালা (Answer Key) হয়, তবে নিচের JSON ফরম্যাটে সব উত্তর দাও: "
+                '{"is_answer_key": true, "answers": {"1": "ক", "2": "খ"}} '
+                'আর যদি শিক্ষার্থীর OMR খাতা হয় তবে {"is_answer_key": false} রিটার্ন করো।'
+            )
+            try:
+                part = types.Part.from_bytes(data=cand["bytes"], mime_type=cand["mime"])
+                res = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=[part, check_prompt],
+                    config=types.GenerateContentConfig(temperature=0.05),
+                )
+                jm = re.search(r"\{.*\}", res.text or "", re.DOTALL)
+                if jm:
+                    parsed_chk = json.loads(jm.group(0))
+                    if parsed_chk.get("is_answer_key") and parsed_chk.get("answers"):
+                        resolved_answer_key = json.dumps(parsed_chk["answers"], ensure_ascii=False)
+                        omr_sheets_to_grade = [x for x in sheet_items if x["label"] != cand["label"]]
+                        break
+            except Exception:
+                pass
+
+    if not resolved_answer_key:
+        return (
+            "আপলোড করা ফাইলগুলোর মধ্যে আলাদা কোনো উত্তরমালা (Answer Key) শনাক্ত করা যায়নি। "
+            "অনুগ্রহ করে উত্তরপত্রের একটি পরিষ্কার ছবি আপলোড করুন অথবা চ্যাটে সঠিক উত্তরগুলো "
+            "(যেমন: ১-ক, ২-খ, ৩-গ...) লিখে দিন।"
+        )
+
+    if not omr_sheets_to_grade:
+        return "শুধু উত্তরপত্র পাওয়া গেছে, শিক্ষার্থীর OMR খাতার ছবি পাওয়া যায়নি।"
+
+    # ধাপ ২: ২০–৪০+ OMR খাতা ৫টি করে ব্যাচে প্রসেস করা (যাতে একটিও বাদ না পড়ে ও টোকেন না ভাঙে)
+    all_student_results: list[dict] = []
+    batch_size = 5
+    total_sheets = len(omr_sheets_to_grade)
+
+    for b_start in range(0, total_sheets, batch_size):
+        batch = omr_sheets_to_grade[b_start : b_start + batch_size]
+        parts = []
+        batch_labels = []
+        for idx_in_b, item in enumerate(batch, start=1):
+            batch_labels.append(f"Image_{idx_in_b}: {item['label']}")
+            parts.append(
+                types.Part.from_bytes(data=item["bytes"], mime_type=item["mime"])
+            )
+
+        grade_prompt = (
+            "তুমি একজন নির্ভুল OMR পরীক্ষক। নিচে দেওয়া সঠিক উত্তরমালা (Answer Key) অনুযায়ী "
+            f"এই ব্যাচের {len(batch)}টি শিক্ষার্থীর OMR খাতা মূল্যায়ন করো।\n\n"
+            f"সঠিক উত্তরমালা (Answer Key):\n{resolved_answer_key}\n\n"
+            f"ছবিসমূহের তালিকা:\n" + "\n".join(batch_labels) + "\n\n"
+            "প্রতিটি OMR খাতা থেকে শিক্ষার্থীর নাম (student_name), রোল/আইডি (roll), "
+            "মোট প্রশ্ন সংখ্যা (total_questions), সঠিক উত্তরের সংখ্যা (correct), "
+            "ভুল উত্তরের সংখ্যা (wrong), উত্তর না দেওয়া প্রশ্নের সংখ্যা (unanswered) এবং "
+            "ভুল উত্তরগুলোর সংক্ষিপ্ত তালিকা (wrong_details, যেমন '৩(খ->ক), ৭(ঘ->গ)') বের করো। "
+            "কোনো প্রশ্নে একাধিক বৃত্ত ভরাট থাকলে সেটি ভুল (wrong) হিসেবে ধরবে।\n"
+            "শুধুমাত্র নিচের JSON অ্যারে ফরম্যাটে উত্তর দাও (অন্য কোনো লেখা লিখবে না):\n"
+            '[{"source_ref": "Image_1", "student_name": "নাম", "roll": "রোল", '
+            '"total_questions": 30, "correct": 25, "wrong": 4, "unanswered": 1, "wrong_details": "..."}]'
+        )
+        parts.append(grade_prompt)
+
+        for attempt in range(1, 3):
+            try:
+                res = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=parts,
+                    config=types.GenerateContentConfig(temperature=0.05),
+                )
+                jm = re.search(r"\[.*\]", res.text or "", re.DOTALL)
+                if jm:
+                    batch_records = json.loads(jm.group(0))
+                    for r_i, rec in enumerate(batch_records):
+                        if r_i < len(batch):
+                            rec["source_ref"] = batch[r_i]["label"]
+                        all_student_results.append(rec)
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(2)
+
+    if not all_student_results:
+        return "OMR খাতাগুলো থেকে ফলাফল পার্স করা সম্ভব হয়নি। ছবির মান যাচাই করে আবার চেষ্টা করুন।"
+
+    # ধাপ ৩: Excel রেজাল্ট শিট তৈরি ও সংরক্ষণ
+    saved_xlsx = _build_omr_result_excel(
+        clean_xlsx,
+        exam_title,
+        all_student_results,
+        float(negative_mark_per_wrong),
+        float(marks_per_question),
+    )
+    st.session_state["latest_xlsx"] = saved_xlsx
+    if "current_xlsx" in st.session_state and saved_xlsx not in st.session_state.current_xlsx:
+        st.session_state.current_xlsx.append(saved_xlsx)
+
+    log_tool(
+        f"📊 ব্যাচ OMR মূল্যায়ন টুল: {to_bn_num(len(all_student_results))} জন শিক্ষার্থীর রেজাল্ট ও '{saved_xlsx}' তৈরি হয়েছে"
+    )
+
+    # চ্যাটে দেখানোর জন্য মার্কডাউন টেবিল তৈরি
+    md_lines = [
+        f"### 📊 {exam_title} — ফলাফল সারসংক্ষেপ (মোট {to_bn_num(len(all_student_results))} জন)\n",
+        "| মেধাক্রম | রোল | পরীক্ষার্থীর নাম | মোট | সঠিক | ভুল | উত্তর দেয়নি | প্রাপ্ত নম্বর |",
+        "| :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    sorted_preview = sorted(
+        all_student_results,
+        key=lambda x: (int(x.get("correct", 0)) * float(marks_per_question))
+        - (int(x.get("wrong", 0)) * float(negative_mark_per_wrong)),
+        reverse=True,
+    )
+    for rank, st_r in enumerate(sorted_preview, start=1):
+        c_cnt = int(st_r.get("correct", 0))
+        w_cnt = int(st_r.get("wrong", 0))
+        t_cnt = int(st_r.get("total_questions", 0))
+        u_cnt = int(st_r.get("unanswered", max(0, t_cnt - c_cnt - w_cnt)))
+        score = round(
+            (c_cnt * float(marks_per_question)) - (w_cnt * float(negative_mark_per_wrong)),
+            2,
+        )
+        md_lines.append(
+            f"| {to_bn_num(rank)} | {st_r.get('roll') or '-'} | {st_r.get('student_name') or '-'} | "
+            f"{to_bn_num(t_cnt)} | {to_bn_num(c_cnt)} | {to_bn_num(w_cnt)} | {to_bn_num(u_cnt)} | **{score}** |"
+        )
+
+    md_lines.append(f"\n📥 সম্পূর্ণ মেধাতালিকা ও ভুল প্রশ্নের বিবরণসহ **`{saved_xlsx}`** ফাইলটি নিচে ডাউনলোড করুন।")
+    return "\n".join(md_lines)
+
+
 def list_pdf_chapters(filename: str = "") -> str:
     """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম ও পৃষ্ঠা নম্বরের তালিকা দেখায়।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -3194,6 +3525,7 @@ agent_instruction = """
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
+- OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক প্রতীক, সূত্র, ভগ্নাংশ, বর্গমূল, কোণ ও ঘাত লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\\frac{\\sqrt{3}}{4}a^2$, $\\frac{b}{4}\\sqrt{4a^2-b^2}$, $2\\pi r$, $\\pi r^2$, $s = \\frac{\\pi r \\theta}{180}$, $6\\sqrt{3}$)। কখনোই 'root3', 'pi', 'theta' বা '1/2' সাধারণ ইংরেজি অক্ষরে লিখবে না।
 """
 
@@ -3215,6 +3547,7 @@ if "chat" not in st.session_state:
             system_instruction=agent_instruction,
             tools=[
                 create_board_exam_paper,
+                batch_evaluate_omr_sheets,
                 read_pdf_chapter,
                 list_pdf_chapters,
                 read_pdf_pages,
@@ -3347,6 +3680,9 @@ def run_agent_turn(payload, display_user_text: str):
         for d in st.session_state.get("uploaded_docs_list", [])
         if d.get("kind") == "image" and d.get("raw_bytes")
     ]
+    if len(active_images) > 3:
+        # ২০–৪০টি OMR ছবি থাকলে চ্যাট হিস্ট্রি ভারী না করে টুলের মাধ্যমে ব্যাচে প্রসেস হবে
+        active_images = []
     final_payload = payload
     if active_images:
         img_parts = [
@@ -3649,6 +3985,46 @@ with st.sidebar:
                 auto_prompt,
                 short_badge,
             )
+            st.rerun()
+
+    # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
+    st.divider()
+    with st.expander("**📊 ব্যাচ OMR খাতা মূল্যায়ন (২০–৪০+ জন)**", expanded=False):
+        with st.form("batch_omr_eval_form"):
+            omr_exam_title = st.text_input(
+                "পরীক্ষার শিরোনাম",
+                value="",
+                placeholder="যেমন: ১০ম শ্রেণি গণিত মডেল টেস্ট",
+            )
+            col_omr1, col_omr2 = st.columns(2)
+            omr_mark_q = col_omr1.number_input(
+                "প্রতি প্রশ্নের মান", min_value=0.5, max_value=5.0, value=1.0, step=0.5
+            )
+            omr_neg_q = col_omr2.number_input(
+                "ভুলে নেগেটিভ মার্ক", min_value=0.0, max_value=2.0, value=0.0, step=0.25
+            )
+            omr_manual_key = st.text_area(
+                "সঠিক উত্তরমালা (ছবি না দিলে এখানে লিখুন)",
+                value="",
+                height=68,
+                placeholder="উত্তরপত্রের ছবি আপলোড করলে এটি ফাঁকা রাখুন; নাহলে লিখুন: 1-ক, 2-খ, 3-গ...",
+            )
+            omr_eval_clicked = st.form_submit_button(
+                "🔍 সব OMR খাতা যাচাই ও রেজাল্ট তৈরি",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if omr_eval_clicked:
+            title_clean = omr_exam_title.strip() or "মডেল টেস্ট OMR ফলাফল"
+            key_clean = omr_manual_key.strip()
+            omr_prompt = (
+                f"আপলোড করা সব OMR খাতা এবং উত্তরপত্র মূল্যায়ন করতে `batch_evaluate_omr_sheets` টুলটি চালাও। "
+                f"exam_title='{title_clean}', answer_key_text='{key_clean}', "
+                f"negative_mark_per_wrong={float(omr_neg_q)}, marks_per_question={float(omr_mark_q)} দেবে।"
+            )
+            omr_badge = f"📊 ব্যাচ OMR মূল্যায়ন: **{title_clean}** (নেগেটিভ: {omr_neg_q})"
+            st.session_state["pending_sidebar_prompt"] = (omr_prompt, omr_badge)
             st.rerun()
 
     st.divider()
