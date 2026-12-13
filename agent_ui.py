@@ -1128,6 +1128,16 @@ _OMML_SYMBOLS = {
     r"\micro": "µ",
     r"\star": "★",
     r"\bullet": "•",
+    r"\dots": "…",
+    r"\ldots": "…",
+    r"\cdots": "⋯",
+    r"\vdots": "⋮",
+    r"\ddots": "⋱",
+    r"\mathbbN": "ℕ",
+    r"\mathbbZ": "ℤ",
+    r"\mathbbR": "ℝ",
+    r"\mathbbQ": "ℚ",
+    r"\mathbbC": "ℂ",
 }
 
 
@@ -1298,6 +1308,11 @@ class _LatexToOmmlParser:
                 accent_ch = "⃗" if cmd == r"\vec" else "̂"
                 base_omml = self._parse_group()
                 return f'<m:acc><m:accPr><m:chr m:val="{accent_ch}"/></m:accPr><m:e>{base_omml}</m:e></m:acc>'
+
+            if cmd == r"\mathbb":
+                bb_inner = self._read_braced_str().strip()
+                bb_map = {"N": "ℕ", "Z": "ℤ", "R": "ℝ", "Q": "ℚ", "C": "ℂ"}
+                return _omml_run(bb_map.get(bb_inner, bb_inner))
 
             if cmd in (r"\text", r"\mathrm", r"\mathbf", r"\mathit", r"\operatorname", r"\unit"):
                 txt_inner = self._read_braced_str()
@@ -2028,21 +2043,27 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     include_answer_key = state["include_answer_key"]
     q_list = state["questions"]
 
+    page_w_in = 8.5
+    margin_in = 0.42 if num_cols > 1 else 0.45
+    usable_w_in = page_w_in - (2.0 * margin_in)
+    col_gap_in = (200.0 / 1440.0) if num_cols > 1 else 0.0
+    single_col_w_in = (usable_w_in - ((num_cols - 1) * col_gap_in)) / max(1, num_cols)
+
     if num_cols == 1:
         body_pt = 11.0
-        half_opt_w = Inches(3.65)
-        stim_tbl_total_w = 6.8
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(2.6)
     elif num_cols == 2:
         body_pt = 10.5
-        half_opt_w = Inches(1.78)
-        stim_tbl_total_w = 3.4
-        img_w = Inches(2.1)
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
+        img_w = Inches(2.05)
     else:
         body_pt = 9.5
-        half_opt_w = Inches(1.16)
-        stim_tbl_total_w = 2.25
-        img_w = Inches(1.65)
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
+        img_w = Inches(1.6)
 
     doc = Document()
     normal_style = doc.styles["Normal"]
@@ -2165,6 +2186,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             r_cnt = len(stim_table)
             c_cnt = max(len(r) for r in stim_table)
             st_tbl = doc.add_table(rows=r_cnt, cols=c_cnt)
+            st_tbl.autofit = False
             st_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
             col_w = Inches(stim_tbl_total_w / max(1, c_cnt))
             for r_i, row_vals in enumerate(stim_table):
@@ -2218,6 +2240,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
         opt_labels = ["ক", "খ", "গ", "ঘ"]
         opt_tbl = doc.add_table(rows=2, cols=2)
+        opt_tbl.autofit = False
         _set_table_borderless(opt_tbl)
         grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
         for r_i, c_i, o_idx in grid_map:
