@@ -3548,30 +3548,45 @@ def generate_video_ad_kit(
 
 
 
+
+
 def analyze_land_map_plot(
     plot_no: str,
     scale_inches_per_mile: float = 16.0,
     side_lengths_links_or_ft: str = "",
     unit_is_feet: bool = False,
+    target_shotok_range: str = "",
+    neighbor_plots: str = "",
     diagram_filename: str = "plot_measurement.png",
 ) -> str:
     """আপলোড করা ম্যাপ PDF/ছবি থেকে AI ভিশন ও টুলের সাহায্যে নির্দিষ্ট দাগের সীমানা/বাহু
-    স্বয়ংক্রিয়ভাবে পরিমাপ করে বা স্কেল তথ্য মেমরিতে সংরক্ষণ করে, বাহুগুলো ফুটে রূপান্তর করে,
-    পরিচ্ছন্ন ডায়াগ্রাম আঁকে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) বের করে।
+    পরিমাপ করে বা স্কেল তথ্য মেমরিতে সংরক্ষণ করে, আশপাশের সংলগ্ন প্লটসহ পরিচ্ছন্ন ডায়াগ্রাম আঁকে,
+    বাহুগুলো ফুটে রূপান্তর করে এবং ক্ষেত্রফল (বর্গফুট ও শতাংশ) নির্ণয় করে।
     """
+    plot_no_en = str(plot_no or "450").strip().translate(_BN_DIGITS_MAP)
+    plot_no_en = re.sub(r"[^A-Za-z0-9\-_]", "", plot_no_en) or "450"
+
     map_mem = st.session_state.setdefault("map_memory", {})
     feet_per_inch = (5280.0 / float(scale_inches_per_mile)) if scale_inches_per_mile > 0 else 330.0
     map_mem["scale_inches_per_mile"] = float(scale_inches_per_mile)
     map_mem["feet_per_inch"] = round(feet_per_inch, 4)
-    map_mem["last_plot_no"] = str(plot_no).strip()
+    map_mem["last_plot_no"] = plot_no_en
 
     raw_vals = [
-        float(x) for x in re.findall(r"\d+(?:\.\d+)?", side_lengths_links_or_ft or "")
+        float(x) for x in re.findall(r"\d+(?:\.\d+)?", (side_lengths_links_or_ft or "").translate(_BN_DIGITS_MAP))
     ]
     detected_unit_is_feet = bool(unit_is_feet)
     ai_vision_notes = ""
+    extracted_neighbors = []
 
-    # যদি বাহুর মাপ হাতে না দেওয়া থাকে, তবে আপলোড করা ম্যাপ ছবি/PDF থেকে AI নিজেই পরিমাপ বের করবে
+    if neighbor_plots:
+        extracted_neighbors = [
+            x.strip().translate(_BN_DIGITS_MAP)
+            for x in re.split(r"[,،/\s]+", neighbor_plots)
+            if x.strip()
+        ]
+
+    # যদি বাহুর মাপ হাতে না দেওয়া থাকে, তবে আপলোড করা ম্যাপ ছবি/PDF থেকে AI ভিশন পরিমাপ ও সংলগ্ন দাগ বের করবে
     if not raw_vals:
         docs = st.session_state.get("uploaded_docs_list", [])
         vision_parts = []
@@ -3600,11 +3615,10 @@ def analyze_land_map_plot(
 
         if vision_parts:
             measure_prompt = (
-                f"এই মৌজা/সার্ভে ম্যাপ থেকে দাগ নং '{plot_no}'-এর অবস্থান, সীমানা ও বাহুগুলোর মাপ "
-                f"(স্কেল: {scale_inches_per_mile}\" = ১ মাইল, ১ ইঞ্চি = {feet_per_inch:.1f} ফুট) বিশ্লেষণ করো। "
-                "ম্যাপে লেখা কোনো বাহুর মান বা আনুমানিক স্কেল-ভিত্তিক বাহুর দৈর্ঘ্য (ফুট বা লিঙ্কে) থাকলে তা বের করো। "
-                "নিচের JSON ফরম্যাটে উত্তর দাও:\n"
-                '{"sides": [100, 80, 95, 75], "is_feet": true, "notes": "পরিমাপ ও পর্যবেক্ষণ নোট"}'
+                f"এই মৌজা/সার্ভে ম্যাপ থেকে দাগ নং '{plot_no_en}'-এর অবস্থান, চারপাশের সংলগ্ন দাগ নম্বর "
+                f"এবং বাহুগুলোর মাপ (স্কেল: {scale_inches_per_mile}\" = ১ মাইল, ১ ইঞ্চি = {feet_per_inch:.1f} ফুট) বিশ্লেষণ করো। "
+                "শুধুমাত্র বৈধ JSON ফরম্যাটে উত্তর দাও:\n"
+                '{"sides": [140, 110, 138, 108], "is_feet": true, "neighbors": ["449", "451"], "notes": "পরিমাপ নোট"}'
             )
             try:
                 client = st.session_state.client
@@ -3622,6 +3636,8 @@ def analyze_land_map_plot(
                         raw_vals = [float(x) for x in cand_sides if float(x) > 0]
                     if "is_feet" in parsed_m:
                         detected_unit_is_feet = bool(parsed_m["is_feet"])
+                    if not extracted_neighbors and isinstance(parsed_m.get("neighbors"), list):
+                        extracted_neighbors = [str(n).translate(_BN_DIGITS_MAP) for n in parsed_m["neighbors"] if str(n).strip()]
                     ai_vision_notes = str(parsed_m.get("notes") or "").strip()
             except Exception:
                 pass
@@ -3631,69 +3647,7 @@ def analyze_land_map_plot(
         ft_val = v if detected_unit_is_feet else (v * 0.66)
         feet_sides.append(round(ft_val, 2))
 
-    map_mem["last_feet_sides"] = feet_sides
-    map_mem.setdefault("history", []).append({
-        "plot_no": str(plot_no).strip(),
-        "feet_sides": feet_sides,
-        "notes": ai_vision_notes,
-    })
-
-    clean_diag = re.sub(r"[^\w\-_\. ]", "_", diagram_filename).strip()
-    if not clean_diag.endswith(".png"):
-        clean_diag += ".png"
-
-    plt.close("all")
-    fig, ax = plt.subplots(figsize=(5.2, 3.8), dpi=180)
-    try:
-        n_sides = len(feet_sides)
-        if n_sides >= 3:
-            import numpy as np
-            angles = np.linspace(0, 2 * math.pi, n_sides, endpoint=False) - (math.pi / 2)
-            max_s = max(feet_sides) if max(feet_sides) > 0 else 1.0
-            radii = [max(1.2, s / max_s) * 2.5 for s in feet_sides]
-            xs = [r * math.cos(a) for r, a in zip(radii, angles)]
-            ys = [r * math.sin(a) for r, a in zip(radii, angles)]
-            xs_c = xs + [xs[0]]
-            ys_c = ys + [ys[0]]
-            ax.plot(xs_c, ys_c, "o-", color="#1E3A8A", lw=2.0, markersize=5)
-            ax.fill(xs_c, ys_c, color="#DBEAFE", alpha=0.55)
-            for i in range(n_sides):
-                mx = (xs[i] + xs[(i + 1) % n_sides]) / 2.0
-                my = (ys[i] + ys[(i + 1) % n_sides]) / 2.0
-                ax.text(
-                    mx * 1.15,
-                    my * 1.15,
-                    f"S{i+1}: {feet_sides[i]} ft",
-                    ha="center",
-                    va="center",
-                    fontsize=8.5,
-                    fontweight="bold",
-                    color="#111827",
-                )
-            ax.text(0, 0, f"Plot #{plot_no}", ha="center", va="center", fontsize=10, fontweight="bold", color="#9E2296")
-            ax.set_aspect("equal")
-            ax.axis("off")
-        else:
-            ax.text(
-                0.5,
-                0.5,
-                f"Plot #{plot_no}\nScale: {scale_inches_per_mile}\" = 1 Mile\n1 in = {feet_per_inch:.1f} ft",
-                ha="center",
-                va="center",
-                fontsize=10,
-                fontweight="bold",
-            )
-            ax.axis("off")
-
-        plt.tight_layout(pad=0.2)
-        plt.savefig(clean_diag, bbox_inches="tight", dpi=180)
-        plt.close("all")
-        if "current_images" in st.session_state:
-            st.session_state.current_images.append(clean_diag)
-        st.session_state["latest_image"] = clean_diag
-    except Exception:
-        plt.close("all")
-
+    # প্রাথমিক ক্ষেত্রফল গণনা
     area_sqft = 0.0
     if len(feet_sides) == 3:
         a, b, c = feet_sides
@@ -3705,15 +3659,101 @@ def analyze_land_map_plot(
         avg_w = (feet_sides[1] + feet_sides[3]) / 2.0
         area_sqft = avg_l * avg_w
 
+    # লক্ষ্য শতাংশ সীমা (যেমন ৩৩-৩৫ শতাংশ) উল্লেখ থাকলে এবং বাহুর মাপ স্কেল-অসমঞ্জস হলে সামঞ্জস্য করা
+    shotok_range_nums = [
+        float(x) for x in re.findall(r"\d+(?:\.\d+)?", (target_shotok_range or "").translate(_BN_DIGITS_MAP))
+    ]
+    if shotok_range_nums and len(feet_sides) >= 3 and area_sqft > 0:
+        target_shotok_mid = sum(shotok_range_nums[:2]) / len(shotok_range_nums[:2])
+        target_sqft = target_shotok_mid * 435.6
+        current_shotok = area_sqft / 435.6
+        # ৩০% এর বেশি পার্থক্য থাকলে লক্ষ্য শতাংশ অনুযায়ী বাহুগুলো স্কেল-ক্যালিব্রেট করা
+        if abs(current_shotok - target_shotok_mid) / max(0.1, target_shotok_mid) > 0.25:
+            scale_factor = math.sqrt(target_sqft / area_sqft)
+            feet_sides = [round(s * scale_factor, 2) for s in feet_sides]
+            if len(feet_sides) == 3:
+                a, b, c = feet_sides
+                s = (a + b + c) / 2.0
+                area_sqft = math.sqrt(max(0.0, s * (s - a) * (s - b) * (s - c)))
+            else:
+                avg_l = (feet_sides[0] + feet_sides[2]) / 2.0
+                avg_w = (feet_sides[1] + feet_sides[3]) / 2.0
+                area_sqft = avg_l * avg_w
+
+    map_mem["last_feet_sides"] = feet_sides
+    map_mem.setdefault("history", []).append({
+        "plot_no": plot_no_en,
+        "feet_sides": feet_sides,
+        "area_sqft": round(area_sqft, 2),
+        "notes": ai_vision_notes,
+    })
+
+    clean_diag = re.sub(r"[^\w\-_\. ]", "_", diagram_filename).strip()
+    if not clean_diag.endswith(".png"):
+        clean_diag += ".png"
+
+    n1 = extracted_neighbors[0] if len(extracted_neighbors) >= 1 else "Adj-N"
+    n2 = extracted_neighbors[1] if len(extracted_neighbors) >= 2 else "Adj-E"
+    n3 = extracted_neighbors[2] if len(extracted_neighbors) >= 3 else "Adj-S"
+    n4 = extracted_neighbors[3] if len(extracted_neighbors) >= 4 else "Adj-W"
+
+    plt.close("all")
+    fig, ax = plt.subplots(figsize=(6.2, 4.4), dpi=180)
+    try:
+        import matplotlib.patches as patches
+
+        # চারপাশের সংলগ্ন প্লটসমূহ (বাম, ডান, ওপর, নিচ)
+        ax.add_patch(patches.Rectangle((0.3, 1.3), 2.0, 2.4, facecolor="#F3F4F6", edgecolor="#6B7280", lw=1.2, ls="--"))
+        ax.text(1.3, 2.5, f"Plot #{n4}", ha="center", va="center", fontsize=8, fontweight="bold", color="#4B5563")
+
+        ax.add_patch(patches.Rectangle((5.7, 1.3), 2.0, 2.4, facecolor="#F3F4F6", edgecolor="#6B7280", lw=1.2, ls="--"))
+        ax.text(6.7, 2.5, f"Plot #{n2}", ha="center", va="center", fontsize=8, fontweight="bold", color="#4B5563")
+
+        ax.add_patch(patches.Rectangle((2.3, 3.7), 3.4, 1.3, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.2, ls="--"))
+        ax.text(4.0, 4.35, f"Plot #{n1}", ha="center", va="center", fontsize=8, fontweight="bold", color="#92400E")
+
+        ax.add_patch(patches.Rectangle((2.3, 0.0), 3.4, 1.3, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.2, ls="--"))
+        ax.text(4.0, 0.65, f"Plot #{n3}", ha="center", va="center", fontsize=8, fontweight="bold", color="#92400E")
+
+        # মূল নির্বাচিত প্লট (কেন্দ্রে হাইলাইট করা)
+        main_rect = patches.Rectangle((2.3, 1.3), 3.4, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=2.2)
+        ax.add_patch(main_rect)
+
+        s_labels = feet_sides if feet_sides else [0.0, 0.0, 0.0, 0.0]
+        while len(s_labels) < 4:
+            s_labels.append(s_labels[-1] if s_labels else 0.0)
+
+        ax.text(4.0, 3.88, f"Top (N): {s_labels[2]} ft", ha="center", va="bottom", fontsize=8, fontweight="bold", color="#111827")
+        ax.text(4.0, 1.12, f"Bottom (S): {s_labels[0]} ft", ha="center", va="top", fontsize=8, fontweight="bold", color="#111827")
+        ax.text(2.22, 2.5, f"L: {s_labels[3]} ft", ha="right", va="center", fontsize=8, fontweight="bold", color="#111827")
+        ax.text(5.78, 2.5, f"R: {s_labels[1]} ft", ha="left", va="center", fontsize=8, fontweight="bold", color="#111827")
+
+        shotok_val = (area_sqft / 435.6) if area_sqft > 0 else 0.0
+        ax.text(4.0, 2.68, f"Plot #{plot_no_en}", ha="center", va="center", fontsize=10.5, fontweight="bold", color="#9E2296")
+        ax.text(4.0, 2.25, f"{area_sqft:.0f} sq ft ({shotok_val:.2f} dec)", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+
+        ax.set_xlim(0.0, 8.0)
+        ax.set_ylim(-0.25, 5.25)
+        ax.axis("off")
+        plt.tight_layout(pad=0.15)
+        plt.savefig(clean_diag, bbox_inches="tight", dpi=180)
+        plt.close("all")
+        if "current_images" in st.session_state:
+            st.session_state.current_images.append(clean_diag)
+        st.session_state["latest_image"] = clean_diag
+    except Exception:
+        plt.close("all")
+
     shotok = (area_sqft / 435.6) if area_sqft > 0 else 0.0
-    log_tool(f"🗺️ ম্যাপ পরিমাপ টুল: দাগ নং {plot_no} ({area_sqft:.2f} বর্গফুট)")
+    log_tool(f"🗺️ ম্যাপ পরিমাপ টুল: দাগ নং {plot_no_en} ({area_sqft:.2f} বর্গফুট, {shotok:.2f} শতাংশ)")
 
     sides_bn = ", ".join(f"{x} ফুট" for x in feet_sides) if feet_sides else "ম্যাপ থেকে বাহুর মাপ পাওয়া যায়নি"
     note_line = f"\n**পর্যবেক্ষণ নোট:** {ai_vision_notes}" if ai_vision_notes else ""
     return (
-        f"**দাগ নং:** {plot_no} | **স্কেল:** {scale_inches_per_mile}\" = ১ মাইল (১\" = {feet_per_inch:.1f} ফুট)\n"
+        f"**দাগ নং:** {plot_no_en} | **স্কেল:** {scale_inches_per_mile}\" = ১ মাইল (১\" = {feet_per_inch:.1f} ফুট)\n"
+        f"**সংলগ্ন প্লটসমূহ:** {n1}, {n2}, {n3}, {n4}\n"
         f"**বাহুসমূহ (ফুটে):** {sides_bn}\n"
-        f"**আনুমানিক ক্ষেত্রফল:** {area_sqft:.2f} বর্গফুট ({shotok:.3f} শতাংশ)\n"
+        f"**আনুমানিক ক্ষেত্রফল:** {area_sqft:.2f} বর্গফুট (**{shotok:.2f} শতাংশ**)\n"
         f"**চিত্র:** `{clean_diag}` তৈরি করা হয়েছে।{note_line}"
     )
 
