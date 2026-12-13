@@ -1030,6 +1030,7 @@ _LATEX_SYMBOL_MAP = {
 OMML_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 
 _OMML_SYMBOLS = {
+    # গণিত ও জ্যামিতি প্রতীক
     r"\pi": "π",
     r"\times": "×",
     r"\div": "÷",
@@ -1039,25 +1040,48 @@ _OMML_SYMBOLS = {
     r"\sum": "∑",
     r"\prod": "∏",
     r"\int": "∫",
+    r"\oint": "∮",
+    r"\partial": "∂",
+    r"\nabla": "∇",
     r"\theta": "θ",
     r"\alpha": "α",
     r"\beta": "β",
     r"\gamma": "γ",
     r"\delta": "δ",
     r"\Delta": "Δ",
+    r"\epsilon": "ε",
+    r"\varepsilon": "ε",
+    r"\zeta": "ζ",
+    r"\eta": "η",
+    r"\iota": "ι",
+    r"\kappa": "κ",
     r"\sigma": "σ",
+    r"\Sigma": "Σ",
     r"\mu": "μ",
+    r"\nu": "ν",
+    r"\xi": "ξ",
     r"\lambda": "λ",
+    r"\Lambda": "Λ",
     r"\omega": "ω",
+    r"\Omega": "Ω",
     r"\phi": "φ",
+    r"\varphi": "φ",
+    r"\Phi": "Φ",
+    r"\psi": "ψ",
+    r"\Psi": "Ψ",
     r"\rho": "ρ",
     r"\tau": "τ",
+    r"\chi": "χ",
     r"\angle": "∠",
+    r"\measuredangle": "∡",
     r"\triangle": "△",
     r"\perp": "⊥",
     r"\parallel": "∥",
     r"\cong": "≅",
     r"\sim": "∼",
+    r"\simeq": "≃",
+    r"\equiv": "≡",
+    r"\propto": "∝",
     r"\leq": "≤",
     r"\le": "≤",
     r"\geq": "≥",
@@ -1073,14 +1097,37 @@ _OMML_SYMBOLS = {
     r"\in": "∈",
     r"\notin": "∉",
     r"\subset": "⊂",
+    r"\subseteq": "⊆",
+    r"\supset": "⊃",
+    r"\supseteq": "⊇",
     r"\cup": "∪",
     r"\cap": "∩",
     r"\emptyset": "∅",
+    r"\forall": "∀",
+    r"\exists": "∃",
+    # পদার্থবিজ্ঞান ও রসায়ন তীর ও বিশেষ চিহ্ন
     r"\to": "→",
     r"\rightarrow": "→",
+    r"\longrightarrow": "⟶",
     r"\leftarrow": "←",
+    r"\longleftarrow": "⟵",
+    r"\leftrightarrow": "↔",
+    r"\rightleftharpoons": "⇌",
+    r"\leftrightharpoons": "⇋",
     r"\Rightarrow": "⇒",
+    r"\Leftarrow": "⇐",
     r"\Leftrightarrow": "⇔",
+    r"\uparrow": "↑",
+    r"\downarrow": "↓",
+    r"\hbar": "ℏ",
+    r"\AA": "Å",
+    r"\angstrom": "Å",
+    r"\ohm": "Ω",
+    r"\celsius": "℃",
+    r"\fahrenheit": "℉",
+    r"\micro": "µ",
+    r"\star": "★",
+    r"\bullet": "•",
 }
 
 
@@ -1105,7 +1152,9 @@ def _omml_run(txt: str, normal_text: bool = False) -> str:
 
 
 class _LatexToOmmlParser:
-    """যেকোনো LaTeX গাণিতিক সূত্রকে Microsoft Word-এর নেটিভ OMML XML-এ রূপান্তর করে।"""
+    """গণিত, পদার্থবিজ্ঞান, রসায়ন (\\ce, \\xrightarrow, ভগ্নাংশ, রুট, আইসোটোপ, ঘাত-সাবস্ক্রিপ্ট)
+    এবং পরিসংখ্যানের সব LaTeX সূত্রকে Microsoft Word-এর নেটিভ OMML XML-এ রূপান্তর করে।
+    """
 
     def __init__(self, s: str):
         self.s = s.strip()
@@ -1141,6 +1190,19 @@ class _LatexToOmmlParser:
             else:
                 out.append(ch)
         return "".join(out)
+
+    def _read_bracketed_str(self) -> str:
+        self._skip_ws()
+        if self.pos >= self.n or self.s[self.pos] != "[":
+            return ""
+        self.pos += 1
+        buf = []
+        while self.pos < self.n and self.s[self.pos] != "]":
+            buf.append(self.s[self.pos])
+            self.pos += 1
+        if self.pos < self.n and self.s[self.pos] == "]":
+            self.pos += 1
+        return "".join(buf)
 
     def _parse_group(self) -> str:
         self._skip_ws()
@@ -1192,24 +1254,41 @@ class _LatexToOmmlParser:
                 return f"<m:f><m:num>{num_omml}</m:num><m:den>{den_omml}</m:den></m:f>"
 
             if cmd == r"\sqrt":
-                self._skip_ws()
-                deg_omml = ""
-                if self.pos < self.n and self.s[self.pos] == "[":
-                    self.pos += 1
-                    deg_buf = []
-                    while self.pos < self.n and self.s[self.pos] != "]":
-                        deg_buf.append(self.s[self.pos])
-                        self.pos += 1
-                    if self.pos < self.n and self.s[self.pos] == "]":
-                        self.pos += 1
-                    deg_omml = _LatexToOmmlParser("".join(deg_buf)).parse()
+                deg_str = self._read_bracketed_str()
                 rad_omml = self._parse_group()
-                if deg_omml:
+                if deg_str:
+                    deg_omml = _LatexToOmmlParser(deg_str).parse()
                     return f"<m:rad><m:deg>{deg_omml}</m:deg><m:e>{rad_omml}</m:e></m:rad>"
                 return (
                     '<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>'
                     f"<m:deg/><m:e>{rad_omml}</m:e></m:rad>"
                 )
+
+            # রসায়নের \ce{...} ম্যাক্রো সমর্থন (যেমন \ce{H2SO4 + 2NaOH -> Na2SO4 + 2H2O})
+            if cmd == r"\ce":
+                chem_raw = self._read_braced_str()
+                chem_latex = _chem_formula_to_latex(chem_raw)
+                return _LatexToOmmlParser(chem_latex).parse()
+
+            # রসায়ন ও পদার্থবিজ্ঞানের প্রভাবকযুক্ত তীর \xrightarrow[below]{above} বা \xleftarrow
+            if cmd in (r"\xrightarrow", r"\xleftarrow"):
+                arrow_ch = "⟶" if cmd == r"\xrightarrow" else "⟵"
+                below_txt = self._read_bracketed_str()
+                above_txt = self._read_braced_str()
+                if above_txt and below_txt:
+                    ab = _LatexToOmmlParser(above_txt).parse()
+                    bl = _LatexToOmmlParser(below_txt).parse()
+                    return (
+                        f"<m:limUpp><m:e><m:limLow><m:e>{_omml_run(arrow_ch)}</m:e>"
+                        f"<m:lim>{bl}</m:lim></m:limLow></m:e><m:lim>{ab}</m:lim></m:limUpp>"
+                    )
+                if above_txt:
+                    ab = _LatexToOmmlParser(above_txt).parse()
+                    return f"<m:limUpp><m:e>{_omml_run(arrow_ch)}</m:e><m:lim>{ab}</m:lim></m:limUpp>"
+                if below_txt:
+                    bl = _LatexToOmmlParser(below_txt).parse()
+                    return f"<m:limLow><m:e>{_omml_run(arrow_ch)}</m:e><m:lim>{bl}</m:lim></m:limLow>"
+                return _omml_run(arrow_ch)
 
             if cmd in (r"\overline", r"\bar"):
                 base_omml = self._parse_group()
@@ -1220,11 +1299,14 @@ class _LatexToOmmlParser:
                 base_omml = self._parse_group()
                 return f'<m:acc><m:accPr><m:chr m:val="{accent_ch}"/></m:accPr><m:e>{base_omml}</m:e></m:acc>'
 
-            if cmd in (r"\text", r"\mathrm", r"\mathbf", r"\mathit", r"\operatorname"):
+            if cmd in (r"\text", r"\mathrm", r"\mathbf", r"\mathit", r"\operatorname", r"\unit"):
                 txt_inner = self._read_braced_str()
                 return _omml_run(txt_inner, normal_text=True)
 
-            if cmd in (r"\sin", r"\cos", r"\tan", r"\cot", r"\sec", r"\csc", r"\log", r"\ln", r"\lim"):
+            if cmd in (
+                r"\sin", r"\cos", r"\tan", r"\cot", r"\sec", r"\csc",
+                r"\log", r"\ln", r"\lim", r"\max", r"\min", r"\exp",
+            ):
                 return _omml_run(cmd[1:], normal_text=True)
 
             if cmd in _OMML_SYMBOLS:
@@ -1283,18 +1365,34 @@ def latex_to_omml_element(latex_expr: str):
     return parse_xml(omath_xml)
 
 
+def _chem_formula_to_latex(chem_str: str) -> str:
+    """রসায়নের সংকেত ও বিক্রিয়াকে (যেমন H2SO4, CaCO3, Fe^3+, SO4^2-, ->, <=>)
+    সঠিক LaTeX সাবস্ক্রিপ্ট ও সুপারস্ক্রিপ্টে রূপান্তর করে।
+    """
+    t = chem_str.strip()
+    t = t.replace("<=>", " \rightleftharpoons ").replace("<->", " \rightleftharpoons ")
+    t = t.replace("->", " \rightarrow ").replace("<-", " \leftarrow ")
+    # আয়ন চার্জ যেমন ^{2+}, ^2+, ^-, ^+
+    t = re.sub(r"([A-Za-z0-9\)])\^([2-9]?[+-])", r"\1^{\2}", t)
+    # রাসায়নিক সংকেতের পরমাণু সংখ্যা (যেমন H2O -> H_{2}O, CO3 -> CO_{3}), তবে সহগ (2NaOH) নয়
+    t = re.sub(r"([A-Za-z\)])([0-9]+)", r"\1_{\2}", t)
+    return t
+
+
 def _plain_math_to_latex(text: str) -> str:
-    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত লেখে
-    (যেমন 'root3/4 a^2', 'b/4 root(4a^2 - b^2)', '2 pi r', '6 root 3', '1/2 d1 d2',
-    's = pi r theta / 180', '(theta / 360) * pi r^2'), তবে সেটিকে স্বয়ংক্রিয়ভাবে
-    LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
+    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, পদার্থবিজ্ঞান বা রসায়ন লেখে
+    (যেমন 'root3/4 a^2', 'H2SO4', 'CaCO3', '10^-3 m', '2 pi r', '1/2 mv^2', 's = ut + 1/2 at^2'),
+    তবে সেটিকে স্বয়ংক্রিয়ভাবে LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
     """
     t = text.strip()
     if not t:
         return t
-    # বাংলা অক্ষর থাকলে সাধারণ টেক্সট হিসেবে রাখা (তবে মিশ্র অংশে আগে আলাদা করা হবে)
     if re.search(r"[\u0980-\u09FF]", t):
         return t
+
+    # রসায়নের বিক্রিয়া বা সংকেত শনাক্তকরণ (যেমন H2SO4, CO2, NH3, Ca(OH)2, ->, <=>)
+    if "->" in t or "<=>" in t or re.search(r"\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2|Fe2O3|KMnO4|K2Cr2O7)\b", t):
+        return _chem_formula_to_latex(t)
 
     # root(...) -> \sqrt{...}
     while re.search(r"\broot\s*\(", t):
@@ -1317,20 +1415,18 @@ def _plain_math_to_latex(text: str) -> str:
     # root 3 বা root3 -> \sqrt{3}
     t = re.sub(r"\broot\s*([0-9]+|[a-zA-Z])", r"\\sqrt{\1}", t)
 
-    # pi, theta, alpha, beta, deg
-    t = re.sub(r"\bpi\b", r"\\pi ", t)
-    t = re.sub(r"\btheta\b", r"\\theta ", t)
-    t = re.sub(r"\balpha\b", r"\\alpha ", t)
-    t = re.sub(r"\bbeta\b", r"\\beta ", t)
+    # pi, theta, alpha, beta, gamma, delta, omega, lambda, sigma, mu, deg
+    for sym_word in ("pi", "theta", "alpha", "beta", "gamma", "delta", "omega", "lambda", "sigma", "mu", "rho", "tau"):
+        t = re.sub(rf"\b{sym_word}\b", rf"\\{sym_word} ", t)
     t = re.sub(r"\bdeg\b", r"^\\circ ", t)
     t = t.replace("*", r" \times ")
 
-    # d1, d2, f1, f2 -> d_1, d_2, f_1, f_2
+    # d1, d2, f1, f2, v1, v2, m1, m2 -> d_1, d_2, f_1, f_2
     t = re.sub(r"\b([a-zA-Z])([1-9])\b", r"\1_\2", t)
 
     # সরল ভগ্নাংশ যেমন 1/2, 3/4, \sqrt{3}/4, b/4, na^2/4, 180/n, 360/n -> rac{num}{den}
     frac_pat = re.compile(
-        r"(\\sqrt\{[^}]+\}|[a-zA-Z0-9_\^\{\}]+)\s*/\s*([a-zA-Z0-9_\^\{\}]+)"
+        r"(\\sqrt\{[^}]+\}|\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)\s*/\s*(\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)"
     )
     t = frac_pat.sub(r"\\frac{\1}{\2}", t)
 
@@ -1338,10 +1434,9 @@ def _plain_math_to_latex(text: str) -> str:
 
 
 def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
-    """একই বাক্যে বাংলা ও ইংরেজি গাণিতিক রাশি মিশে থাকলে (যেমন '৬০ ডিগ্রি' বনাম '6 root 3 বর্গমিটার')
-    গাণিতিক অংশগুলো আলাদা করে OMML ইকুয়েশনের জন্য চিহ্নিত করে।
+    """একই বাক্যে বাংলা ও গণিত/পদার্থ/রসায়ন/পরিসংখ্যানের সূত্র মিশে থাকলে
+    গাণিতিক ও বৈজ্ঞানিক অংশগুলো আলাদা করে OMML ইকুয়েশনের জন্য চিহ্নিত করে।
     """
-    # প্রথমে $...$ বা $$...$$ ব্লক আলাদা করা
     raw_segs = re.split(r"(\$\$[^\$]+?\$\$|\$[^\$]+?\$)", text)
     result: list[tuple[bool, str]] = []
 
@@ -1349,8 +1444,10 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         r"("
         r"(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
         r"|(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)\s*/\s*(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)"
-        r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
-        r"|[a-zA-Z0-9\)]+\^[0-9a-zA-Z\{\}]+(?:\s*[\+\-\*/]\s*[a-zA-Z0-9_\^\{\}]+)*"
+        r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta|gamma|delta|omega|lambda|sigma|mu)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
+        r"|[a-zA-Z0-9\)]+\^[\-\+]?[0-9a-zA-Z\{\}]+(?:\s*[\+\-\*/]\s*[a-zA-Z0-9_\^\{\}]+)*"
+        r"|(?:[0-9]*[A-Z][a-z]?(?:\([^\)]+\))?[0-9]*){2,}(?:\s*(?:\+|->|<=>)\s*(?:[0-9]*[A-Z][a-z]?(?:\([^\)]+\))?[0-9]*)+)*"
+        r"|\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2)\b"
         r"|\b[a-zA-Z][1-9]\b(?:\s+[a-zA-Z][1-9]\b)*"
         r")"
     )
@@ -1365,11 +1462,10 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             result.append((True, seg[1:-1]))
             continue
 
-        # যদি সেগমেন্টে কোনো বাংলা অক্ষর না থাকে এবং এতে LaTeX বা প্লেইন ম্যাথ থাকে
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|angle|triangle|degree|circ|leq|geq|neq|overline|bar)|\b(?:root|pi|theta)\b|[a-zA-Z0-9\)]\^[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(])",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec)|\b(?:root|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -1379,7 +1475,6 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
                 result.append((False, seg))
             continue
 
-        # বাংলা ও গণিত মিশ্রিত বাক্যে ইনলাইন প্লেইন-ম্যাথ অংশগুলো আলাদা করা
         pos = 0
         for m in plain_math_re.finditer(seg):
             if m.start() > pos:
@@ -1401,9 +1496,8 @@ def _add_styled_run(
     italic: bool = False,
     color_rgb: tuple | None = None,
 ):
-    """বাংলা লেখা এবং $...$, LaTeX বা সাধারণ গাণিতিক সূত্রকে সরাসরি Microsoft Word-এর
-    আসল নেটিভ Equation (m:oMath — প্রকৃত ভগ্নাংশ রেখা, রুট চিহ্ন, ঘাত ও সাবস্ক্রিপ্টসহ)
-    আকারে যুক্ত করে।
+    """বাংলা লেখা এবং গণিত, পদার্থ, রসায়ন ও পরিসংখ্যানের সব সূত্রকে সরাসরি
+    Microsoft Word-এর আসল নেটিভ Equation (m:oMath) আকারে যুক্ত করে।
     """
     cleaned_text = _fix_bangla_glitches(text)
     if not cleaned_text:
@@ -1456,21 +1550,30 @@ def _extract_en_numbers(text: str) -> list[str]:
 
 
 def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> bool:
-    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা জ্যামিতি/অর্থনীতির রেখাচিত্র থাকলে
-    বিষয় ও বিন্দুসমূহ বিশ্লেষণ করে স্বয়ংক্রিয়ভাবে সঠিক চিত্র এঁকে PNG ফাইল তৈরি করে।
+    """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, লেন্স, বেগ-সময় লেখচিত্র),
+    রসায়ন (পরমাণু মডেল, শক্তি স্তর, টাইট্রেশন বক্ররেখা), পরিসংখ্যান (আয়তলেখ, গণসংখ্যা বহুভুজ, অজিভ রেখা),
+    অর্থনীতি (DD'/SS', PPC, TU/MU) ও জ্যামিতির চিত্র থাকলে স্বয়ংক্রিয়ভাবে সঠিক চিত্র আঁকে।
     """
     combined = unicodedata.normalize(
         "NFC",
         f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
     )
     has_explicit_fig = ("চিত্র" in combined) or bool(q.get("stimulus_diagram_code"))
+
     geo_keywords = ("সমকোণী", "সমবাহু", "ত্রিভুজ", "বৃত্তকলা", "বৃত্ত", "আয়ত", "আয়ত", "সামান্তরিক", "সিলিন্ডার", "বেলন", "কোণক", "বর্গক্ষেত্র", "রম্বস")
-    econ_keywords = ("চাহিদা", "জোগান", "যোগান", "ভারসাম্য", "উপযোগ", "উৎপাদন সম্ভাবনা", "রেখাচিত্র", "রেখাদ্বয়", "অক্ষ")
-    has_geo_shape = any(k in combined for k in geo_keywords)
-    has_econ_graph = any(k in combined for k in econ_keywords)
+    econ_keywords = ("চাহিদা", "জোগান", "যোগান", "ভারসাম্য", "উপযোগ", "উৎপাদন সম্ভাবনা", "রেখাদ্বয়")
+    phys_keywords = ("বর্তনী", "রোধ", "তড়িৎ", "বিভব", "তরঙ্গ", "কম্পাঙ্ক", "বিস্তার", "বেগ-সময়", "সরণ-সময়", "ত্বরণ", "লেন্স", "দর্পণ", "প্রিজম", "ভেক্টর", "বল")
+    chem_keywords = ("পরমাণু", "ইলেকট্রন", "শক্তিস্তর", "বোর", "রাদারফোর্ড", "তাপোৎপাদী", "তাপহারী", "সক্রিয়ণ শক্তি", "বিক্রিয়া হার", "টাইট্রেশন", "pH")
+    stat_keywords = ("আয়তলেখ", "গণসংখ্যা বহুভুজ", "অজিভ", "ক্রমযোজিত গণসংখ্যা", "শ্রেণিব্যাপ্তি", "শ্রেণিমধ্যমান", "পাইচিত্র")
+
+    has_geo = any(k in combined for k in geo_keywords)
+    has_econ = any(k in combined for k in econ_keywords)
+    has_phys = any(k in combined for k in phys_keywords)
+    has_chem = any(k in combined for k in chem_keywords)
+    has_stat = any(k in combined for k in stat_keywords)
 
     if not has_explicit_fig:
-        if (not has_geo_shape and not has_econ_graph) or (q_index % 6 != 0):
+        if not (has_geo or has_econ or has_phys or has_chem or has_stat) or (q_index % 6 != 0):
             return False
 
     nums = _extract_en_numbers(combined)
@@ -1478,19 +1581,123 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
     opt_nums = _extract_en_numbers(opts_joined)
 
     plt.close("all")
-    fig, ax = plt.subplots(figsize=(2.4, 2.0), dpi=180)
+    fig, ax = plt.subplots(figsize=(2.45, 2.05), dpi=180)
     try:
         import numpy as np
         import matplotlib.patches as patches
 
-        # --- অর্থনীতির রেখাচিত্র (চাহিদা, জোগান, ভারসাম্য, উপযোগ, PPC) ---
-        if has_econ_graph and not has_geo_shape:
+        # === ১. পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, বেগ-সময় লেখচিত্র, লেন্স) ===
+        if has_phys and not has_geo:
+            if "বর্তনী" in combined or "রোধ" in combined:
+                r1 = nums[0] if len(nums) >= 1 else "4"
+                r2 = nums[1] if len(nums) >= 2 else "6"
+                v_val = nums[2] if len(nums) >= 3 else "12"
+                # আয়তাকার সার্কিট লুপ
+                ax.plot([0, 0, 1.1], [0, 1.8, 1.8], color="#111827", lw=1.4)
+                ax.plot([2.5, 3.6, 3.6, 0], [1.8, 1.8, 0, 0], color="#111827", lw=1.4)
+                # R1 ও R2 রোধ বক্স
+                ax.add_patch(patches.Rectangle((1.1, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+                ax.add_patch(patches.Rectangle((1.95, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+                ax.plot([1.65, 1.95], [1.8, 1.8], color="#111827", lw=1.4)
+                ax.text(1.37, 2.1, f"R1={r1}Ω", ha="center", fontsize=7.5, fontweight="bold")
+                ax.text(2.22, 2.1, f"R2={r2}Ω", ha="center", fontsize=7.5, fontweight="bold")
+                # ব্যাটারি প্রতীক নিচে
+                ax.plot([1.65, 1.65], [-0.25, 0.25], color="#DC2626", lw=2.0)
+                ax.plot([1.95, 1.95], [-0.14, 0.14], color="#111827", lw=2.0)
+                ax.text(1.8, -0.52, f"V = {v_val} V", ha="center", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.set_xlim(-0.4, 4.0)
+                ax.set_ylim(-0.75, 2.5)
+
+            elif "তরঙ্গ" in combined or "কম্পাঙ্ক" in combined or "বিস্তার" in combined:
+                x = np.linspace(0, 4 * np.pi, 200)
+                y = np.sin(x)
+                ax.axhline(0, color="#111827", lw=1.2)
+                ax.axvline(0, color="#111827", lw=1.2)
+                ax.plot(x, y, color="#1E3A8A", lw=1.6)
+                ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
+                ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
+                ax.set_xlim(-0.5, 4 * np.pi + 0.5)
+                ax.set_ylim(-1.4, 1.4)
+
+            elif "লেন্স" in combined or "দর্পণ" in combined:
+                ax.axhline(0, color="#111827", lw=1.2)
+                # উত্তল লেন্স
+                lens = patches.Ellipse((0, 0), 0.45, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4)
+                ax.add_patch(lens)
+                ax.plot([-2.2, 0, 2.2], [0.8, 0.8, -0.8], color="#DC2626", lw=1.2)
+                ax.plot([-2.2, 2.2], [0.8, -0.8], color="#DC2626", lw=1.2)
+                ax.plot([-1.1, 1.1], [0, 0], "ko", markersize=3)
+                ax.text(-1.1, -0.3, "F", ha="center", fontsize=8, fontweight="bold")
+                ax.text(1.1, -0.3, "F'", ha="center", fontsize=8, fontweight="bold")
+                ax.text(0.1, -0.3, "O", fontsize=8, fontweight="bold")
+                ax.set_xlim(-2.5, 2.5)
+                ax.set_ylim(-1.5, 1.5)
+
+            else:
+                # বেগ-সময় (v-t) বা সরণ-সময় (s-t) লেখচিত্র
+                ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
+                ax.plot([0, 1.5, 3.0, 3.8], [0, 2.4, 2.4, 0], color="#1E3A8A", lw=1.7)
+                ax.text(-0.25, 3.1, "v", fontsize=8.5, fontweight="bold")
+                ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+                ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
+                ax.text(0.65, 1.4, "A", fontsize=8, fontweight="bold")
+                ax.text(2.2, 2.55, "B", fontsize=8, fontweight="bold")
+                ax.text(3.55, 1.3, "C", fontsize=8, fontweight="bold")
+                ax.set_xlim(-0.5, 4.4)
+                ax.set_ylim(-0.5, 3.6)
+
+        # === ২. রসায়ন (পরমাণু শক্তিস্তর, তাপোৎপাদী/তাপহারী বিক্রিয়া লেখচিত্র) ===
+        elif has_chem and not has_geo:
+            if "পরমাণু" in combined or "ইলেকট্রন" in combined or "শক্তিস্তর" in combined or "বোর" in combined:
+                ax.plot(0, 0, "ro", markersize=6)
+                ax.text(0, -0.22, "+", color="white", ha="center", va="center", fontsize=7, fontweight="bold")
+                for rad, lbl in [(0.7, "n=1 (K)"), (1.25, "n=2 (L)"), (1.8, "n=3 (M)")]:
+                    c = patches.Circle((0, 0), rad, fill=False, edgecolor="#1E3A8A", lw=1.2, ls="--" if rad > 1.3 else "-")
+                    ax.add_patch(c)
+                    ax.text(rad * 0.72, rad * 0.72, lbl, fontsize=6.8, fontweight="bold", color="#1E3A8A")
+                ax.set_xlim(-2.1, 2.3)
+                ax.set_ylim(-2.0, 2.0)
+            else:
+                # বিক্রিয়ার শক্তি লেখচিত্র (Activation Energy)
+                ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
+                x = np.linspace(0.3, 3.6, 120)
+                y = 1.6 + 1.3 * np.exp(-((x - 1.7) ** 2) / 0.35) - 0.35 * x
+                ax.plot(x, y, color="#9D174D", lw=1.7)
+                ax.text(-0.25, 3.1, "E", fontsize=8.5, fontweight="bold")
+                ax.text(3.8, -0.25, "Reaction", ha="right", fontsize=7.5, fontweight="bold")
+                ax.text(1.7, 2.75, "Ea", ha="center", fontsize=8, fontweight="bold", color="#9D174D")
+                ax.set_xlim(-0.5, 4.3)
+                ax.set_ylim(-0.5, 3.5)
+
+        # === ৩. পরিসংখ্যান (আয়তলেখ, গণসংখ্যা বহুভুজ, অজিভ রেখা) ===
+        elif has_stat and not has_geo:
+            ax.plot([0, 0, 4.2], [3.2, 0, 0], color="#111827", lw=1.4)
+            if "অজিভ" in combined or "ক্রমযোজিত" in combined:
+                xs = [0.5, 1.2, 1.9, 2.6, 3.3, 3.9]
+                ys = [0.3, 0.8, 1.6, 2.4, 2.85, 3.0]
+                ax.plot(xs, ys, "o-", color="#1E3A8A", lw=1.6, markersize=3.5)
+                ax.text(2.1, 2.8, "Ogive Curve", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            else:
+                bars_x = [0.4, 1.1, 1.8, 2.5, 3.2]
+                bars_h = [1.0, 1.8, 2.7, 2.1, 1.2]
+                for bx, bh in zip(bars_x, bars_h):
+                    ax.add_patch(patches.Rectangle((bx, 0), 0.7, bh, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+                mids = [bx + 0.35 for bx in bars_x]
+                ax.plot(mids, bars_h, "ro-", lw=1.3, markersize=3)
+            ax.text(-0.25, 3.1, "f", fontsize=8.5, fontweight="bold")
+            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.5, 4.6)
+            ax.set_ylim(-0.5, 3.5)
+
+        # === ৪. অর্থনীতির রেখাচিত্র (চাহিদা, জোগান, ভারসাম্য, উপযোগ, PPC) ===
+        elif has_econ and not has_geo:
             has_demand = ("চাহিদা" in combined) or ("DD" in combined) or ("D'" in combined)
             has_supply = ("জোগান" in combined) or ("যোগান" in combined) or ("SS" in combined) or ("S'" in combined)
             has_ppc = ("উৎপাদন সম্ভাবনা" in combined) or ("PPC" in combined)
             has_utility = ("উপযোগ" in combined) or ("TU" in combined) or ("MU" in combined)
 
-            # অক্ষরেখা (Y-O-X)
             ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
             ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
             ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
@@ -1510,10 +1717,8 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.text(2.1, 2.9, "TU", fontsize=8, fontweight="bold", color="#1E3A8A")
                 ax.text(3.55, 0.45, "MU", fontsize=8, fontweight="bold", color="#DC2626")
             elif has_demand and has_supply:
-                # চাহিদা (DD') ও জোগান (SS') রেখা এবং ভারসাম্য বিন্দু E
                 ax.plot([0.7, 3.3], [3.0, 0.6], color="#1E3A8A", lw=1.6)
                 ax.plot([0.7, 3.3], [0.6, 3.0], color="#DC2626", lw=1.6)
-                # ভারসাম্য বিন্দু E (2.0, 1.8) থেকে অক্ষের দিকে ড্যাশড রেখা
                 ax.plot([0, 2.0], [1.8, 1.8], color="#374151", ls=":", lw=1.1)
                 ax.plot([2.0, 2.0], [0, 1.8], color="#374151", ls=":", lw=1.1)
                 ax.plot(2.0, 1.8, "ko", markersize=3.5)
@@ -1529,7 +1734,6 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.text(0.4, 0.45, "S", fontsize=8, fontweight="bold", color="#DC2626")
                 ax.text(3.48, 3.0, "S'", fontsize=8, fontweight="bold", color="#DC2626")
             else:
-                # ডিফল্ট চাহিদা রেখা (DD')
                 ax.plot([0.6, 3.4], [3.0, 0.6], color="#1E3A8A", lw=1.7)
                 ax.text(0.4, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
                 ax.text(3.48, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
@@ -1537,7 +1741,7 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
             ax.set_xlim(-0.55, 4.65)
             ax.set_ylim(-0.55, 4.0)
 
-        # --- জ্যামিতি ও পরিমিতির চিত্র ---
+        # === ৫. জ্যামিতি ও পরিমিতির চিত্র ===
         elif "সমকোণী" in combined or ("ত্রিভুজ" in combined and "সমবাহু" not in combined):
             b_val = nums[0] if len(nums) >= 1 else "6"
             h_val = nums[1] if len(nums) >= 2 else "8"
@@ -1939,6 +2143,23 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             pstx.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             pstx.paragraph_format.keep_with_next = True
             _add_styled_run(pstx, stim_text, size_pt=body_pt)
+
+        # যদি stimulus_text-এর ভেতরে Markdown পাইপ টেবিল (| col1 | col2 |) থাকে, তবে সেটিকেও নেটিভ Word টেবিলে রূপান্তর করা
+        if (not stim_table) and stim_text and "|" in stim_text:
+            txt_lines = [ln.strip() for ln in stim_text.splitlines() if ln.strip()]
+            tbl_lines = [ln for ln in txt_lines if ln.count("|") >= 2]
+            non_tbl_lines = [ln for ln in txt_lines if ln.count("|") < 2]
+            if len(tbl_lines) >= 2:
+                parsed_rows = []
+                for tln in tbl_lines:
+                    if re.match(r"^[\|\s\-:]+$", tln):
+                        continue
+                    cells = [c.strip() for c in tln.strip("|").split("|")]
+                    if any(cells):
+                        parsed_rows.append(cells)
+                if len(parsed_rows) >= 2:
+                    stim_table = parsed_rows
+                    stim_text = " ".join(non_tbl_lines).strip()
 
         if isinstance(stim_table, list) and stim_table and isinstance(stim_table[0], list):
             r_cnt = len(stim_table)
@@ -2967,7 +3188,7 @@ agent_instruction = """
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) ব্যবহারকারী 'ছবিযুক্ত প্রশ্ন' চাইলে বা উদ্দীপকে জ্যামিতিক/অর্থনীতির রেখাচিত্র (যেমন চাহিদা রেখা DD', জোগান রেখা SS', ভারসাম্য বিন্দু E, উৎপাদন সম্ভাবনা রেখা PPC) থাকলে প্রশ্ন ও উদ্দীপকে 'নিচের চিত্রে...' উল্লেখ করবে এবং প্রতিটি চিত্রভিত্তিক প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ সঠিক আকার বা রেখাচিত্রের Python matplotlib কোড দেবে (কখনোই অর্থনীতির রেখাচিত্রে বর্গক্ষেত্র আঁকবে না)—চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা (যেমন Y, O, X, D, D', S, S', E, r = 7 cm, 60°) ব্যবহার করবে এবং ছক থাকলে 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৫) পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, লেন্স, v-t/s-t লেখচিত্র), রসায়ন (পরমাণু শক্তিস্তর, বিক্রিয়ার শক্তি লেখচিত্র, রাসায়নিক সংকেত \ce{H2SO4}), পরিসংখ্যান (গণসংখ্যা সারণি, আয়তলেখ, বহুভুজ, অজিভ রেখা), অর্থনীতি (DD'/SS', PPC, TU/MU) ও গণিতের ক্ষেত্রে: ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে এবং কোনো লেখচিত্র/বর্তনী/চিত্র থাকলে 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে)।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
