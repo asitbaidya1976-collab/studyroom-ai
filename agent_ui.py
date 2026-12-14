@@ -1155,6 +1155,10 @@ _OMML_SYMBOLS = {
     r"\mathbbR": "ℝ",
     r"\mathbbQ": "ℚ",
     r"\mathbbC": "ℂ",
+    r"\setminus": "∖",
+    r"\implies": "⇒",
+    r"\iff": "⇔",
+    r"\circ": "∘",
 }
 
 
@@ -1610,13 +1614,23 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
     has_chem = any(k in combined for k in chem_keywords)
     has_stat = any(k in combined for k in stat_keywords)
 
-    # বীজগণিত, সেট, বাস্তব সংখ্যা বা আবৃত্ত দশমিক প্রশ্নে অপ্রাসঙ্গিক চিত্র আঁকা বন্ধ রাখা
-    non_fig_keywords = ("আবৃত্ত", "পৌনঃপুনিক", "অমূলদ", "মূলদ", "বাস্তব সংখ্যা", "ভগ্নাংশ", "সেট", "ব্যবধি", "ল.সা.গু", "গ.সা.গু")
-    if not q.get("stimulus_diagram_code") and any(k in combined for k in non_fig_keywords):
-        return False
+    # সেট ও ফাংশন অধ্যায়ের উপযোগী চিত্র (ভেনচিত্র, তীরচিত্র/Arrow Mapping, ফাংশন লেখচিত্র) শনাক্তকরণ
+    venn_keywords = ("ভেনচিত্র", "ভেন চিত্র", "সার্বিক সেট", "ছেদ সেট", "সংযোগ সেট", "পূরক সেট", "নিশ্ছেদ সেট")
+    mapping_keywords = ("তীরচিত্র", "তীর চিত্র", "ডোমেন", "কো-ডোমেন", "এক-এক ফাংশন", "সার্বেক", "অন্বয়")
+    graph_keywords = ("লেখচিত্র", "পরাবৃত্ত", "বৃত্তের সমীকরণ", "সরলরেখার লেখ")
+
+    has_venn = any(k in combined for k in venn_keywords)
+    has_mapping = any(k in combined for k in mapping_keywords)
+    has_func_graph = any(k in combined for k in graph_keywords)
+
+    # কেবল বিশুদ্ধ সংখ্যা/আবৃত্ত দশমিক প্রশ্নে অপ্রাসঙ্গিক চিত্র আঁকা বন্ধ রাখা
+    pure_num_keywords = ("আবৃত্ত", "পৌনঃপুনিক", "অমূলদ", "মূলদ", "বাস্তব সংখ্যা", "ভগ্নাংশ", "ল.সা.গু", "গ.সা.গু")
+    if not q.get("stimulus_diagram_code") and not (has_venn or has_mapping or has_func_graph):
+        if any(k in combined for k in pure_num_keywords):
+            return False
 
     if not has_explicit_fig:
-        if not (has_geo or has_econ or has_phys or has_chem or has_stat) or (q_index % 6 != 0):
+        if not (has_geo or has_econ or has_phys or has_chem or has_stat or has_venn or has_mapping or has_func_graph) or (q_index % 6 != 0):
             return False
 
     nums = _extract_en_numbers(combined)
@@ -1628,6 +1642,51 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
     try:
         import numpy as np
         import matplotlib.patches as patches
+
+        # === ০. সেট ও ফাংশন (ভেনচিত্র, তীরচিত্র/Arrow Mapping, ফাংশন লেখচিত্র) ===
+        if (has_venn or has_mapping or has_func_graph) and not has_geo and not has_phys:
+            if has_venn:
+                ax.add_patch(patches.Rectangle((-2.2, -1.4), 4.4, 2.8, facecolor="#F8FAFC", edgecolor="#111827", lw=1.4))
+                ax.text(1.95, 1.15, "U", fontsize=8.5, fontweight="bold")
+                c_a = patches.Circle((-0.55, 0.0), 0.95, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4, alpha=0.65)
+                c_b = patches.Circle((0.55, 0.0), 0.95, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.4, alpha=0.65)
+                ax.add_patch(c_a)
+                ax.add_patch(c_b)
+                ax.text(-0.95, 0.65, "A", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+                ax.text(0.85, 0.65, "B", fontsize=8.5, fontweight="bold", color="#9D174D")
+                ax.text(-0.85, -0.1, "1, 3", ha="center", fontsize=7.5, fontweight="bold")
+                ax.text(0.0, -0.1, "2, 4", ha="center", fontsize=7.5, fontweight="bold")
+                ax.text(0.85, -0.1, "5, 6", ha="center", fontsize=7.5, fontweight="bold")
+                ax.set_xlim(-2.4, 2.4)
+                ax.set_ylim(-1.6, 1.6)
+            elif has_mapping:
+                e_a = patches.Ellipse((-1.1, 0), 1.15, 2.5, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4)
+                e_b = patches.Ellipse((1.1, 0), 1.15, 2.5, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.4)
+                ax.add_patch(e_a)
+                ax.add_patch(e_b)
+                ax.text(-1.1, 1.42, "A", ha="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+                ax.text(1.1, 1.42, "B", ha="center", fontsize=8.5, fontweight="bold", color="#92400E")
+                ys_pts = [0.65, 0.0, -0.65]
+                for idx_p, yp in enumerate(ys_pts, start=1):
+                    ax.plot(-1.1, yp, "ko", markersize=3.5)
+                    ax.plot(1.1, yp, "ko", markersize=3.5)
+                    ax.text(-1.32, yp, str(idx_p), ha="right", va="center", fontsize=7.5, fontweight="bold")
+                    ax.text(1.32, yp, str(idx_p * 2), ha="left", va="center", fontsize=7.5, fontweight="bold")
+                    ax.annotate("", xy=(0.98, yp), xytext=(-0.98, yp), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
+                ax.set_xlim(-2.0, 2.0)
+                ax.set_ylim(-1.6, 1.75)
+            else:
+                # ফাংশন লেখচিত্র (যেমন f(x) = x^2 বা সরলরেখা)
+                ax.axhline(0, color="#111827", lw=1.2)
+                ax.axvline(0, color="#111827", lw=1.2)
+                xs = np.linspace(-1.8, 1.8, 120)
+                ys = xs ** 2 - 0.8
+                ax.plot(xs, ys, color="#1E3A8A", lw=1.6)
+                ax.text(1.85, -0.25, "X", fontsize=8, fontweight="bold")
+                ax.text(0.12, 2.3, "Y", fontsize=8, fontweight="bold")
+                ax.text(-0.22, -0.25, "O", fontsize=8, fontweight="bold")
+                ax.set_xlim(-2.2, 2.2)
+                ax.set_ylim(-1.2, 2.6)
 
         # === ১. পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, বেগ-সময় লেখচিত্র, লেন্স) ===
         if has_phys and not has_geo:
@@ -3589,7 +3648,10 @@ agent_instruction = """
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, লেন্স, v-t/s-t লেখচিত্র), রসায়ন (পরমাণু শক্তিস্তর, বিক্রিয়ার শক্তি লেখচিত্র, রাসায়নিক সংকেত \ce{H2SO4}), পরিসংখ্যান (গণসংখ্যা সারণি, আয়তলেখ, বহুভুজ, অজিভ রেখা), অর্থনীতি (DD'/SS', PPC, TU/MU) ও গণিতের ক্ষেত্রে: ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে এবং কোনো লেখচিত্র/বর্তনী/চিত্র থাকলে 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে)।
+  ৫) চিত্রযুক্ত প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
+     - যে অধ্যায়ে চিত্র বা লেখচিত্র রয়েছে (যেমন: উচ্চতর গণিতের সেট ও ফাংশনে ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র; জ্যামিতি ও পরিমিতির ত্রিভুজ/বৃত্ত/ঘনবস্তু; পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেন্স/লেখচিত্র; রসায়নের পরমাণু মডেল/শক্তি লেখচিত্র; পরিসংখ্যানের আয়তলেখ/বহুভুজ/অজিভ রেখা; অর্থনীতির DD'/SS', PPC, TU/MU), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে) এবং প্রশ্নের শুরুতে 'নিচের চিত্রটি লক্ষ কর:' লিখবে।
+     - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
+     - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
@@ -4055,9 +4117,9 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii), উদ্দীপক ছক/সারণি এবং "
-                f"কমপক্ষে ৪–৫টি জ্যামিতিক/পরিমিতি চিত্রভিত্তিক প্রশ্ন রাখবে—যেসব প্রশ্নে 'চিত্রে' লেখা থাকবে "
-                f"সেগুলোর প্রতিটিতে অবশ্যই 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড ও প্রয়োজনীয় মান (যেমন Base=4 cm, Height=6 cm, r=7 cm) দেবে।\n"
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। "
+                f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
+                f"তবে **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে; আর অধ্যায়ে চিত্র না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
                 f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
                 f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
