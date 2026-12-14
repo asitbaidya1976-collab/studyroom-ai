@@ -3744,6 +3744,22 @@ def run_agent_turn(payload, display_user_text: str):
                             "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে। "
                             "কয়েক সেকেন্ড পর আবার চেষ্টা করুন।"
                         )
+                except errors.ClientError as e:
+                    err_str = str(e)
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        if attempt < 2:
+                            time.sleep(3)
+                            continue
+                        reply = (
+                            "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
+                            "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
+                        )
+                    else:
+                        reply = (
+                            "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
+                            "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
+                            "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                        )
 
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
