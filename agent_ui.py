@@ -939,8 +939,25 @@ def _fix_bangla_glitches(text: str) -> str:
     t = unicodedata.normalize("NFC", t)
     # চি-কার বা ও-কারের আগে অপ্রত্যাশিত ফাঁকা স্থান দূর করা
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
-    # LLM স্ক্রিপ্ট স্লিপ সংশোধন
+    # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক")
+    # ছিন্নভিন্ন পুনঃপুনিক সংখ্যা যেমন 0. dot3 বা 5.23dot4dot5 বা 25.0\dot{3}\dot{7} -> পরিচ্ছন্ন পুনঃপুনিক চিহ্ন বা OMML
+    def _fix_dot_decimals(m):
+        whole = m.group(0)
+        # যদি $...$-এর ভেতরে না থাকে তবে পরিচ্ছন্ন পুনঃপুনিক চিহ্ন (combining dot above ̇) বসানো
+        conv = re.sub(r"\\?dot\s*\{?([0-9০-৯])\}?", lambda x: x.group(1) + "\u0307", whole)
+        conv = re.sub(r"\.\s+", ".", conv)
+        return conv
+    if "$" not in t:
+        t = re.sub(r"[0-9০-৯]+\.[0-9০-৯\s\\dot\{\}]+", _fix_dot_decimals, t)
+    else:
+        # $...$-এর ভেতরে থাকলে নিশ্চিত করা যেন dot3 -> \dot{3} হয়
+        def _fix_dollar_seg(m):
+            seg = m.group(0)
+            seg = re.sub(r"(?<!\\)\bdot\s*\{?([0-9])\}?", r"\\dot{\1}", seg)
+            return seg
+        t = re.sub(r"\$[^\$]+?\$", _fix_dollar_seg, t)
     return t
 
 
@@ -1304,8 +1321,14 @@ class _LatexToOmmlParser:
                 base_omml = self._parse_group()
                 return f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>{base_omml}</m:e></m:bar>'
 
-            if cmd in (r"\vec", r"\hat"):
-                accent_ch = "⃗" if cmd == r"\vec" else "̂"
+            if cmd in (r"\vec", r"\hat", r"\dot", r"\ddot"):
+                accent_map = {
+                    r"\vec": "⃗",
+                    r"\hat": "̂",
+                    r"\dot": "˙",
+                    r"\ddot": "̈",
+                }
+                accent_ch = accent_map[cmd]
                 base_omml = self._parse_group()
                 return f'<m:acc><m:accPr><m:chr m:val="{accent_ch}"/></m:accPr><m:e>{base_omml}</m:e></m:acc>'
 
@@ -1480,7 +1503,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec)|\b(?:root|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots)|\b(?:root|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -1586,6 +1609,11 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
     has_phys = any(k in combined for k in phys_keywords)
     has_chem = any(k in combined for k in chem_keywords)
     has_stat = any(k in combined for k in stat_keywords)
+
+    # বীজগণিত, সেট, বাস্তব সংখ্যা বা আবৃত্ত দশমিক প্রশ্নে অপ্রাসঙ্গিক চিত্র আঁকা বন্ধ রাখা
+    non_fig_keywords = ("আবৃত্ত", "পৌনঃপুনিক", "অমূলদ", "মূলদ", "বাস্তব সংখ্যা", "ভগ্নাংশ", "সেট", "ব্যবধি", "ল.সা.গু", "গ.সা.গু")
+    if not q.get("stimulus_diagram_code") and any(k in combined for k in non_fig_keywords):
+        return False
 
     if not has_explicit_fig:
         if not (has_geo or has_econ or has_phys or has_chem or has_stat) or (q_index % 6 != 0):
@@ -1865,6 +1893,9 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
             ax.set_ylim(-1.9, 1.6)
 
         else:
+            if not (has_geo or has_econ or has_phys or has_chem or has_stat):
+                plt.close("all")
+                return False
             s_val = nums[0] if len(nums) >= 1 else "5"
             sq = patches.Rectangle((0, 0), 2.2, 2.2, facecolor="#DCFCE7", edgecolor="#166534", lw=1.5)
             ax.add_patch(sq)
@@ -2390,12 +2421,30 @@ def create_board_exam_paper(
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
-    if incomplete_qs:
-        bad_list = ", ".join(incomplete_qs[:8])
+    missing_stim_qs = []
+    for offset, norm_q in enumerate(normalized_batch):
+        q_serial = start_idx + offset
+        qt = norm_q["question_text"]
+        has_stim = bool(norm_q["stimulus_text"] or norm_q["stimulus_table"] or norm_q["stimulus_diagram_code"])
+        if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
+            missing_stim_qs.append(to_bn_num(q_serial))
+
+    if incomplete_qs or missing_stim_qs:
+        err_parts = []
+        if incomplete_qs:
+            bad_list = ", ".join(incomplete_qs[:8])
+            err_parts.append(
+                f"প্রশ্ন নং ({bad_list})-এর মূল প্রশ্ন অথবা চারটি অপশন (ক, খ, গ, ঘ)-এর মধ্যে কোনো একটি ফাঁকা রয়েছে"
+            )
+        if missing_stim_qs:
+            st_list = ", ".join(missing_stim_qs[:6])
+            err_parts.append(
+                f"প্রশ্ন নং ({st_list})-এ উদ্দীপকের কথা বলা হলেও 'stimulus_text' বা 'stimulus_table' দেওয়া হয়নি"
+            )
         return (
-            f"ত্রুটি: প্রশ্ন নং ({bad_list})-এর মূল প্রশ্ন অথবা চারটি অপশন (ক, খ, গ, ঘ)-এর "
-            "মধ্যে কোনো একটি ফাঁকা রয়েছে। প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text' এবং "
-            "চারটি অপশন ('ক', 'খ', 'গ', 'ঘ') পূর্ণ করে আবার কল করো।"
+            "ত্রুটি: " + " এবং ".join(err_parts) + "। "
+            "প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text', চারটি অ-ফাঁকা অপশন ('ক', 'খ', 'গ', 'ঘ') "
+            "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
 
     state["questions"].extend(normalized_batch)
