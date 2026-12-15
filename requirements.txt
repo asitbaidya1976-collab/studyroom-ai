@@ -1,8 +1,8 @@
-streamlit>=1.40.0
+streamlit
 google-genai
-python-dotenv
-pypdf
 python-docx
-matplotlib
-edge-tts
 openpyxl
+pypdf
+matplotlib
+pillow
+gTTS
