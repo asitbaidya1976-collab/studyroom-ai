@@ -942,9 +942,9 @@ def _fix_bangla_glitches(text: str) -> str:
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট")
-    # 0.3 (recurring) বা 0.45 (recurring 5) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
-    t = re.sub(r"([0-9০-৯])\s*\(\s*recurring\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
-    t = re.sub(r"\(\s*recurring\s+([0-9০-৯])\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
+    # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
+    t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
+    t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     # ছিন্নভিন্ন পুনঃপুনিক সংখ্যা যেমন 0. dot3 বা 5.23dot4dot5 বা 25.0\dot{3}\dot{7} -> পরিচ্ছন্ন পুনঃপুনিক চিহ্ন বা OMML
     def _fix_dot_decimals(m):
         whole = m.group(0)
@@ -1162,6 +1162,10 @@ _OMML_SYMBOLS = {
     r"\implies": "⇒",
     r"\iff": "⇔",
     r"\circ": "∘",
+    r"\union": "∪",
+    r"\emptyset": "∅",
+    r"\inf": "∞",
+    r"\symdiff": "△",
 }
 
 
@@ -1426,7 +1430,7 @@ def _chem_formula_to_latex(chem_str: str) -> str:
 
 def _plain_math_to_latex(text: str) -> str:
     """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, সেট, পদার্থবিজ্ঞান বা রসায়ন লেখে
-    (যেমন 'empty', 'intersect', 'cuberoot(8)', 'root3/4 a^2', 'H2SO4', '2 pi r', '1/2 mv^2'),
+    (যেমন 'union', 'cap', 'emptyset', 'inf', 'times', 'symmetric_diff', 'sqrt(1-x^2)', 'cuberoot(8)'),
     তবে সেটিকে স্বয়ংক্রিয়ভাবে LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
     """
     t = text.strip()
@@ -1467,11 +1471,13 @@ def _plain_math_to_latex(text: str) -> str:
 
     # প্লেইন ইংরেজি সেট ও গণিত প্রতীক রূপান্তর
     t = re.sub(r"\bplus-minus\b", r"\\pm ", t)
-    t = re.sub(r"\binfinity\b", r"\\infty ", t)
-    t = re.sub(r"\bempty\b", r"\\emptyset ", t)
-    t = re.sub(r"\bintersect\b", r"\\cap ", t)
+    t = re.sub(r"\b(?:infinity|inf)\b", r"\\infty ", t)
+    t = re.sub(r"\b(?:emptyset|empty)\b", r"\\emptyset ", t)
+    t = re.sub(r"\b(?:intersect|cap)\b", r"\\cap ", t)
+    t = re.sub(r"\bunion\b", r"\\cup ", t)
     t = re.sub(r"\bsubset\b", r"\\subset ", t)
-    t = re.sub(r"\bcross\b", r"\\times ", t)
+    t = re.sub(r"\b(?:cross|times)\b", r"\\times ", t)
+    t = re.sub(r"\bsymmetric_diff\b", r"\\triangle ", t)
     t = re.sub(r"\bin\b", r"\\in ", t)
     t = re.sub(r"(?<=[A-Z0-9\)])\s+U\s+(?=[A-Z0-9\(])", r" \\cup ", t)
     t = t.replace("<=", r" \\leq ").replace(">=", r" \\geq ")
@@ -1479,6 +1485,7 @@ def _plain_math_to_latex(text: str) -> str:
     # সেট নোটেশন R, N, Z, Q -> \mathbb{R}, \mathbb{N}, \mathbb{Z}, \mathbb{Q}
     for bb_ch in ("R", "N", "Z", "Q"):
         t = re.sub(rf"(?<=\\in)\s*{bb_ch}\b", rf" \\mathbb{{{bb_ch}}}", t)
+        t = re.sub(rf"(?<=∈)\s*{bb_ch}\b", rf" \\mathbb{{{bb_ch}}}", t)
         t = re.sub(rf"\b{bb_ch}(?=\s*->)", rf"\\mathbb{{{bb_ch}}}", t)
         t = re.sub(rf"(?<=->)\s*{bb_ch}\b", rf" \\mathbb{{{bb_ch}}}", t)
     t = t.replace("->", r" \\to ")
@@ -1510,9 +1517,9 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
     plain_math_re = re.compile(
         r"("
         r"\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
-        r"|\b(?:empty|infinity|plus-minus)\b"
-        r"|\{[^\}]+\b(?:in|subset|intersect|U|R|N|Z|Q)\b[^\}]*\}"
-        r"|[A-Z]\s+(?:U|intersect|subset|cross|\\setminus)\s+[A-Z]"
+        r"|\b(?:emptyset|empty|infinity|inf|plus-minus|union|cap|symmetric_diff)\b"
+        r"|\{[^\}]+(?:\b(?:in|subset|intersect|union|cap|U|R|N|Z|Q)\b|[∈⊂∪∩ℝℕℤℚ\\leq\\geq])[^\}]*\}"
+        r"|[A-Z]\s+(?:U|union|cap|intersect|subset|cross|times|symmetric_diff|\\setminus)\s+[A-Z]"
         r"|(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
         r"|(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)\s*/\s*(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)"
         r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta|gamma|delta|omega|lambda|sigma|mu)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
@@ -1536,7 +1543,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|subset|setminus|in|infty)|\b(?:root|cuberoot|4throot|sqrt|empty|intersect|subset|cross|infinity|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -2521,6 +2528,21 @@ def create_board_exam_paper(
         if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not norm_q["stimulus_diagram_code"]:
             missing_diag_qs.append(to_bn_num(q_serial))
 
+    missing_roman_qs = []
+    for offset, norm_q in enumerate(normalized_batch):
+        q_serial = start_idx + offset
+        opts_str = " ".join(str(x) for x in norm_q["options"])
+        if ("i ও ii" in opts_str or "i, ii ও iii" in opts_str) and not norm_q["roman_statements"]:
+            missing_roman_qs.append(to_bn_num(q_serial))
+
+    if missing_roman_qs:
+        r_list = ", ".join(missing_roman_qs[:6])
+        return (
+            f"ত্রুটি: বহুপদী প্রশ্ন নং ({r_list})-এ অপশন (i ও ii / i, ii ও iii) দেওয়া হলেও "
+            "'roman_statements'-এ i, ii, iii তিনটি বিবৃতি দেওয়া হয়নি। "
+            "প্রতিটি বহুপদী প্রশ্নে অবশ্যই 'roman_statements': ['i. ...', 'ii. ...', 'iii. ...'] দিয়ে আবার কল করো।"
+        )
+
     if missing_diag_qs:
         d_list = ", ".join(missing_diag_qs[:6])
         return (
@@ -2552,6 +2574,18 @@ def create_board_exam_paper(
         state["full_marks"] = str(full_marks).strip()
     else:
         state["full_marks"] = to_bn_num(len(state["questions"]))
+
+    diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
+    subj_and_qs = f"{subject_name} " + " ".join(x.get("question_text", "") for x in state["questions"][:10])
+    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
+    if len(state["questions"]) >= 15 and any(k in subj_and_qs for k in diag_chapters_kw) and diag_count < 4:
+        # Roll back this batch so Gemini adds at least 4 diagram questions and retries cleanly
+        state["questions"] = state["questions"][: start_idx - 1]
+        return (
+            f"ত্রুটি: এই অধ্যায়ে চিত্র/লেখচিত্র থাকা সত্ত্বেও বর্তমানে মাত্র {to_bn_num(diag_count)}টি চিত্রযুক্ত প্রশ্ন দেওয়া হয়েছে। "
+            "কমপক্ষে ৪টি প্রশ্নে (যেমন ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র) অবশ্যই "
+            "'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দিয়ে আবার কল করো।"
+        )
 
     total_now = _render_board_docx_from_state(clean_name, state)
 
@@ -3700,7 +3734,7 @@ agent_instruction = """
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
-- গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'empty', 'intersect', 'cuberoot', 'recurring', 'infinity' বা ব্র্যাকেট ছাড়া '1(1-x)' লিখবে না, এবং প্রতিটি প্রশ্নে প্রয়োজনীয় সব মান ও উদ্দীপক সম্পূর্ণ রাখবে।
+- গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
