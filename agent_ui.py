@@ -3916,12 +3916,31 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_whatsapp = []
         st.session_state.current_tts_bytes = None
 
+        user_req_str = str(display_user_text or "") + " " + (str(payload) if isinstance(payload, str) else "")
+        wants_board_paper = any(
+            kw in user_req_str
+            for kw in ("create_board_exam_paper", "প্রশ্নপত্র", "প্রশ্ন তৈরি", "Word প্রশ্নপত্র", "Word ফাইল", ".docx")
+        ) and any(
+            kw in user_req_str
+            for kw in ("প্রশ্ন", "MCQ", "বহুনির্বাচনি", "কলাম", "create_board_exam_paper", "প্রশ্নপত্র")
+        )
+
         with st.spinner("কাজ চলছে..."):
             reply = ""
             for attempt in range(1, 4):
                 try:
                     response = st.session_state.chat.send_message(final_payload)
-                    reply = response.text
+                    reply = response.text or ""
+                    # যদি ব্যবহারকারী প্রশ্নপত্র তৈরির অনুরোধ করেন কিন্তু মডেল টুল কল না করেই টেক্সট লিখে দেয়, তবে স্বয়ংক্রিয়ভাবে রিট্রাই করা
+                    if wants_board_paper and not st.session_state.current_docx:
+                        enforce_msg = (
+                            "সতর্কতা: তুমি এখনো 'create_board_exam_paper' টুলটি কল করোনি, ফলে কোনো .docx ফাইল তৈরি হয়নি! "
+                            "ফাইল তৈরি হয়েছে বলে মুখে দাবি না করে এখনই প্রকৃতপক্ষে 'create_board_exam_paper' টুল কল করো "
+                            "(প্রশ্ন সংখ্যা ৩০ বা বেশি হলে ১৫টি করে ২ ব্যাচে প্রথমবার append_mode=False এবং পরের বার append_mode=True দিয়ে কল করো)।"
+                        )
+                        retry_resp = st.session_state.chat.send_message(enforce_msg)
+                        if retry_resp and retry_resp.text:
+                            reply = retry_resp.text
                     break
                 except errors.ServerError:
                     if attempt < 3:
