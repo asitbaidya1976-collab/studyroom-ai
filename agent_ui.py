@@ -941,7 +941,10 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
-    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট")
+    # 0.3 (recurring) বা 0.45 (recurring 5) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
+    t = re.sub(r"([0-9০-৯])\s*\(\s*recurring\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
+    t = re.sub(r"\(\s*recurring\s+([0-9০-৯])\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     # ছিন্নভিন্ন পুনঃপুনিক সংখ্যা যেমন 0. dot3 বা 5.23dot4dot5 বা 25.0\dot{3}\dot{7} -> পরিচ্ছন্ন পুনঃপুনিক চিহ্ন বা OMML
     def _fix_dot_decimals(m):
         whole = m.group(0)
@@ -1422,8 +1425,8 @@ def _chem_formula_to_latex(chem_str: str) -> str:
 
 
 def _plain_math_to_latex(text: str) -> str:
-    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, পদার্থবিজ্ঞান বা রসায়ন লেখে
-    (যেমন 'root3/4 a^2', 'H2SO4', 'CaCO3', '10^-3 m', '2 pi r', '1/2 mv^2', 's = ut + 1/2 at^2'),
+    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, সেট, পদার্থবিজ্ঞান বা রসায়ন লেখে
+    (যেমন 'empty', 'intersect', 'cuberoot(8)', 'root3/4 a^2', 'H2SO4', '2 pi r', '1/2 mv^2'),
     তবে সেটিকে স্বয়ংক্রিয়ভাবে LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
     """
     t = text.strip()
@@ -1435,6 +1438,11 @@ def _plain_math_to_latex(text: str) -> str:
     # রসায়নের বিক্রিয়া বা সংকেত শনাক্তকরণ (যেমন H2SO4, CO2, NH3, Ca(OH)2, ->, <=>)
     if "->" in t or "<=>" in t or re.search(r"\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2|Fe2O3|KMnO4|K2Cr2O7)\b", t):
         return _chem_formula_to_latex(t)
+
+    # cuberoot(...), 4throot(...), sqrt(...)
+    t = re.sub(r"\bcuberoot\s*\(([^\)]+)\)", r"\\sqrt[3]{\1}", t)
+    t = re.sub(r"\b4throot\s*\(([^\)]+)\)", r"\\sqrt[4]{\1}", t)
+    t = re.sub(r"\bsqrt\s*\(([^\)]+)\)", r"\\sqrt{\1}", t)
 
     # root(...) -> \sqrt{...}
     while re.search(r"\broot\s*\(", t):
@@ -1457,23 +1465,40 @@ def _plain_math_to_latex(text: str) -> str:
     # root 3 বা root3 -> \sqrt{3}
     t = re.sub(r"\broot\s*([0-9]+|[a-zA-Z])", r"\\sqrt{\1}", t)
 
+    # প্লেইন ইংরেজি সেট ও গণিত প্রতীক রূপান্তর
+    t = re.sub(r"\bplus-minus\b", r"\\pm ", t)
+    t = re.sub(r"\binfinity\b", r"\\infty ", t)
+    t = re.sub(r"\bempty\b", r"\\emptyset ", t)
+    t = re.sub(r"\bintersect\b", r"\\cap ", t)
+    t = re.sub(r"\bsubset\b", r"\\subset ", t)
+    t = re.sub(r"\bcross\b", r"\\times ", t)
+    t = re.sub(r"\bin\b", r"\\in ", t)
+    t = re.sub(r"(?<=[A-Z0-9\)])\s+U\s+(?=[A-Z0-9\(])", r" \\cup ", t)
+    t = t.replace("<=", r" \\leq ").replace(">=", r" \\geq ")
+
+    # সেট নোটেশন R, N, Z, Q -> \mathbb{R}, \mathbb{N}, \mathbb{Z}, \mathbb{Q}
+    for bb_ch in ("R", "N", "Z", "Q"):
+        t = re.sub(rf"(?<=\\in)\s*{bb_ch}\b", rf" \\mathbb{{{bb_ch}}}", t)
+        t = re.sub(rf"\b{bb_ch}(?=\s*->)", rf"\\mathbb{{{bb_ch}}}", t)
+        t = re.sub(rf"(?<=->)\s*{bb_ch}\b", rf" \\mathbb{{{bb_ch}}}", t)
+    t = t.replace("->", r" \\to ")
+
     # pi, theta, alpha, beta, gamma, delta, omega, lambda, sigma, mu, deg
     for sym_word in ("pi", "theta", "alpha", "beta", "gamma", "delta", "omega", "lambda", "sigma", "mu", "rho", "tau"):
         t = re.sub(rf"\b{sym_word}\b", rf"\\{sym_word} ", t)
     t = re.sub(r"\bdeg\b", r"^\\circ ", t)
-    t = t.replace("*", r" \times ")
+    t = t.replace("*", r" \\times ")
 
     # d1, d2, f1, f2, v1, v2, m1, m2 -> d_1, d_2, f_1, f_2
     t = re.sub(r"\b([a-zA-Z])([1-9])\b", r"\1_\2", t)
 
-    # সরল ভগ্নাংশ যেমন 1/2, 3/4, \sqrt{3}/4, b/4, na^2/4, 180/n, 360/n -> rac{num}{den}
+    # সরল ভগ্নাংশ যেমন 1/2, 3/4, \sqrt{3}/4, b/4, na^2/4, 180/n, 360/n -> \frac{num}{den}
     frac_pat = re.compile(
-        r"(\\sqrt\{[^}]+\}|\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)\s*/\s*(\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)"
+        r"(\\sqrt(?:\[[^\]]+\])?\{[^}]+\}|\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)\s*/\s*(\([^\)]+\)|[a-zA-Z0-9_\^\{\}]+)"
     )
     t = frac_pat.sub(r"\\frac{\1}{\2}", t)
 
     return t
-
 
 def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
     """একই বাক্যে বাংলা ও গণিত/পদার্থ/রসায়ন/পরিসংখ্যানের সূত্র মিশে থাকলে
@@ -1484,7 +1509,11 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
 
     plain_math_re = re.compile(
         r"("
-        r"(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
+        r"\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
+        r"|\b(?:empty|infinity|plus-minus)\b"
+        r"|\{[^\}]+\b(?:in|subset|intersect|U|R|N|Z|Q)\b[^\}]*\}"
+        r"|[A-Z]\s+(?:U|intersect|subset|cross|\\setminus)\s+[A-Z]"
+        r"|(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
         r"|(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)\s*/\s*(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)"
         r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta|gamma|delta|omega|lambda|sigma|mu)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
         r"|[a-zA-Z0-9\)]+\^[\-\+]?[0-9a-zA-Z\{\}]+(?:\s*[\+\-\*/]\s*[a-zA-Z0-9_\^\{\}]+)*"
@@ -1507,7 +1536,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots)|\b(?:root|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|subset|setminus|in|infty)|\b(?:root|cuberoot|4throot|sqrt|empty|intersect|subset|cross|infinity|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -2481,12 +2510,24 @@ def create_board_exam_paper(
         normalized_batch.append(norm_q)
 
     missing_stim_qs = []
+    missing_diag_qs = []
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         qt = norm_q["question_text"]
-        has_stim = bool(norm_q["stimulus_text"] or norm_q["stimulus_table"] or norm_q["stimulus_diagram_code"])
+        stx = norm_q["stimulus_text"]
+        has_stim = bool(stx or norm_q["stimulus_table"] or norm_q["stimulus_diagram_code"])
         if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
             missing_stim_qs.append(to_bn_num(q_serial))
+        if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not norm_q["stimulus_diagram_code"]:
+            missing_diag_qs.append(to_bn_num(q_serial))
+
+    if missing_diag_qs:
+        d_list = ", ".join(missing_diag_qs[:6])
+        return (
+            f"ত্রুটি: প্রশ্ন নং ({d_list})-এ চিত্র/তীরচিত্র/ভেনচিত্র/লেখচিত্রের কথা উল্লেখ থাকলেও "
+            "'stimulus_diagram_code'-এ Python matplotlib কোড দেওয়া হয়নি। "
+            "প্রতিটি চিত্রযুক্ত প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ নির্ভুল matplotlib কোড দিয়ে আবার কল করো।"
+        )
 
     if incomplete_qs or missing_stim_qs:
         err_parts = []
@@ -3659,7 +3700,7 @@ agent_instruction = """
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
-- গাণিতিক প্রতীক, সূত্র, ভগ্নাংশ, বর্গমূল, কোণ ও ঘাত লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\\frac{\\sqrt{3}}{4}a^2$, $\\frac{b}{4}\\sqrt{4a^2-b^2}$, $2\\pi r$, $\\pi r^2$, $s = \\frac{\\pi r \\theta}{180}$, $6\\sqrt{3}$)। কখনোই 'root3', 'pi', 'theta' বা '1/2' সাধারণ ইংরেজি অক্ষরে লিখবে না।
+- গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'empty', 'intersect', 'cuberoot', 'recurring', 'infinity' বা ব্র্যাকেট ছাড়া '1(1-x)' লিখবে না, এবং প্রতিটি প্রশ্নে প্রয়োজনীয় সব মান ও উদ্দীপক সম্পূর্ণ রাখবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
