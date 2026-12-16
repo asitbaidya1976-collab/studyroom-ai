@@ -420,18 +420,33 @@ def _detect_chapters_from_text_pages(pages_list: list[str]) -> list[dict]:
     if not raw_hits:
         return []
 
-    by_chapter: dict[int, dict] = {}
+    # প্রতিটি অধ্যায়ের হিট-পৃষ্ঠাগুলোকে একটানা অংশে (run) ভাগ করে
+    # শেষ একটানা অংশের প্রথম পৃষ্ঠাকে শুরু ধরা হয়। এতে সূচিপত্রের আলাদা পৃষ্ঠা
+    # বাদ যায় এবং প্রতি পৃষ্ঠার শিরোনামে অধ্যায়ের নাম থাকলেও শুরুর পৃষ্ঠা ঠিক আসে।
+    pages_by_chapter: dict[int, list[dict]] = {}
     for hit in raw_hits:
-        cnum = hit["chapter_num"]
-        if cnum not in by_chapter or hit["page"] > by_chapter[cnum]["start_page"]:
-            label = BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}")
-            by_chapter[cnum] = {
-                "chapter_num": cnum,
-                "label": label,
-                "title": hit["title"],
-                "start_page": hit["page"],
-                "end_page": total_pages,
-            }
+        pages_by_chapter.setdefault(hit["chapter_num"], []).append(hit)
+
+    by_chapter: dict[int, dict] = {}
+    for cnum, hits in pages_by_chapter.items():
+        hits = sorted(hits, key=lambda h: h["page"])
+        run_start = 0
+        for i in range(1, len(hits)):
+            if hits[i]["page"] - hits[i - 1]["page"] > 1:
+                run_start = i
+        first_hit = hits[run_start]
+        # একই পৃষ্ঠার পুরোনো হিটে শিরোনাম থাকলে সেটি ব্যবহার করা হয়
+        title = first_hit["title"] or next(
+            (h["title"] for h in hits[run_start:] if h["title"]), ""
+        )
+        label = BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}")
+        by_chapter[cnum] = {
+            "chapter_num": cnum,
+            "label": label,
+            "title": title,
+            "start_page": first_hit["page"],
+            "end_page": total_pages,
+        }
 
     sorted_chapters = sorted(by_chapter.values(), key=lambda x: x["start_page"])
     for idx in range(len(sorted_chapters) - 1):
@@ -1426,8 +1441,8 @@ def _chem_formula_to_latex(chem_str: str) -> str:
     সঠিক LaTeX সাবস্ক্রিপ্ট ও সুপারস্ক্রিপ্টে রূপান্তর করে।
     """
     t = chem_str.strip()
-    t = t.replace("<=>", " \rightleftharpoons ").replace("<->", " \rightleftharpoons ")
-    t = t.replace("->", " \rightarrow ").replace("<-", " \leftarrow ")
+    t = t.replace("<=>", r" \rightleftharpoons ").replace("<->", r" \rightleftharpoons ")
+    t = t.replace("->", r" \rightarrow ").replace("<-", r" \leftarrow ")
     # আয়ন চার্জ যেমন ^{2+}, ^2+, ^-, ^+
     t = re.sub(r"([A-Za-z0-9\)])\^([2-9]?[+-])", r"\1^{\2}", t)
     # রাসায়নিক সংকেতের পরমাণু সংখ্যা (যেমন H2O -> H_{2}O, CO3 -> CO_{3}), তবে সহগ (2NaOH) নয়
@@ -1436,7 +1451,7 @@ def _chem_formula_to_latex(chem_str: str) -> str:
 
 
 def _plain_math_to_latex(text: str) -> str:
-    """মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, সেট, পদার্থবিজ্ঞান বা রসায়ন লেখে
+    r"""মডেল যদি $...$ বা \frac/\sqrt ছাড়া সাধারণ ইংরেজি অক্ষরে গণিত, সেট, পদার্থবিজ্ঞান বা রসায়ন লেখে
     (যেমন 'union', 'cap', 'emptyset', 'inf', 'times', 'symmetric_diff', 'sqrt(1-x^2)', 'cuberoot(8)'),
     তবে সেটিকে স্বয়ংক্রিয়ভাবে LaTeX-এ রূপান্তর করে যাতে Word-এর আসল নেটিভ OMML Equation তৈরি হয়।
     """
@@ -1514,6 +1529,18 @@ def _plain_math_to_latex(text: str) -> str:
 
     return t
 
+def _looks_like_english_prose(text: str) -> bool:
+    """ইংরেজি বাক্য (যেমন 'Which theory is used in economics?') কিনা তা বোঝে,
+    যাতে পুরো বাক্য ভুল করে সমীকরণ না হয়।"""
+    stripped = re.sub(
+        r"\\[a-zA-Z]+|\b(?:cuberoot|4throot|sqrt|emptyset|symmetric_diff|plus-minus)\b",
+        " ",
+        text,
+    )
+    words = re.findall(r"\b[A-Za-z]{3,}\b", stripped)
+    return len(words) >= 3
+
+
 def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
     """একই বাক্যে বাংলা ও গণিত/পদার্থ/রসায়ন/পরিসংখ্যানের সূত্র মিশে থাকলে
     গাণিতিক ও বৈজ্ঞানিক অংশগুলো আলাদা করে OMML ইকুয়েশনের জন্য চিহ্নিত করে।
@@ -1524,7 +1551,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
     plain_math_re = re.compile(
         r"("
         r"\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
-        r"|\b(?:emptyset|empty|infinity|inf|plus-minus|union|cap|symmetric_diff)\b"
+        r"|\b(?:emptyset|plus-minus|symmetric_diff)\b"
         r"|\{[^\}]+(?:\b(?:in|subset|intersect|union|cap|U|R|N|Z|Q)\b|[∈⊂∪∩ℝℕℤℚ\\leq\\geq])[^\}]*\}"
         r"|[A-Z]\s+(?:U|union|cap|intersect|subset|cross|times|symmetric_diff|\\setminus)\s+[A-Z]"
         r"|(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
@@ -1550,14 +1577,25 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:cuberoot|4throot|emptyset|symmetric_diff|plus-minus|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|\b(?:cuberoot|4throot|sqrt)\s*\(|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
-            if has_math:
+            if has_math and not _looks_like_english_prose(seg):
                 result.append((True, _plain_math_to_latex(seg)))
-            else:
+                continue
+            if not has_math:
                 result.append((False, seg))
+                continue
+            # ইংরেজি বাক্যের ভেতরে সূত্র: শুধু সূত্রের অংশটুকু সমীকরণ হবে
+            pos = 0
+            for m in plain_math_re.finditer(seg):
+                if m.start() > pos:
+                    result.append((False, seg[pos : m.start()]))
+                result.append((True, _plain_math_to_latex(m.group(0).strip())))
+                pos = m.end()
+            if pos < len(seg):
+                result.append((False, seg[pos:]))
             continue
 
         pos = 0
@@ -1634,11 +1672,18 @@ def _extract_en_numbers(text: str) -> list[str]:
     return re.findall(r"\d+(?:\.\d+)?", norm)
 
 
+# স্বয়ংক্রিয় চিত্র কিছু শব্দ দেখে অনুমানের মান বসায় (যেমন "বল" শব্দ "বলা হয়"-তেও মিলে যায়),
+# তাই ভুল চিত্রের ঝুঁকি এড়াতে ডিফল্টে বন্ধ। কেবল মডেলের দেওয়া 'stimulus_diagram_code' আঁকা হবে।
+AUTO_DIAGRAMS_ENABLED = False
+
+
 def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> bool:
     """প্রশ্নে 'চিত্রে' উল্লেখ থাকলে বা পদার্থবিজ্ঞান (বর্তনী, তরঙ্গ, লেন্স, বেগ-সময় লেখচিত্র),
     রসায়ন (পরমাণু মডেল, শক্তি স্তর, টাইট্রেশন বক্ররেখা), পরিসংখ্যান (আয়তলেখ, গণসংখ্যা বহুভুজ, অজিভ রেখা),
     অর্থনীতি (DD'/SS', PPC, TU/MU) ও জ্যামিতির চিত্র থাকলে স্বয়ংক্রিয়ভাবে সঠিক চিত্র আঁকে।
     """
+    if not AUTO_DIAGRAMS_ENABLED:
+        return False
     combined = unicodedata.normalize(
         "NFC",
         f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
@@ -2844,6 +2889,7 @@ def batch_evaluate_omr_sheets(
 
     # ধাপ ২: ২০–৪০+ OMR খাতা ৫টি করে ব্যাচে প্রসেস করা (যাতে একটিও বাদ না পড়ে ও টোকেন না ভাঙে)
     all_student_results: list[dict] = []
+    failed_sheets: list[str] = []  # যেসব খাতার ফল পাওয়া যায়নি তাদের নাম
     batch_size = 5
     total_sheets = len(omr_sheets_to_grade)
 
@@ -2873,6 +2919,7 @@ def batch_evaluate_omr_sheets(
         )
         parts.append(grade_prompt)
 
+        batch_done = False
         for attempt in range(1, 3):
             try:
                 res = client.models.generate_content(
@@ -2883,17 +2930,40 @@ def batch_evaluate_omr_sheets(
                 jm = re.search(r"\[.*\]", res.text or "", re.DOTALL)
                 if jm:
                     batch_records = json.loads(jm.group(0))
+                    if not isinstance(batch_records, list):
+                        raise ValueError("JSON অ্যারে পাওয়া যায়নি")
+                    got = 0
                     for r_i, rec in enumerate(batch_records):
-                        if r_i < len(batch):
+                        if r_i < len(batch) and isinstance(rec, dict):
                             rec["source_ref"] = batch[r_i]["label"]
-                        all_student_results.append(rec)
-                break
+                            all_student_results.append(rec)
+                            got += 1
+                    # মডেল কম রেকর্ড ফেরত দিলে বাদ পড়া খাতাগুলো চিহ্নিত করা
+                    for missed in batch[got:]:
+                        failed_sheets.append(missed["label"])
+                    batch_done = True
+                    break
             except Exception:
-                if attempt < 2:
-                    time.sleep(2)
+                pass
+            if attempt < 2:
+                time.sleep(2)
+        if not batch_done:
+            failed_sheets.extend(item["label"] for item in batch)
+
+    failed_note = ""
+    if failed_sheets:
+        failed_list = "\n".join(f"- {name}" for name in failed_sheets)
+        failed_note = (
+            f"\n\n⚠️ **সতর্কতা:** {to_bn_num(len(failed_sheets))}টি খাতার ফল পাওয়া যায়নি, "
+            "তাই এগুলো ফলাফল ও Excel ফাইলে নেই। ছবি পরিষ্কার করে এই ফাইলগুলো আবার "
+            f"আপলোড করে চালান:\n{failed_list}"
+        )
 
     if not all_student_results:
-        return "OMR খাতাগুলো থেকে ফলাফল পার্স করা সম্ভব হয়নি। ছবির মান যাচাই করে আবার চেষ্টা করুন।"
+        return (
+            "OMR খাতাগুলো থেকে ফলাফল পার্স করা সম্ভব হয়নি। ছবির মান যাচাই করে আবার চেষ্টা করুন।"
+            + failed_note
+        )
 
     # ধাপ ৩: Excel রেজাল্ট শিট তৈরি ও সংরক্ষণ
     saved_xlsx = _build_omr_result_excel(
@@ -2938,7 +3008,7 @@ def batch_evaluate_omr_sheets(
         )
 
     md_lines.append(f"\n📥 সম্পূর্ণ মেধাতালিকা ও ভুল প্রশ্নের বিবরণসহ **`{saved_xlsx}`** ফাইলটি নিচে ডাউনলোড করুন।")
-    return "\n".join(md_lines)
+    return "\n".join(md_lines) + failed_note
 
 
 def list_pdf_chapters(filename: str = "") -> str:
@@ -3714,7 +3784,7 @@ def search_live_web(query: str) -> str:
                 time.sleep(2)
             else:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
-agent_instruction = """
+agent_instruction = r"""
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
