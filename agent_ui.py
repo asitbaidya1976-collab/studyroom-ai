@@ -4037,6 +4037,10 @@ def run_agent_turn(payload, display_user_text: str):
                         )
                     break
 
+            # ব্যবহারকারীর বার্তা ছোট হলে ("কর", "হ্যাঁ") কীওয়ার্ড মেলে না; তাই উত্তরে .docx-এর দাবি থাকলেও যাচাই চালানো
+            if send_succeeded and not wants_board_paper and ".docx" in reply:
+                wants_board_paper = True
+
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে নিরাপদে একবার এনফোর্স কল করা
             if send_succeeded and wants_board_paper and not st.session_state.current_docx:
                 enforce_msg = (
