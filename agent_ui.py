@@ -13,7 +13,10 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
-import edge_tts
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -605,11 +608,15 @@ def clean_text_for_speech(raw_text: str) -> str:
 
 
 async def _synthesize_edge_tts(text: str, voice: str, out_path: str):
+    if edge_tts is None:
+        return
     communicate = edge_tts.Communicate(text, voice)
     await communicate.save(out_path)
 
 
 def generate_voice_reply(text: str, voice: str) -> bytes | None:
+    if edge_tts is None:
+        return None
     clean_txt = clean_text_for_speech(text)
     if not clean_txt:
         return None
@@ -3091,7 +3098,7 @@ def read_pdf_pages(
         f"ফাইল: {doc_name} | মোট পৃষ্ঠা: {total} | "
         f"পঠিত অংশ: পৃষ্ঠা {s_page} থেকে {e_page}\n\n"
     )
-    return (header + "\n\n".join(extracted_blocks))[:45000]
+    return (header + "\n\n".join(extracted_blocks))[:22000]
 
 
 def search_pdf_topic(keyword: str, filename: str = "") -> str:
@@ -3927,28 +3934,20 @@ def run_agent_turn(payload, display_user_text: str):
 
         with st.spinner("কাজ চলছে..."):
             reply = ""
-            for attempt in range(1, 4):
+            send_succeeded = False
+            for attempt in range(1, 5):
                 try:
                     response = st.session_state.chat.send_message(final_payload)
                     reply = response.text or ""
-                    # যদি ব্যবহারকারী প্রশ্নপত্র তৈরির অনুরোধ করেন কিন্তু মডেল টুল কল না করেই টেক্সট লিখে দেয়, তবে স্বয়ংক্রিয়ভাবে রিট্রাই করা
-                    if wants_board_paper and not st.session_state.current_docx:
-                        enforce_msg = (
-                            "সতর্কতা: তুমি এখনো 'create_board_exam_paper' টুলটি কল করোনি, ফলে কোনো .docx ফাইল তৈরি হয়নি! "
-                            "ফাইল তৈরি হয়েছে বলে মুখে দাবি না করে এখনই প্রকৃতপক্ষে 'create_board_exam_paper' টুল কল করো "
-                            "(প্রশ্ন সংখ্যা ৩০ বা বেশি হলে ১৫টি করে ২ ব্যাচে প্রথমবার append_mode=False এবং পরের বার append_mode=True দিয়ে কল করো)।"
-                        )
-                        retry_resp = st.session_state.chat.send_message(enforce_msg)
-                        if retry_resp and retry_resp.text:
-                            reply = retry_resp.text
+                    send_succeeded = True
                     break
                 except errors.ServerError:
-                    if attempt < 3:
-                        time.sleep(2)
+                    if attempt < 4:
+                        time.sleep(2 * attempt)
                     else:
                         reply = (
-                            "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে। "
-                            "কয়েক সেকেন্ড পর আবার চেষ্টা করুন।"
+                            "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে (503)। "
+                            "একবারেই পুরো বই না পড়ে ১৫টি করে প্রশ্ন চাইলে বা কয়েক সেকেন্ড পর আবার চেষ্টা করলে দ্রুত কাজ হবে।"
                         )
                 except errors.ClientError as e:
                     err_str = str(e)
@@ -3966,6 +3965,31 @@ def run_agent_turn(payload, display_user_text: str):
                             "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
                             "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                         )
+                    break
+
+            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে নিরাপদে একবার এনফোর্স কল করা
+            if send_succeeded and wants_board_paper and not st.session_state.current_docx:
+                enforce_msg = (
+                    "সতর্কতা: তুমি এখনো 'create_board_exam_paper' টুলটি কল করোনি, ফলে কোনো .docx ফাইল তৈরি হয়নি! "
+                    "ফাইল তৈরি হয়েছে বলে মুখে দাবি না করে এখনই প্রকৃতপক্ষে 'create_board_exam_paper' টুল কল করো "
+                    "(প্রশ্ন সংখ্যা ৩০ হলে ১৫টি করে ২ ব্যাচে প্রথমবার append_mode=False এবং পরের বার append_mode=True দিয়ে কল করো)।"
+                )
+                for r_att in range(1, 3):
+                    try:
+                        time.sleep(1.5)
+                        retry_resp = st.session_state.chat.send_message(enforce_msg)
+                        if retry_resp and retry_resp.text:
+                            reply = retry_resp.text
+                        break
+                    except (errors.ServerError, errors.ClientError):
+                        if r_att < 2:
+                            time.sleep(3)
+                        else:
+                            if not st.session_state.current_docx:
+                                reply = (
+                                    "⚠️ সার্ভার ব্যস্ত থাকায় প্রশ্নপত্রের .docx ফাইল তৈরির ধাপটি সম্পন্ন হয়নি। "
+                                    "আবার 'প্রশ্নপত্র তৈরি করুন' চাপুন (এখন অধ্যায়টি ইতিমধ্যে পড়া থাকায় দ্রুত তৈরি হবে)।"
+                                )
 
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
