@@ -4061,6 +4061,14 @@ def run_agent_turn(payload, display_user_text: str):
                                     "আবার 'প্রশ্নপত্র তৈরি করুন' চাপুন (এখন অধ্যায়টি ইতিমধ্যে পড়া থাকায় দ্রুত তৈরি হবে)।"
                                 )
 
+        # ভুয়া সফলতার বার্তা প্রতিরোধ: টুল না চললে মডেলের "ফাইল তৈরি হয়েছে" দাবি বাতিল করা
+        if send_succeeded and wants_board_paper and not st.session_state.current_docx:
+            reply = (
+                "⚠️ প্রশ্নপত্রের Word (.docx) ফাইলটি আসলে তৈরি হয়নি — টুলটি সফলভাবে চলেনি। "
+                "অনুগ্রহ করে সাইডবার থেকে ১৫টি প্রশ্ন নিয়ে আবার চেষ্টা করুন, "
+                "অথবা 'নতুন সেশন শুরু করুন' চেপে পুনরায় অনুরোধ করুন।"
+            )
+
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
         created_docx = list(st.session_state.current_docx)
