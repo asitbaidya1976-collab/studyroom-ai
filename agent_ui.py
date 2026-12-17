@@ -2090,6 +2090,7 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         if cand is not None and str(cand).strip():
             q_text = str(cand).strip()
             break
+    q_text = q_text.replace("\\n", "\n")
     q_text = _fix_bangla_glitches(re.sub(r"^[০-৯0-9]+[\.\)]\s*", "", q_text).strip())
 
     stim_title = _fix_bangla_glitches(str(q.get("stimulus_title") or q.get("context_title") or "").strip())
@@ -2099,10 +2100,21 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
     romans = q.get("roman_statements") or q.get("statements") or []
     if isinstance(romans, str):
-        romans = [_fix_bangla_glitches(ln.strip()) for ln in romans.splitlines() if ln.strip()]
+        romans = [_fix_bangla_glitches(ln.strip()) for ln in romans.replace("\\n", "\n").splitlines() if ln.strip()]
     elif isinstance(romans, list):
-        romans = [_fix_bangla_glitches(str(ln).strip()) for ln in romans if str(ln).strip()]
+        romans = [_fix_bangla_glitches(str(ln).replace("\\n", " ").strip()) for ln in romans if str(ln).strip()]
     roman_prompt = _fix_bangla_glitches(str(q.get("roman_prompt") or "").strip())
+
+    # যদি question_text-এর ভেতরেই i., ii., iii. ঢুকে থাকে, তবে তা আলাদা করে ডাবল প্রিন্ট বন্ধ করা
+    if romans:
+        q_text = re.split(r"(?:\n|\s+)(?:i\.|\(i\))\s+", q_text, maxsplit=1)[0].strip()
+    elif re.search(r"(?:\n|\s)i\.\s+.+(?:\n|\s)ii\.\s+", q_text, re.DOTALL):
+        parts_r = re.split(r"\n+", q_text)
+        extracted_romans = [p.strip() for p in parts_r if re.match(r"^(?:i|ii|iii)[\.\)]\s*", p.strip())]
+        non_romans = [p.strip() for p in parts_r if p.strip() and not re.match(r"^(?:i|ii|iii)[\.\)]\s*", p.strip())]
+        if extracted_romans:
+            romans = extracted_romans
+            q_text = " ".join(non_romans).strip()
 
     raw_opts = q.get("options") or q.get("choices") or q.get("opts")
     opt_labels_bn = ["ক", "খ", "গ", "ঘ"]
@@ -2575,12 +2587,10 @@ def create_board_exam_paper(
         )
 
     state["questions"].extend(normalized_batch)
-    if full_marks and str(full_marks).strip():
-        state["full_marks"] = str(full_marks).strip()
-    else:
-        state["full_marks"] = to_bn_num(len(state["questions"]))
+    # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
+    state["full_marks"] = to_bn_num(len(state["questions"]))
 
-    diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
+    diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পদার্থের অবস্থা", "গলনাঙ্ক", "স্ফুটনাঙ্ক", "ব্যাপন", "রসায়ন", "রসায়ন", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
     subj_and_qs = f"{subject_name} " + " ".join(x.get("question_text", "") for x in state["questions"][:10])
     diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
     if len(state["questions"]) >= 15 and any(k in subj_and_qs for k in diag_chapters_kw) and diag_count < 4:
@@ -3726,7 +3736,8 @@ agent_instruction = """
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
-  ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
+  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **সর্বোচ্চ ৩ থেকে ৫টি** দেবে—এর বেশি নয়। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
+  ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) চিত্রযুক্ত প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
@@ -4228,7 +4239,7 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। "
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) ও উদ্দীপক ছক/সারণি রাখবে। "
                 f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
                 f"তবে **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে; আর অধ্যায়ে চিত্র না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
@@ -4244,6 +4255,50 @@ with st.sidebar:
                 auto_prompt,
                 short_badge,
             )
+            st.rerun()
+
+    # --- StudyRoom প্রশ্নব্যাংক (API / ফিল্টার প্যানেল) ---
+    st.divider()
+    with st.expander("**📚 StudyRoom প্রশ্নব্যাংক**", expanded=False):
+        with st.form("studyroom_qbank_form"):
+            qb_class = st.selectbox(
+                "শ্রেণি / স্তর",
+                options=["নবম-দশম (SSC)", "একাদশ-দ্বাদশ (HSC)", "বিশ্ববিদ্যালয় ভর্তি", "বিসিএস ও চাকরি"],
+            )
+            qb_subject = st.text_input(
+                "বিষয়",
+                value="",
+                placeholder="যেমন: রসায়ন, উচ্চতর গণিত, অর্থনীতি",
+            )
+            qb_chapter = st.text_input(
+                "অধ্যায় / টপিক",
+                value="",
+                placeholder="যেমন: ২য় অধ্যায় (পদার্থের অবস্থা)",
+            )
+            qb_count = st.number_input(
+                "প্রশ্ন সংখ্যা",
+                min_value=5,
+                max_value=100,
+                value=25,
+                step=5,
+            )
+            qb_submit = st.form_submit_button(
+                "🔎 প্রশ্নব্যাংক থেকে প্রশ্ন তৈরি করুন",
+                type="primary",
+                use_container_width=True,
+            )
+        if qb_submit:
+            q_s = qb_subject.strip() or "সাধারণ বিষয়"
+            q_c = qb_chapter.strip() or "নির্বাচিত অধ্যায়"
+            q_n = int(qb_count)
+            qb_prompt = (
+                f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
+                f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
+                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন এবং অধ্যায়ে চিত্র থাকলে কমপক্ষে ৪টি চিত্রযুক্ত প্রশ্নসহ) "
+                f"এবং `create_board_exam_paper` টুল দিয়ে Word (.docx) প্রশ্নপত্র তৈরি করো।"
+            )
+            qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
+            st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
             st.rerun()
 
     # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
