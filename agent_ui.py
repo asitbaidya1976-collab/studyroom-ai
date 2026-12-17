@@ -4151,7 +4151,7 @@ def run_agent_turn(payload, display_user_text: str):
             for kw in ("প্রশ্ন", "MCQ", "বহুনির্বাচনি", "কলাম", "create_board_exam_paper", "প্রশ্নপত্র")
         )
 
-        with st.spinner("কাজ চলছে..."):
+        with st.spinner("দয়া করে অপেক্ষা করুন, আপনার কাজ করা হচ্ছে..."):
             reply = ""
             send_succeeded = False
             for attempt in range(1, 5):
@@ -4328,6 +4328,97 @@ def run_agent_turn(payload, display_user_text: str):
 
 
 # --- বাম পাশের সাইডবার ---
+# --- সাইডবার: StudyRoom প্রশ্নব্যাংক থেকে সরাসরি প্রশ্ন আনার সহায়ক ফাংশন ---
+
+def _sr_call(params: dict):
+    """StudyRoom /fetch কল করে (rows, error) ফেরত দেয়।"""
+    raw = _studyroom_request("GET", "fetch", params=params)
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return None, raw[:400]
+    if obj.get("status") != "success":
+        return None, str(obj.get("message") or raw[:400])
+    return (obj.get("data") or []), ""
+
+
+def _sr_call_bank(params: dict, bank_title: str):
+    """ব্যাংকের নাম হুবহু না মিললে বন্ধনীর আগের অংশ দিয়ে আবার চেষ্টা করে।"""
+    rows, err = _sr_call({**params, "bank_name": bank_title})
+    short = bank_title.split("(")[0].strip()
+    if rows is None and short and short != bank_title:
+        rows, err = _sr_call({**params, "bank_name": short})
+    return rows, err
+
+
+def _sr_clean(s) -> str:
+    s = re.sub(r"<img[^>]*>", " [চিত্র] ", str(s or ""), flags=re.IGNORECASE)
+    return _strip_html(s)
+
+
+def _sr_stim_text(s) -> str:
+    if not s:
+        return ""
+    if isinstance(s, dict):
+        s = (
+            s.get("text") or s.get("body") or s.get("content")
+            or " ".join(str(v) for v in s.values() if isinstance(v, (str, int)))
+        )
+    return _sr_clean(s)
+
+
+def _sr_format_questions(rows) -> str:
+    """আনা প্রশ্নগুলো পড়ার উপযোগী মার্কডাউনে সাজায়।"""
+    bn = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+    out = []
+    for n, q in enumerate(rows, 1):
+        stim = _sr_stim_text(q.get("stimulus"))
+        head = f"**{str(n).translate(bn)}.** "
+        if stim:
+            head += f"_(উদ্দীপক: {stim})_ "
+        body = head + _sr_clean(q.get("question_text"))
+        opts = (
+            f"ক) {_sr_clean(q.get('option_a'))}　খ) {_sr_clean(q.get('option_b'))}　"
+            f"গ) {_sr_clean(q.get('option_c'))}　ঘ) {_sr_clean(q.get('option_d'))}"
+        )
+        corr = {"A": "ক", "B": "খ", "C": "গ", "D": "ঘ"}.get(str(q.get("correct_option") or "").upper(), "?")
+        tail = f"✅ সঠিক উত্তর: **{corr}**"
+        exp = _sr_clean(q.get("explanation"))
+        if exp:
+            tail += f" — {exp}"
+        out.append(f"{body}\n\n{opts}\n\n{tail}")
+    return "\n\n---\n\n".join(out)
+
+
+def _sr_questions_xlsx(rows) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Questions"
+    ws.append(["#", "ID", "Topic ID", "Question", "A", "B", "C", "D", "Correct", "Explanation", "Difficulty"])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for n, q in enumerate(rows, 1):
+        question = _sr_clean(q.get("question_text"))
+        stim = _sr_stim_text(q.get("stimulus"))
+        if stim:
+            question = f"[উদ্দীপক] {stim}\n{question}"
+        ws.append([
+            n, q.get("id"), q.get("topic_id"), question,
+            _sr_clean(q.get("option_a")), _sr_clean(q.get("option_b")),
+            _sr_clean(q.get("option_c")), _sr_clean(q.get("option_d")),
+            str(q.get("correct_option") or "").upper(), _sr_clean(q.get("explanation")),
+            q.get("difficulty") or "",
+        ])
+    for col, w in zip("ABCDEFGHIJK", (5, 9, 9, 60, 25, 25, 25, 25, 9, 40, 11)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
 with st.sidebar:
     st.markdown('<div class="sr-sb-title">🔊 ভয়েস রিডার সেটিংস</div>', unsafe_allow_html=True)
     voice_choice = st.selectbox(
@@ -4494,6 +4585,105 @@ with st.sidebar:
                 short_badge,
             )
             st.rerun()
+
+    # --- StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনার প্যানেল ---
+    st.divider()
+    with st.expander("**🗄️ StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনুন**", expanded=False):
+        if st.button("🔄 ব্যাংক তালিকা লোড করুন", key="sr_load_banks", use_container_width=True):
+            _rows, _err = _sr_call({"resource": "banks", "limit": 50})
+            if _rows is None:
+                st.error(_err)
+            else:
+                st.session_state["sr_banks"] = _rows
+                st.session_state.pop("sr_topics", None)
+                st.session_state.pop("sr_questions", None)
+
+        _banks = st.session_state.get("sr_banks") or []
+        if _banks:
+            _bank_titles = [str(b.get("title", "")) for b in _banks]
+            _sel_bank = st.selectbox("ব্যাংক", _bank_titles, key="sr_bank_sel")
+            _topic_q = st.text_input("টপিকের নাম (আংশিক)", key="sr_topic_q", placeholder="যেমন: অর্থনীতি")
+            if st.button("🔎 টপিক খুঁজুন", key="sr_find_topics", use_container_width=True):
+                _rows, _err = _sr_call_bank(
+                    {"resource": "topics", "topic_name": _topic_q, "limit": 50}, _sel_bank
+                )
+                if _rows is None:
+                    st.error(_err)
+                elif not _rows:
+                    st.warning("কোনো টপিক পাওয়া যায়নি।")
+                else:
+                    st.session_state["sr_topics"] = _rows
+                    st.session_state.pop("sr_questions", None)
+
+            _topics = st.session_state.get("sr_topics") or []
+            if _topics:
+                _labels = [f"{t.get('path') or t.get('title')} (#{t.get('id')})" for t in _topics]
+                _sel_label = st.selectbox("টপিক", _labels, key="sr_topic_sel")
+                _sel_topic = _topics[_labels.index(_sel_label)] if _sel_label in _labels else _topics[0]
+                _kw = st.text_input("কীওয়ার্ড (ঐচ্ছিক)", key="sr_kw")
+                _c1, _c2 = st.columns(2)
+                _lim = _c1.number_input("প্রশ্ন সংখ্যা", min_value=1, max_value=50, value=20, key="sr_limit")
+                _pg = _c2.number_input("পৃষ্ঠা", min_value=1, max_value=999, value=1, key="sr_page")
+                if st.button("📥 প্রশ্ন আনুন", key="sr_fetch_q", type="primary", use_container_width=True):
+                    _rows, _err = _sr_call_bank(
+                        {
+                            "resource": "questions",
+                            "topic_id": _sel_topic.get("id"),
+                            "keyword": _kw,
+                            "limit": int(_lim),
+                            "page": int(_pg),
+                        },
+                        _sel_bank,
+                    )
+                    if _rows is None:
+                        st.error(_err)
+                    elif not _rows:
+                        st.warning("এই টপিকে কোনো প্রশ্ন পাওয়া যায়নি।")
+                    else:
+                        st.session_state["sr_questions"] = _rows
+                        st.session_state["sr_questions_label"] = (
+                            f"{_sel_bank} › {_sel_topic.get('path') or _sel_topic.get('title')}"
+                        )
+
+        _qs = st.session_state.get("sr_questions") or []
+        if _qs:
+            _qlabel = st.session_state.get("sr_questions_label", "StudyRoom")
+            st.success(f"{len(_qs)}টি প্রশ্ন আনা হয়েছে")
+            st.download_button(
+                "📊 Excel ডাউনলোড করুন",
+                data=_sr_questions_xlsx(_qs),
+                file_name="StudyRoom_Questions.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="sr_dl_xlsx",
+            )
+            if st.button("💬 চ্যাটে দেখান", key="sr_show_chat", use_container_width=True):
+                st.session_state.messages.append(
+                    {"role": "user", "content": f"🗄️ StudyRoom প্রশ্নব্যাংক: {_qlabel} ({len(_qs)}টি প্রশ্ন)"}
+                )
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": _sr_format_questions(_qs),
+                        "tools": [f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: {len(_qs)}টি প্রশ্ন আনা হয়েছে"],
+                    }
+                )
+                st.rerun()
+            _task = st.text_input(
+                "এই প্রশ্নগুলো দিয়ে এজেন্টকে কী করাবেন?",
+                key="sr_task",
+                placeholder="যেমন: এগুলোর ধাঁচে ১০টি নতুন প্রশ্ন বানাও",
+            )
+            if st.button("🤖 এজেন্টকে পাঠান", key="sr_send_agent", use_container_width=True):
+                if _task.strip():
+                    st.session_state["pending_sidebar_prompt"] = (
+                        f"{_task.strip()}\n\nStudyRoom প্রশ্নব্যাংক থেকে আনা প্রশ্ন ({_qlabel}):\n"
+                        f"{_sr_format_questions(_qs)[:9000]}",
+                        f"🗄️ StudyRoom প্রশ্নব্যাংকের {len(_qs)}টি প্রশ্ন নিয়ে: {_task.strip()}",
+                    )
+                    st.rerun()
+                else:
+                    st.warning("আগে লিখুন এজেন্টকে কী করাতে চান।")
 
     # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
     st.divider()
