@@ -4127,7 +4127,7 @@ with st.sidebar:
 
     # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
     st.divider()
-    with st.expander("**📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি**", expanded=True):
+    with st.expander("**📝 ১-ক্লিক প্রশ্নপত্র তৈরি**", expanded=False):
         with st.form("one_click_board_paper_form"):
             sb_school = st.text_input(
                 "প্রতিষ্ঠানের নাম",
@@ -4294,8 +4294,8 @@ with st.sidebar:
             qb_prompt = (
                 f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
                 f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
-                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন এবং অধ্যায়ে চিত্র থাকলে কমপক্ষে ৪টি চিত্রযুক্ত প্রশ্নসহ) "
-                f"এবং `create_board_exam_paper` টুল দিয়ে Word (.docx) প্রশ্নপত্র তৈরি করো।"
+                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন রাখবে; অধ্যায়ে চিত্র/লেখচিত্র থাকলেই কেবল চিত্র দেবে)। "
+                f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
             )
             qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
             st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
@@ -4410,7 +4410,7 @@ with st.sidebar:
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • ১-ক্লিক বোর্ড প্রশ্নপত্র (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
+    "ভয়েস কমান্ড • ১-ক্লিক প্রশ্নপত্র (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
     "Excel • WhatsApp"
 )
 
@@ -4523,7 +4523,7 @@ if submission:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন বাম পাশের সাইডবারের **'📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি'** ফরমে "
+                "এখন বাম পাশের সাইডবারের **'📝 ১-ক্লিক প্রশ্নপত্র তৈরি'** ফরমে "
                 "অধ্যায় ও প্রতিষ্ঠানের নাম দিয়ে বাটনে ক্লিক করুন, অথবা নিচে লিখে/বলে নির্দেশ দিন।"
             )
             st.session_state.messages.append(
