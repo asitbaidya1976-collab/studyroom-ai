@@ -2583,9 +2583,11 @@ def create_board_exam_paper(
         state["full_marks"] = to_bn_num(len(state["questions"]))
 
     diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
+    _diag_subjects = ("গণিত", "পদার্থ", "অর্থনীতি", "পরিসংখ্যান", "জ্যামিতি", "ত্রিকোণমিতি", "Math", "Physics", "Economics")
     subj_and_qs = f"{subject_name} " + " ".join(x.get("question_text", "") for x in state["questions"][:10])
     diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
-    if len(state["questions"]) >= 15 and any(k in subj_and_qs for k in diag_chapters_kw) and diag_count < 4:
+    _needs_diagram = any(s in str(subject_name) for s in _diag_subjects) and any(k in subj_and_qs for k in diag_chapters_kw)
+    if len(state["questions"]) >= 15 and _needs_diagram and diag_count < 4:
         # Roll back this batch so Gemini adds at least 4 diagram questions and retries cleanly
         state["questions"] = state["questions"][: start_idx - 1]
         return (
@@ -3967,22 +3969,47 @@ def run_agent_turn(payload, display_user_text: str):
                         )
                     break
 
-            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
-            if send_succeeded and wants_board_paper and not st.session_state.current_docx:
-                for batch_no, mode_flag in ((1, False), (2, True)):
-                    if batch_no == 2 and not st.session_state.current_docx:
-                        break
-                    batch_cmd = (
-                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন "
-                        f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
+            if send_succeeded and wants_board_paper:
+                def _done_count():
+                    name = st.session_state.get("latest_docx")
+                    store = st.session_state.get("active_exam_papers", {})
+                    return len(store.get(name, {}).get("questions", [])) if name else 0
+
+                target = st.session_state.pop("target_q_total", None)
+
+                # ধাপ ১: টুল একবারও না চললে প্রথম ব্যাচ জোর করে চালানো
+                if not st.session_state.current_docx:
+                    try:
+                        r = st.session_state.chat.send_message(
+                            "এখনই 'create_board_exam_paper' টুল কল করে প্রথম ১৫টি বহুনির্বাচনি প্রশ্ন "
+                            "append_mode=False দিয়ে তৈরি করো। শুধু টুল কল করবে।"
+                        )
+                        if r and r.text:
+                            reply = r.text
+                    except (errors.ServerError, errors.ClientError) as e:
+                        reply = f"⚠️ প্রথম ব্যাচে সমস্যা: {e}"
+
+                # ধাপ ২: লক্ষ্যমাত্রা পূরণ না হওয়া পর্যন্ত ১৫টি করে যোগ করা
+                tries = 0
+                while target and 0 < _done_count() < target and tries < 8:
+                    tries += 1
+                    have = _done_count()
+                    n = min(15, target - have)
+                    fname = st.session_state.get("latest_docx")
+                    cmd = (
+                        f"'create_board_exam_paper' টুল কল করো: filename='{fname}', append_mode=True। "
+                        f"এ পর্যন্ত {have}টি প্রশ্ন হয়েছে; এবার প্রশ্ন নং {have+1} থেকে {have+n} পর্যন্ত "
+                        f"নতুন {n}টি প্রশ্ন যোগ করো (আগের প্রশ্ন পুনরাবৃত্তি করবে না)। শুধু টুল কল করবে।"
                     )
                     try:
                         time.sleep(1.0)
-                        b_resp = st.session_state.chat.send_message(batch_cmd)
-                        if b_resp and b_resp.text:
-                            reply = b_resp.text
-                    except (errors.ServerError, errors.ClientError):
-                        time.sleep(2)
+                        b = st.session_state.chat.send_message(cmd)
+                        if b and b.text:
+                            reply = b.text
+                    except (errors.ServerError, errors.ClientError) as e:
+                        reply = f"⚠️ {have}টি প্রশ্ন তৈরি হয়েছে, পরের ব্যাচে সমস্যা: {e}"
+                        break
+                    if _done_count() == have:  # কোনো অগ্রগতি নেই, লুপ থামাও
                         break
 
         used_tools = list(st.session_state.current_tools)
@@ -4242,6 +4269,7 @@ with st.sidebar:
                 f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
+            st.session_state["target_q_total"] = q_total_int
             st.session_state["pending_sidebar_prompt"] = (
                 auto_prompt,
                 short_badge,
