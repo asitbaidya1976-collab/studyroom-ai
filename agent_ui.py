@@ -13,6 +13,7 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+import http.cookiejar
 try:
     import edge_tts
 except ImportError:
@@ -225,6 +226,7 @@ st.markdown(
 
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
+DRIVE_BOOKS_FILE = "drive_books.json"
 load_dotenv()
 
 
@@ -275,6 +277,115 @@ def load_contacts() -> dict:
             return json.load(f)
     except Exception:
         return {}
+
+
+def load_drive_books() -> dict:
+    """স্থায়ী Google Drive PDF বই লাইব্রেরি (drive_books.json ও Streamlit Secrets থেকে) লোড করে।"""
+    books: dict = {}
+    # Streamlit Cloud রিবুট হলেও যেন Secrets-এ রাখা বই স্থায়ী থাকে
+    raw_sec = get_secret("DRIVE_BOOKS_JSON")
+    if raw_sec:
+        try:
+            sec_data = json.loads(raw_sec)
+            if isinstance(sec_data, dict):
+                books.update(sec_data)
+        except Exception:
+            pass
+    if os.path.exists(DRIVE_BOOKS_FILE):
+        try:
+            with open(DRIVE_BOOKS_FILE, "r", encoding="utf-8") as f:
+                local_data = json.load(f)
+            if isinstance(local_data, dict):
+                books.update(local_data)
+        except Exception:
+            pass
+    return books
+
+
+def save_drive_books(books: dict):
+    with open(DRIVE_BOOKS_FILE, "w", encoding="utf-8") as f:
+        json.dump(books, f, ensure_ascii=False, indent=2)
+
+
+def _extract_gdrive_file_id(url: str) -> str | None:
+    """যেকোনো Google Drive শেয়ার লিংক থেকে File ID বের করে।"""
+    u = (url or "").strip()
+    patterns = [
+        r"/file/d/([a-zA-Z0-9_-]{15,})",
+        r"[?&]id=([a-zA-Z0-9_-]{15,})",
+        r"/d/([a-zA-Z0-9_-]{15,})",
+    ]
+    for pat in patterns:
+        m = re.search(pat, u)
+        if m:
+            return m.group(1)
+    if re.fullmatch(r"[a-zA-Z0-9_-]{20,50}", u):
+        return u
+    return None
+
+
+def _download_pdf_from_url(url: str) -> tuple[bytes | None, str]:
+    """Google Drive শেয়ার লিংক বা সরাসরি PDF URL থেকে PDF ফাইল ডাউনলোড করে।"""
+    clean_url = (url or "").strip()
+    if not clean_url:
+        return None, "অনুগ্রহ করে একটি বৈধ Google Drive লিংক দিন।"
+
+    file_id = _extract_gdrive_file_id(clean_url)
+    candidate_urls = []
+    if file_id:
+        # বড় ফাইলের (Virus scan warning) ক্ষেত্রে usercontent confirm=t সরাসরি PDF দেয়
+        candidate_urls.append(
+            f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+        )
+        candidate_urls.append(
+            f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"
+        )
+    else:
+        candidate_urls.append(clean_url)
+
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener.addheaders = [
+        (
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+    ]
+
+    last_err = ""
+    for dl_url in candidate_urls:
+        try:
+            with opener.open(dl_url, timeout=45) as resp:
+                data = resp.read()
+            if data and data[:4] == b"%PDF":
+                return data, "OK"
+
+            # যদি HTML কনফার্মেশন পেজ আসে, তবে confirm টোকেন খুঁজে আবার ডাউনলোড চেষ্টা করা
+            if data and file_id:
+                html_txt = data[:12000].decode("utf-8", errors="ignore")
+                m_tok = re.search(r'name="confirm"\s+value="([^"]+)"', html_txt)
+                m_uuid = re.search(r'name="uuid"\s+value="([^"]+)"', html_txt)
+                if m_tok:
+                    extra = f"&uuid={m_uuid.group(1)}" if m_uuid else ""
+                    retry_url = (
+                        f"https://drive.usercontent.google.com/download?id={file_id}"
+                        f"&export=download&confirm={m_tok.group(1)}{extra}"
+                    )
+                    with opener.open(retry_url, timeout=45) as resp2:
+                        data2 = resp2.read()
+                    if data2 and data2[:4] == b"%PDF":
+                        return data2, "OK"
+        except Exception as e:
+            last_err = str(e)
+
+    err_detail = f" ({last_err})" if last_err else ""
+    return (
+        None,
+        "PDF ডাউনলোড করা যায়নি। Google Drive ফাইলটির Share সেটিংস "
+        "'Anyone with the link (Viewer)' করা আছে কি না এবং এটি একটি PDF ফাইল কি না যাচাই করুন"
+        + err_detail,
+    )
 
 
 def log_tool(msg: str):
@@ -703,6 +814,56 @@ def _vision_ocr_bytes(
     return "", "OCR ব্যর্থ হয়েছে"
 
 
+def process_pdf_bytes(file_bytes: bytes, name: str, client) -> dict:
+    """PDF ফাইল বাইটস থেকে পৃষ্ঠা ও অধ্যায় সূচি ইনডেক্স করে (লোকাল আপলোড ও Google Drive উভয়ের জন্য)।"""
+    reader = PdfReader(io.BytesIO(file_bytes))
+    total_pages = len(reader.pages)
+    pages_list = []
+    non_empty_chars = 0
+
+    for page in reader.pages:
+        p_txt = unicodedata.normalize(
+            "NFC", (page.extract_text() or "").strip()
+        )
+        pages_list.append(p_txt)
+        non_empty_chars += len(p_txt)
+
+    if non_empty_chars >= 40:
+        chapters = _detect_chapters_from_text_pages(pages_list)
+        ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+        mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
+        preview_chunks = []
+        char_sum = 0
+        for idx, p_txt in enumerate(pages_list, start=1):
+            if p_txt:
+                block = f"--- পৃষ্ঠা {idx} ---\n{p_txt}"
+                if char_sum + len(block) <= 45000:
+                    preview_chunks.append(block)
+                    char_sum += len(block)
+                else:
+                    break
+        full_or_preview = "\n\n".join(preview_chunks)
+    else:
+        chapters = _extract_toc_from_scanned_pdf(
+            file_bytes, total_pages, client
+        )
+        ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+        mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
+        full_or_preview = ""
+
+    return {
+        "name": name,
+        "kind": "pdf",
+        "mode": mode_label,
+        "total_pages": total_pages,
+        "pages": pages_list,
+        "chapters": chapters,
+        "raw_bytes": file_bytes,
+        "mime_type": "application/pdf",
+        "text": full_or_preview,
+    }
+
+
 def process_uploaded_file(uploaded_file, client) -> dict:
     """২০০-৩০০ পৃষ্ঠার PDF বই, ছবি (raw imageসহ), Word ও Excel লোড করে।"""
     file_bytes = uploaded_file.read()
@@ -711,52 +872,7 @@ def process_uploaded_file(uploaded_file, client) -> dict:
     text_parts = []
 
     if lower_name.endswith(".pdf"):
-        reader = PdfReader(io.BytesIO(file_bytes))
-        total_pages = len(reader.pages)
-        pages_list = []
-        non_empty_chars = 0
-
-        for page in reader.pages:
-            p_txt = unicodedata.normalize(
-                "NFC", (page.extract_text() or "").strip()
-            )
-            pages_list.append(p_txt)
-            non_empty_chars += len(p_txt)
-
-        if non_empty_chars >= 40:
-            chapters = _detect_chapters_from_text_pages(pages_list)
-            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
-            mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
-            preview_chunks = []
-            char_sum = 0
-            for idx, p_txt in enumerate(pages_list, start=1):
-                if p_txt:
-                    block = f"--- পৃষ্ঠা {idx} ---\n{p_txt}"
-                    if char_sum + len(block) <= 45000:
-                        preview_chunks.append(block)
-                        char_sum += len(block)
-                    else:
-                        break
-            full_or_preview = "\n\n".join(preview_chunks)
-        else:
-            chapters = _extract_toc_from_scanned_pdf(
-                file_bytes, total_pages, client
-            )
-            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
-            mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
-            full_or_preview = ""
-
-        return {
-            "name": name,
-            "kind": "pdf",
-            "mode": mode_label,
-            "total_pages": total_pages,
-            "pages": pages_list,
-            "chapters": chapters,
-            "raw_bytes": file_bytes,
-            "mime_type": "application/pdf",
-            "text": full_or_preview,
-        }
+        return process_pdf_bytes(file_bytes, name, client)
 
     elif lower_name.endswith((".png", ".jpg", ".jpeg", ".webp")):
         mime_map = {
@@ -2949,6 +3065,45 @@ def batch_evaluate_omr_sheets(
     return "\n".join(md_lines)
 
 
+def load_book_from_drive(drive_url: str, book_title: str = "") -> str:
+    """Google Drive শেয়ার লিংক বা PDF URL থেকে সরাসরি বই লোড ও ইনডেক্স করে এবং লাইব্রেরিতে যুক্ত করে।"""
+    pdf_bytes, status = _download_pdf_from_url(drive_url)
+    if not pdf_bytes:
+        return f"ড্রাইভ থেকে বই লোড ব্যর্থ হয়েছে: {status}"
+
+    clean_title = (book_title or "").strip() or "Drive_Book.pdf"
+    if not clean_title.lower().endswith(".pdf"):
+        display_name = clean_title + ".pdf"
+    else:
+        display_name = clean_title
+
+    doc_entry = process_pdf_bytes(pdf_bytes, display_name, st.session_state.client)
+    existing = [
+        d
+        for d in st.session_state.get("uploaded_docs_list", [])
+        if d.get("name") != display_name
+    ]
+    existing.append(doc_entry)
+    st.session_state.uploaded_docs_list = existing
+
+    # লাইব্রেরিতেও সেভ রাখা
+    lib_key = clean_title.removesuffix(".pdf").strip() or display_name
+    books = load_drive_books()
+    books[lib_key] = drive_url.strip()
+    try:
+        save_drive_books(books)
+    except Exception:
+        pass
+
+    ch_cnt = len(doc_entry.get("chapters") or [])
+    log_tool(f"☁️ ড্রাইভ PDF লোডার: '{display_name}' ({doc_entry['mode']})")
+    return (
+        f"Google Drive থেকে '{display_name}' সফলভাবে লোড ও ইনডেক্স হয়েছে "
+        f"({doc_entry['mode']}, মোট {ch_cnt}টি অধ্যায় শনাক্ত)। "
+        "এখন read_pdf_chapter বা read_pdf_pages দিয়ে যেকোনো অধ্যায় পড়ে প্রশ্নপত্র তৈরি করতে পারো।"
+    )
+
+
 def list_pdf_chapters(filename: str = "") -> str:
     """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম ও পৃষ্ঠা নম্বরের তালিকা দেখায়।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -3745,6 +3900,7 @@ agent_instruction = """
      - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
+  ০) ব্যবহারকারী চ্যাটে কোনো Google Drive লিংক দিলে প্রথমে 'load_book_from_drive' চালিয়ে বইটি লোড ও ইনডেক্স করে নেবে।
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
@@ -3772,6 +3928,7 @@ if "chat" not in st.session_state:
             tools=[
                 create_board_exam_paper,
                 batch_evaluate_omr_sheets,
+                load_book_from_drive,
                 read_pdf_chapter,
                 list_pdf_chapters,
                 read_pdf_pages,
@@ -4124,6 +4281,83 @@ with st.sidebar:
             st.rerun()
     else:
         st.caption("নিচের '+' বাটনে PDF বই, নমুনা প্রশ্নপত্রের ছবি বা Word যুক্ত করুন।")
+
+    # --- Google Drive স্থায়ী PDF বই লাইব্রেরি ---
+    st.divider()
+    with st.expander("**☁️ ড্রাইভ বই লাইব্রেরি (Google Drive)**", expanded=False):
+        saved_books = load_drive_books()
+        if saved_books:
+            book_names = list(saved_books.keys())
+            sel_book = st.selectbox(
+                "সংরক্ষিত বই বাছাই করুন",
+                options=book_names,
+                key="sb_drive_book_select",
+            )
+            c_load, c_del = st.columns([2, 1])
+            if c_load.button("📥 লোড করুন", type="primary", use_container_width=True, key="sb_drive_load_btn"):
+                target_url = saved_books[sel_book]
+                with st.spinner(f"ড্রাইভ থেকে '{sel_book}' ডাউনলোড ও ইনডেক্স হচ্ছে..."):
+                    pdf_bytes, st_msg = _download_pdf_from_url(target_url)
+                if pdf_bytes:
+                    fname = sel_book if sel_book.lower().endswith(".pdf") else f"{sel_book}.pdf"
+                    doc_entry = process_pdf_bytes(pdf_bytes, fname, st.session_state.client)
+                    existing = [
+                        d for d in st.session_state.uploaded_docs_list if d.get("name") != fname
+                    ]
+                    existing.append(doc_entry)
+                    st.session_state.uploaded_docs_list = existing
+                    st.success(f"✅ '{sel_book}' লোড হয়েছে ({doc_entry['mode']})")
+                    st.rerun()
+                else:
+                    st.error(st_msg)
+            if c_del.button("🗑️ মুছুন", use_container_width=True, key="sb_drive_del_btn"):
+                saved_books.pop(sel_book, None)
+                save_drive_books(saved_books)
+                st.rerun()
+            st.markdown("---")
+
+        with st.form("gdrive_add_book_form"):
+            gd_title = st.text_input(
+                "বইয়ের নাম",
+                value="",
+                placeholder="যেমন: রসায়ন ৯ম-১০ম",
+            )
+            gd_url = st.text_input(
+                "Google Drive শেয়ার লিংক",
+                value="",
+                placeholder="https://drive.google.com/file/d/.../view",
+            )
+            gd_save = st.checkbox("লাইব্রেরিতে স্থায়ীভাবে সেভ রাখুন", value=True)
+            gd_submit = st.form_submit_button(
+                "🔗 ড্রাইভ থেকে বই লোড করুন",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if gd_submit:
+            clean_u = gd_url.strip()
+            clean_t = gd_title.strip() or "Drive_Book"
+            if not clean_u:
+                st.warning("অনুগ্রহ করে Google Drive লিংক পেস্ট করুন।")
+            else:
+                with st.spinner(f"ড্রাইভ থেকে '{clean_t}' ডাউনলোড ও ইনডেক্স হচ্ছে..."):
+                    pdf_bytes, st_msg = _download_pdf_from_url(clean_u)
+                if pdf_bytes:
+                    fname = clean_t if clean_t.lower().endswith(".pdf") else f"{clean_t}.pdf"
+                    doc_entry = process_pdf_bytes(pdf_bytes, fname, st.session_state.client)
+                    existing = [
+                        d for d in st.session_state.uploaded_docs_list if d.get("name") != fname
+                    ]
+                    existing.append(doc_entry)
+                    st.session_state.uploaded_docs_list = existing
+                    if gd_save:
+                        books_now = load_drive_books()
+                        books_now[clean_t.removesuffix(".pdf").strip()] = clean_u
+                        save_drive_books(books_now)
+                    st.success(f"✅ '{clean_t}' লোড হয়েছে ({doc_entry['mode']})")
+                    st.rerun()
+                else:
+                    st.error(st_msg)
 
     # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
     st.divider()
