@@ -11,7 +11,6 @@ import re
 import smtplib
 import time
 import unicodedata
-import urllib.error
 import urllib.parse
 import urllib.request
 try:
@@ -1648,7 +1647,7 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
 
     geo_keywords = ("সমকোণী", "সমবাহু", "ত্রিভুজ", "বৃত্তকলা", "বৃত্ত", "আয়ত", "আয়ত", "সামান্তরিক", "সিলিন্ডার", "বেলন", "কোণক", "বর্গক্ষেত্র", "রম্বস")
     econ_keywords = ("চাহিদা", "জোগান", "যোগান", "ভারসাম্য", "উপযোগ", "উৎপাদন সম্ভাবনা", "রেখাদ্বয়")
-    phys_keywords = ("বর্তনী", "রোধ", "তড়িৎ", "বিভব", "তরঙ্গ", "কম্পাঙ্ক", "বিস্তার", "বেগ-সময়", "সরণ-সময়", "ত্বরণ", "লেন্স", "দর্পণ", "প্রিজম", "ভেক্টর", "বল")
+    phys_keywords = ("বর্তনী", "রোধ", "তড়িৎ", "বিভব", "তরঙ্গ", "কম্পাঙ্ক", "বিস্তার", "বেগ-সময়", "সরণ-সময়", "ত্বরণ", "লেন্স", "দর্পণ", "প্রিজম", "ভেক্টর")
     chem_keywords = ("পরমাণু", "ইলেকট্রন", "শক্তিস্তর", "বোর", "রাদারফোর্ড", "তাপোৎপাদী", "তাপহারী", "সক্রিয়ণ শক্তি", "বিক্রিয়া হার", "টাইট্রেশন", "pH")
     stat_keywords = ("আয়তলেখ", "গণসংখ্যা বহুভুজ", "অজিভ", "ক্রমযোজিত গণসংখ্যা", "শ্রেণিব্যাপ্তি", "শ্রেণিমধ্যমান", "পাইচিত্র")
 
@@ -1673,9 +1672,9 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         if any(k in combined for k in pure_num_keywords):
             return False
 
+    # প্রশ্নে স্পষ্টভাবে চিত্র বা stimulus_diagram_code না থাকলে কখনোই স্বয়ংক্রিয়ভাবে অপ্রাসঙ্গিক চিত্র আঁকবে না
     if not has_explicit_fig:
-        if not (has_geo or has_econ or has_phys or has_chem or has_stat or has_venn or has_mapping or has_func_graph) or (q_index % 6 != 0):
-            return False
+        return False
 
     nums = _extract_en_numbers(combined)
     opts_joined = " ".join(str(x) for x in (q.get("options") or []))
@@ -2071,36 +2070,6 @@ def _clean_single_option_value(val) -> str:
     return _fix_bangla_glitches(txt)
 
 
-def _roman_fix_fields(opt_vals: list, romans: list):
-    """বহুপদী প্রশ্নে ১/২/৩ কে i/ii/iii-তে রূপান্তর করে (অপশন ও বিবৃতি উভয়ে)।"""
-    to_roman = {"১": "i", "২": "ii", "৩": "iii", "1": "i", "2": "ii", "3": "iii"}
-
-    def _opt(v):
-        t = (v or "").strip()
-        if t and re.fullmatch(r"[\s,ও()১২৩123]+", t) and re.search(r"[১২৩123]", t) and re.search(r"[,ও]", t):
-            t = re.sub(r"[১২৩123]", lambda m: to_roman[m.group()], t)
-            t = t.replace("(", "").replace(")", "")
-            t = re.sub(r"\s+", " ", t).strip()
-        return t
-
-    new_opts = [_opt(v) for v in opt_vals]
-
-    marker = re.compile(r"^\(?\s*(i{1,3}|iv|[১২৩123])\s*\)?\s*[\.\)\-:।]?\s*", re.IGNORECASE)
-    fixed, has_marker = [], 0
-    for ln in romans or []:
-        s = str(ln).strip()
-        m = marker.match(s)
-        if m and (m.group(1).lower().startswith("i") or m.group(1) in to_roman):
-            has_marker += 1
-            token = m.group(1)
-            rn = to_roman.get(token, token.lower())
-            s = f"{rn}. " + s[m.end():].strip()
-        fixed.append(s)
-    if fixed and has_marker == 0 and 2 <= len(fixed) <= 3:
-        fixed = [f"{['i', 'ii', 'iii'][i]}. {s}" for i, s in enumerate(fixed)]
-    return new_opts, fixed
-
-
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
@@ -2168,8 +2137,6 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
                     found = q[k_try]
                     break
             opt_vals[i] = _clean_single_option_value(found)
-
-    opt_vals, romans = _roman_fix_fields(opt_vals, romans)
 
     raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
     if isinstance(raw_corr, dict):
@@ -2372,16 +2339,14 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         has_diag = False
         if stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-        if not has_diag and not q.get("no_auto_diagram"):
-            has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
+            if not has_diag:
+                has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
             temp_diagrams.append(diag_file)
             p_img = doc.add_paragraph()
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
-            if "চিত্র" not in q_text and not stim_text and not stim_title and len(q_text) > 1:
-                q_text = f"নিচের চিত্রে প্রদর্শিত তথ্য অনুযায়ী, {q_text[0].lower() + q_text[1:]}"
 
         pq = doc.add_paragraph()
         pq.paragraph_format.space_before = Pt(3 if num_cols == 1 else 2)
@@ -2572,7 +2537,7 @@ def create_board_exam_paper(
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         opts_str = " ".join(str(x) for x in norm_q["options"])
-        if re.search(r"\bi{1,3}\b\s*(?:ও|,)", opts_str) and len(norm_q["roman_statements"]) < 3:
+        if ("i ও ii" in opts_str or "i, ii ও iii" in opts_str) and not norm_q["roman_statements"]:
             missing_roman_qs.append(to_bn_num(q_serial))
 
     if missing_roman_qs:
@@ -2616,11 +2581,9 @@ def create_board_exam_paper(
         state["full_marks"] = to_bn_num(len(state["questions"]))
 
     diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
-    _diag_subjects = ("গণিত", "পদার্থ", "অর্থনীতি", "পরিসংখ্যান", "জ্যামিতি", "ত্রিকোণমিতি", "Math", "Physics", "Economics")
     subj_and_qs = f"{subject_name} " + " ".join(x.get("question_text", "") for x in state["questions"][:10])
     diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
-    _needs_diagram = any(s in str(subject_name) for s in _diag_subjects) and any(k in subj_and_qs for k in diag_chapters_kw)
-    if len(state["questions"]) >= 15 and _needs_diagram and diag_count < 4:
+    if len(state["questions"]) >= 15 and any(k in subj_and_qs for k in diag_chapters_kw) and diag_count < 4:
         # Roll back this batch so Gemini adds at least 4 diagram questions and retries cleanly
         state["questions"] = state["questions"][: start_idx - 1]
         return (
@@ -3003,15 +2966,6 @@ def list_pdf_chapters(filename: str = "") -> str:
     return "\n".join(lines)
 
 
-_BN_VOWEL_SIGNS = "\u09BE\u09BF\u09C0\u09C1\u09C2\u09C3\u09C7\u09C8\u09CB\u09CC\u09D7"
-
-
-def _loose_bn(s: str) -> str:
-    """বানানের ছোটখাটো ভিন্নতা (প্রত্যুপকার/প্রত্যুপোকার) উপেক্ষা করতে স্বরচিহ্ন ও স্পেস বাদ দেয়।"""
-    s = unicodedata.normalize("NFC", s or "").lower()
-    return "".join(ch for ch in s if ch not in _BN_VOWEL_SIGNS and not ch.isspace())
-
-
 def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
     """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -3036,14 +2990,6 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
         for ch in chapters:
             ctitle = unicodedata.normalize("NFC", ch.get("title", "")).lower()
             if ctitle and (query_clean.lower() in ctitle or ctitle in query_clean.lower()):
-                target_ch = ch
-                break
-
-    if target_ch is None and chapters:
-        q_loose = _loose_bn(query_clean)
-        for ch in chapters:
-            c_loose = _loose_bn(ch.get("title", ""))
-            if len(c_loose) >= 3 and q_loose and (c_loose in q_loose or q_loose in c_loose):
                 target_ch = ch
                 break
 
@@ -3766,160 +3712,6 @@ def search_live_web(query: str) -> str:
                 time.sleep(2)
             else:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
-# --- StudyRoom প্রশ্নব্যাংক API (পড়া ও আপলোড) ---
-
-def _studyroom_request(method: str, path: str, params: dict = None, payload: dict = None) -> str:
-    base = (get_secret("STUDYROOM_API_BASE") or "").rstrip("/")
-    token = get_secret("STUDYROOM_AGENT_TOKEN")
-    if not base or not token:
-        return "StudyRoom API সেটআপ অসম্পূর্ণ: Secrets-এ STUDYROOM_API_BASE ও STUDYROOM_AGENT_TOKEN দিন।"
-    url = f"{base}/{path.lstrip('/')}"
-    if params:
-        clean = {k: v for k, v in params.items() if v not in (None, "", 0)}
-        if clean:
-            url += "?" + urllib.parse.urlencode(clean)
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    headers = {
-        "X-Agent-Token": token,
-        "Accept": "application/json",
-        "User-Agent": "StudyRoomAgent/1.0",
-    }
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            return resp.read().decode("utf-8")
-    except urllib.error.HTTPError as e:
-        return f"StudyRoom API ত্রুটি ({e.code}): {e.read().decode('utf-8', errors='ignore')}"
-    except Exception as e:
-        return f"StudyRoom API সংযোগে সমস্যা: {e}"
-
-
-def _strip_html(s) -> str:
-    s = re.sub(r"<[^>]+>", " ", str(s or ""))
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def fetch_studyroom_data(
-    resource: str = "questions",
-    bank_name: str = "",
-    topic_name: str = "",
-    topic_id: int = 0,
-    parent_id: int = -1,
-    keyword: str = "",
-    limit: int = 20,
-    page: int = 1,
-) -> str:
-    """StudyRoom প্রশ্নব্যাংক থেকে ব্যাংকের তালিকা (resource='banks'), টপিক (resource='topics') বা
-    বিদ্যমান বহুনির্বাচনি প্রশ্ন (resource='questions') পড়ে আনে।
-    টপিক ধাপে ধাপে (শ্রেণি -> বিভাগ -> বিষয় -> অধ্যায় -> উপ-টপিক) খুঁজতে parent_id=0 (রুট)
-    এবং পরবর্তী ধাপে নির্বাচিত টপিকের id-কে parent_id হিসেবে পাঠাবে।"""
-    res = resource if resource in ("banks", "topics", "questions") else "questions"
-    params = {
-        "resource": res,
-        "bank_name": bank_name,
-        "topic_name": topic_name,
-        "topic_id": int(topic_id or 0),
-        "keyword": keyword,
-        "limit": max(1, min(int(limit or 20), 50)),
-        "page": max(1, int(page or 1)),
-    }
-    if res == "topics" and int(parent_id) >= 0:
-        params["parent_id"] = str(int(parent_id))
-
-    raw = _studyroom_request("GET", "fetch", params=params)
-    log_tool(f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: '{res}' তথ্য আনা হয়েছে")
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return raw[:3000]
-    if res != "questions" or not isinstance(obj.get("data"), list):
-        return json.dumps(obj, ensure_ascii=False)[:8000]
-    lines = []
-    for q in obj["data"]:
-        lines.append(
-            f"[id {q.get('id')} | topic {q.get('topic_id')}] {_strip_html(q.get('question_text'))}\n"
-            f"  ক) {_strip_html(q.get('option_a'))}  খ) {_strip_html(q.get('option_b'))}  "
-            f"গ) {_strip_html(q.get('option_c'))}  ঘ) {_strip_html(q.get('option_d'))}\n"
-            f"  সঠিক: {q.get('correct_option')} | কাঠিন্য: {q.get('difficulty')}"
-        )
-    return (f"মোট {len(lines)}টি প্রশ্ন (পৃষ্ঠা {page}):\n" + "\n".join(lines))[:8000]
-
-
-def _studyroom_questions_from_state(state: dict):
-    """সর্বশেষ তৈরি প্রশ্নপত্র থেকে StudyRoom API-র ফরম্যাটে প্রশ্ন বানায়; চিত্রযুক্ত প্রশ্ন বাদ দেয়।"""
-    bn_to_en = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
-    out, skipped = [], 0
-    for q in state.get("questions", []):
-        if str(q.get("stimulus_diagram_code") or "").strip():
-            skipped += 1
-            continue
-        parts = []
-        if q.get("stimulus_title"):
-            parts.append(str(q["stimulus_title"]).strip())
-        if q.get("stimulus_text"):
-            parts.append(str(q["stimulus_text"]).strip())
-        tbl = q.get("stimulus_table")
-        if isinstance(tbl, list):
-            for row in tbl:
-                if isinstance(row, (list, tuple)):
-                    parts.append(" | ".join(str(c) for c in row))
-        parts.append(str(q.get("question_text") or "").strip())
-        for r in q.get("roman_statements") or []:
-            parts.append(str(r).strip())
-        if q.get("roman_statements"):
-            parts.append(str(q.get("roman_prompt") or "নিচের কোনটি সঠিক?").strip())
-        opts = [str(o or "").strip()[:255] for o in (q.get("options") or ["", "", "", ""])]
-        opts += [""] * (4 - len(opts))
-        out.append({
-            "question_text": "\n".join(x for x in parts if x),
-            "option_a": opts[0], "option_b": opts[1], "option_c": opts[2], "option_d": opts[3],
-            "correct_option": bn_to_en.get(q.get("correct_option"), "A"),
-            "explanation": str(q.get("explanation") or "").strip(),
-        })
-    return out, skipped
-
-
-def upload_to_studyroom(
-    bank_name: str,
-    topic_id: int = 0,
-    topic_name: str = "",
-    create_test_paper: bool = True,
-    test_title: str = "",
-    duration_minutes: int = 30,
-    negative_mark_per_wrong: float = 0.0,
-    filename: str = "",
-) -> str:
-    """সর্বশেষ তৈরি (বা filename দিয়ে নির্দিষ্ট) প্রশ্নপত্রের প্রশ্নগুলো StudyRoom প্রশ্নব্যাংকে আপলোড করে।
-    শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললে চালাবে। আগে fetch_studyroom_data(resource='topics')
-    দিয়ে can_upload=true টপিকের topic_id নিশ্চিত করবে।"""
-    name = filename or st.session_state.get("latest_docx") or ""
-    state = st.session_state.get("active_exam_papers", {}).get(name)
-    if not state:
-        return "আপলোডের জন্য কোনো তৈরি প্রশ্নপত্র পাওয়া যায়নি। আগে প্রশ্নপত্র তৈরি করুন।"
-    if not topic_id and not topic_name:
-        return "ত্রুটি: topic_id (বা সম্পূর্ণ topic path) প্রয়োজন। আগে resource='topics' দিয়ে টপিক খুঁজুন।"
-    questions, skipped = _studyroom_questions_from_state(state)
-    if not questions:
-        return "আপলোডযোগ্য কোনো প্রশ্ন নেই।"
-    payload = {"bank_name": bank_name, "questions": questions[:200]}
-    if topic_id:
-        payload["topic_id"] = int(topic_id)
-    else:
-        payload["topic_name"] = topic_name
-    if create_test_paper:
-        payload["create_test_paper"] = True
-        payload["test_title"] = test_title or str(state.get("subject_name") or "মডেল টেস্ট")
-        payload["duration_minutes"] = int(duration_minutes or 30)
-        if negative_mark_per_wrong:
-            payload["negative_mark_per_wrong"] = float(negative_mark_per_wrong)
-    raw = _studyroom_request("POST", "upload", payload=payload)
-    log_tool(f"📤 StudyRoom আপলোড টুল: '{name}' থেকে {len(payload['questions'])}টি প্রশ্ন পাঠানো হয়েছে")
-    note = f"\n(চিত্রযুক্ত {skipped}টি প্রশ্ন আপলোড হয়নি, কারণ API-তে ছবি পাঠানো যায় না।)" if skipped else ""
-    return raw[:3000] + note + "\nমনে রাখবে: অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।"
-
-
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -3935,21 +3727,17 @@ agent_instruction = """
      - "correct_option": "ক" (বা খ/গ/ঘ)
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
-     - প্রশ্ন সংখ্যা ১৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
-     - প্রশ্ন সংখ্যা ১৫-এর বেশি (যেমন ৩০, ৫০, ১০০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে সর্বোচ্চ ১৫টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+     - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) চিত্রযুক্ত প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
      - যে অধ্যায়ে চিত্র বা লেখচিত্র রয়েছে (যেমন: উচ্চতর গণিতের সেট ও ফাংশনে ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র; জ্যামিতি ও পরিমিতির ত্রিভুজ/বৃত্ত/ঘনবস্তু; পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেন্স/লেখচিত্র; রসায়নের পরমাণু মডেল/শক্তি লেখচিত্র; পরিসংখ্যানের আয়তলেখ/বহুভুজ/অজিভ রেখা; অর্থনীতির DD'/SS', PPC, TU/MU), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে) এবং প্রশ্নের শুরুতে 'নিচের চিত্রটি লক্ষ কর:' লিখবে।
      - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
-  ৬) বহুপদী সমাপ্তিসূচক প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ): প্রতি ৩০টি প্রশ্নের সেটে কমপক্ষে ৫টি (প্রতি ১৫টির ব্যাচে কমপক্ষে ২–৩টি) প্রশ্ন বহুপদী সমাপ্তিসূচক হবে। এই প্রশ্নের JSON-এ অবশ্যই থাকবে: "question_text": প্রশ্নের মূল বাক্য (যেমন 'নিচের তথ্যগুলো লক্ষ কর:'), "roman_statements": ["i. প্রথম বিবৃতি", "ii. দ্বিতীয় বিবৃতি", "iii. তৃতীয় বিবৃতি"], "roman_prompt": "নিচের কোনটি সঠিক?", এবং "options": {"ক": "i ও ii", "খ": "i ও iii", "গ": "ii ও iii", "ঘ": "i, ii ও iii"}। রোমান সংখ্যা i, ii, iii-ই ব্যবহার করবে, কখনোই ১, ২, ৩ নয়। বিবৃতিগুলো stimulus_text বা stimulus_table-এ না দিয়ে শুধু 'roman_statements'-এ দেবে। প্রতিটি বিবৃতি পাঠ্যাংশ থেকে হবে; কোনোটি সত্য ও কোনোটি মিথ্যা বিবৃতি রাখলে সঠিক উত্তর অবশ্যই মিলিয়ে দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
-  ৪) ব্যবহারকারী একাধিক অধ্যায়/গল্প/কবিতার নাম দিলে (যেমন 'ক ও খ') প্রশ্ন তৈরির আগে প্রতিটির জন্য আলাদাভাবে 'read_pdf_chapter' (না পেলে 'search_pdf_topic') চালিয়ে সবগুলোর পাঠ্যাংশ পড়বে। বানান কিছুটা আলাদা হলেও (যেমন প্রত্যুপকার/প্রত্যুপোকার) সেটি বাদ দেবে না। প্রশ্নগুলো সব অংশ থেকে প্রায় সমানভাবে নেবে।
-  ৫) বাংলা সাহিত্য বা অন্য পাঠ্যবইয়ের প্রশ্ন কেবল পড়া পাঠ্যাংশ থেকে করবে; লেখকের জীবনী বা সাধারণ জ্ঞানের প্রশ্ন দিয়ে সংখ্যা পূরণ করবে না। ব্যবহারকারী ঠিক যতটি প্রশ্ন চেয়েছেন ততটিই তৈরি করবে।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
-- StudyRoom প্রশ্নব্যাংক (API): ব্যাংকের তালিকা, টপিক বা বিদ্যমান প্রশ্ন দেখতে 'fetch_studyroom_data' (resource=banks/topics/questions) চালাবে। কোনো নির্দিষ্ট শ্রেণি/বিভাগ/বিষয়/অধ্যায়ের টপিক খুঁজতে resource='topics'-এর সাথে parent_id=0 দিয়ে শুরু করে ধাপে ধাপে পরবর্তী টপিকের id-কে parent_id হিসেবে পাঠাবে (অথবা সরাসরি topic_name দিয়ে খুঁজবে)। আপলোডের আগে অবশ্যই resource=topics দিয়ে সঠিক টপিক খুঁজে can_upload=true টপিকের topic_id নিশ্চিত করবে (টপিক নিজে বানাবে না বা অনুমান করবে না)। 'upload_to_studyroom' শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললেই চালাবে; এটি সর্বশেষ তৈরি প্রশ্নপত্র থেকেই প্রশ্ন নেয়, তাই প্রশ্ন আবার লিখবে না। আপলোডের পর জানাবে যে অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
 """
@@ -3992,8 +3780,6 @@ if "chat" not in st.session_state:
                 generate_diagram,
                 export_to_word,
                 search_live_web,
-                fetch_studyroom_data,
-                upload_to_studyroom,
             ],
             temperature=0.2,
         ),
@@ -4095,19 +3881,6 @@ def handle_direct_read_aloud(display_user_text: str):
         )
 
 
-def _guess_target_questions(text: str):
-    """ব্যবহারকারীর লেখা থেকে কতটি প্রশ্ন চাওয়া হয়েছে তা বের করে (যেমন '৩০টি বহুনির্বাচনি প্রশ্ন')।"""
-    t = unicodedata.normalize("NFC", str(text or "")).translate(
-        str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-    )
-    m = re.search(r"(\d{1,3})\s*টি\s*(?:\S+\s+){0,2}?(?:প্রশ্ন|MCQ|বহুনির্বাচনি)", t)
-    if m:
-        n = int(m.group(1))
-        if 1 <= n <= 300:
-            return n
-    return None
-
-
 def run_agent_turn(payload, display_user_text: str):
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -4157,7 +3930,7 @@ def run_agent_turn(payload, display_user_text: str):
             for kw in ("প্রশ্ন", "MCQ", "বহুনির্বাচনি", "কলাম", "create_board_exam_paper", "প্রশ্নপত্র")
         )
 
-        with st.spinner("দয়া করে অপেক্ষা করুন, আপনার কাজ করা হচ্ছে..."):
+        with st.spinner("কাজ চলছে..."):
             reply = ""
             send_succeeded = False
             for attempt in range(1, 5):
@@ -4192,49 +3965,22 @@ def run_agent_turn(payload, display_user_text: str):
                         )
                     break
 
-            if send_succeeded and wants_board_paper:
-                def _done_count():
-                    name = st.session_state.get("latest_docx")
-                    store = st.session_state.get("active_exam_papers", {})
-                    return len(store.get(name, {}).get("questions", [])) if name else 0
-
-                target = st.session_state.pop("target_q_total", None) or _guess_target_questions(user_req_str)
-
-                # ধাপ ১: টুল একবারও না চললে প্রথম ব্যাচ জোর করে চালানো
-                if not st.session_state.current_docx:
-                    try:
-                        r = st.session_state.chat.send_message(
-                            "এখনই 'create_board_exam_paper' টুল কল করে প্রথম ১৫টি বহুনির্বাচনি প্রশ্ন "
-                            "append_mode=False দিয়ে তৈরি করো। শুধু টুল কল করবে।"
-                        )
-                        if r and r.text:
-                            reply = r.text
-                    except (errors.ServerError, errors.ClientError) as e:
-                        reply = f"⚠️ প্রথম ব্যাচে সমস্যা: {e}"
-
-                # ধাপ ২: লক্ষ্যমাত্রা পূরণ না হওয়া পর্যন্ত ১৫টি করে যোগ করা
-                tries = 0
-                while target and 0 < _done_count() < target and tries < 8:
-                    tries += 1
-                    have = _done_count()
-                    n = min(15, target - have)
-                    fname = st.session_state.get("latest_docx")
-                    cmd = (
-                        f"'create_board_exam_paper' টুল কল করো: filename='{fname}', append_mode=True। "
-                        f"এ পর্যন্ত {have}টি প্রশ্ন হয়েছে; এবার প্রশ্ন নং {have+1} থেকে {have+n} পর্যন্ত "
-                        f"নতুন {n}টি প্রশ্ন যোগ করো (আগের প্রশ্ন পুনরাবৃত্তি করবে না)। "
-                        f"প্রশ্নগুলো ব্যবহারকারীর নির্বাচিত সবগুলো অধ্যায়/গল্প থেকে সমানভাবে নেবে এবং শুধু বইয়ের পাঠ্যাংশ থেকে করবে। "
-                        f"কোনো অধ্যায় এখনো পড়া না হলে আগে read_pdf_chapter বা search_pdf_topic চালিয়ে সেটি পড়ে নাও।"
+            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
+            if send_succeeded and wants_board_paper and not st.session_state.current_docx:
+                for batch_no, mode_flag in ((1, False), (2, True)):
+                    if batch_no == 2 and not st.session_state.current_docx:
+                        break
+                    batch_cmd = (
+                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন "
+                        f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
                     )
                     try:
                         time.sleep(1.0)
-                        b = st.session_state.chat.send_message(cmd)
-                        if b and b.text:
-                            reply = b.text
-                    except (errors.ServerError, errors.ClientError) as e:
-                        reply = f"⚠️ {have}টি প্রশ্ন তৈরি হয়েছে, পরের ব্যাচে সমস্যা: {e}"
-                        break
-                    if _done_count() == have:  # কোনো অগ্রগতি নেই, লুপ থামাও
+                        b_resp = st.session_state.chat.send_message(batch_cmd)
+                        if b_resp and b_resp.text:
+                            reply = b_resp.text
+                    except (errors.ServerError, errors.ClientError):
+                        time.sleep(2)
                         break
 
         used_tools = list(st.session_state.current_tools)
@@ -4334,167 +4080,6 @@ def run_agent_turn(payload, display_user_text: str):
 
 
 # --- বাম পাশের সাইডবার ---
-# --- সাইডবার: StudyRoom প্রশ্নব্যাংক থেকে সরাসরি প্রশ্ন আনার সহায়ক ফাংশন ---
-
-def _sr_call(params: dict):
-    """StudyRoom /fetch কল করে (rows, error) ফেরত দেয়।"""
-    raw = _studyroom_request("GET", "fetch", params=params)
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return None, raw[:400]
-    if obj.get("status") != "success":
-        return None, str(obj.get("message") or raw[:400])
-    return (obj.get("data") or []), ""
-
-
-def _sr_call_bank(params: dict, bank_title: str):
-    """ব্যাংকের নাম হুবহু না মিললে বন্ধনীর আগের অংশ দিয়ে আবার চেষ্টা করে।"""
-    rows, err = _sr_call({**params, "bank_name": bank_title})
-    short = bank_title.split("(")[0].strip()
-    if rows is None and short and short != bank_title:
-        rows, err = _sr_call({**params, "bank_name": short})
-    return rows, err
-
-
-_SR_LEVEL_LABELS = [
-    "১. শ্রেণি / স্তর",
-    "২. বিভাগ / গ্রুপ",
-    "৩. বিষয়",
-    "৪. অধ্যায়",
-    "৫. প্রশ্নের ধরন",
-    "৬. উপ-টপিক",
-]
-
-
-def _sr_get_children(bank_title: str, parent_id: int = 0):
-    """নির্দিষ্ট ব্যাংক ও parent_id অনুযায়ী সাব-টপিক আনে এবং সেশনে ক্যাশ করে।"""
-    cache = st.session_state.setdefault("sr_tree_cache", {})
-    cache_key = f"{bank_title}::{parent_id}"
-    if cache_key in cache:
-        return cache[cache_key], ""
-
-    params = {"resource": "topics", "limit": 100, "parent_id": str(int(parent_id))}
-    rows, err = _sr_call_bank(params, bank_title)
-    if parent_id == 0 and (rows is None or not rows):
-        # API যদি রুট টপিকের জন্য parent_id ছাড়া চায় তবে ফলব্যাক
-        fallback_rows, fallback_err = _sr_call_bank(
-            {"resource": "topics", "limit": 100}, bank_title
-        )
-        if fallback_rows:
-            rows, err = fallback_rows, fallback_err
-
-    if rows is not None:
-        cache[cache_key] = rows
-    return rows, err
-
-
-def _sr_clean(s) -> str:
-    s = re.sub(r"<img[^>]*>", " [চিত্র] ", str(s or ""), flags=re.IGNORECASE)
-    return _strip_html(s)
-
-
-def _sr_stim_text(s) -> str:
-    if not s:
-        return ""
-    if isinstance(s, dict):
-        s = (
-            s.get("text") or s.get("body") or s.get("content")
-            or " ".join(str(v) for v in s.values() if isinstance(v, (str, int)))
-        )
-    return _sr_clean(s)
-
-
-def _sr_format_questions(rows) -> str:
-    """আনা প্রশ্নগুলো পড়ার উপযোগী মার্কডাউনে সাজায়।"""
-    bn = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
-    out = []
-    for n, q in enumerate(rows, 1):
-        stim = _sr_stim_text(q.get("stimulus"))
-        head = f"**{str(n).translate(bn)}.** "
-        if stim:
-            head += f"_(উদ্দীপক: {stim})_ "
-        body = head + _sr_clean(q.get("question_text"))
-        opts = (
-            f"ক) {_sr_clean(q.get('option_a'))}　খ) {_sr_clean(q.get('option_b'))}　"
-            f"গ) {_sr_clean(q.get('option_c'))}　ঘ) {_sr_clean(q.get('option_d'))}"
-        )
-        corr = {"A": "ক", "B": "খ", "C": "গ", "D": "ঘ"}.get(str(q.get("correct_option") or "").upper(), "?")
-        tail = f"✅ সঠিক উত্তর: **{corr}**"
-        exp = _sr_clean(q.get("explanation"))
-        if exp:
-            tail += f" — {exp}"
-        out.append(f"{body}\n\n{opts}\n\n{tail}")
-    return "\n\n---\n\n".join(out)
-
-
-def _sr_build_docx(rows, file_name, school, subject, code, duration, columns, full_marks, include_omr, include_key) -> tuple[str, int]:
-    """StudyRoom প্রশ্নব্যাংকের আনা প্রশ্ন সরাসরি (মডেল ছাড়াই) Word প্রশ্নপত্রে রূপান্তর করে।"""
-    clean_name = re.sub(r"[^\w\-_\. ]", "_", file_name).strip() or "StudyRoom_Paper"
-    if not clean_name.endswith(".docx"):
-        clean_name += ".docx"
-    questions = []
-    for n, q in enumerate(rows, 1):
-        stim = _sr_stim_text(q.get("stimulus"))
-        raw = {
-            "question_text": _sr_clean(q.get("question_text")),
-            "stimulus_text": stim,
-            "options": [
-                _sr_clean(q.get("option_a")), _sr_clean(q.get("option_b")),
-                _sr_clean(q.get("option_c")), _sr_clean(q.get("option_d")),
-            ],
-            "correct_option": str(q.get("correct_option") or "A").upper(),
-            "explanation": _sr_clean(q.get("explanation")),
-        }
-        nq = _normalize_question_dict(raw, n)
-        nq["no_auto_diagram"] = True
-        questions.append(nq)
-    state = {
-        "school_name": school.strip() or "StudyRoom Model School",
-        "subject_name": subject.strip() or "বহুনির্বাচনি অভীক্ষা",
-        "subject_code": code.strip() or "১১০",
-        "duration": duration.strip() or f"{to_bn_num(len(questions))} মিনিট",
-        "full_marks": (full_marks or "").strip() or to_bn_num(len(questions)),
-        "columns": columns if columns in (1, 2, 3) else 3,
-        "include_omr_footer": bool(include_omr),
-        "include_answer_key": bool(include_key),
-        "questions": questions,
-    }
-    st.session_state.setdefault("active_exam_papers", {})[clean_name] = state
-    total = _render_board_docx_from_state(clean_name, state)
-    st.session_state["latest_docx"] = clean_name
-    return clean_name, total
-
-
-def _sr_questions_xlsx(rows) -> bytes:
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Questions"
-    ws.append(["#", "ID", "Topic ID", "Question", "A", "B", "C", "D", "Correct", "Explanation", "Difficulty"])
-    for c in ws[1]:
-        c.font = Font(bold=True)
-    for n, q in enumerate(rows, 1):
-        question = _sr_clean(q.get("question_text"))
-        stim = _sr_stim_text(q.get("stimulus"))
-        if stim:
-            question = f"[উদ্দীপক] {stim}\n{question}"
-        ws.append([
-            n, q.get("id"), q.get("topic_id"), question,
-            _sr_clean(q.get("option_a")), _sr_clean(q.get("option_b")),
-            _sr_clean(q.get("option_c")), _sr_clean(q.get("option_d")),
-            str(q.get("correct_option") or "").upper(), _sr_clean(q.get("explanation")),
-            q.get("difficulty") or "",
-        ])
-    for col, w in zip("ABCDEFGHIJK", (5, 9, 9, 60, 25, 25, 25, 25, 9, 40, 11)):
-        ws.column_dimensions[col].width = w
-    for row in ws.iter_rows(min_row=2):
-        for c in row:
-            c.alignment = Alignment(wrap_text=True, vertical="top")
-    bio = io.BytesIO()
-    wb.save(bio)
-    return bio.getvalue()
-
-
 with st.sidebar:
     st.markdown('<div class="sr-sb-title">🔊 ভয়েস রিডার সেটিংস</div>', unsafe_allow_html=True)
     voice_choice = st.selectbox(
@@ -4624,10 +4209,10 @@ with st.sidebar:
             )
 
             batch_clause = (
-                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (১৫-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
-                f"সর্বোচ্চ ১৫টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
+                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
                 f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
-                if q_total_int > 15
+                if q_total_int > 30
                 else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
             )
 
@@ -4643,7 +4228,7 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। বহুপদী প্রশ্নে অবশ্যই 'roman_statements' (i., ii., iii.) ও 'roman_prompt' ফিল্ড দেবে এবং অপশনে ১, ২, ৩ নয়, i, ii, iii লিখবে; কমপক্ষে ৫টি প্রশ্ন বহুপদী হবে। "
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। "
                 f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
                 f"তবে **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে; আর অধ্যায়ে চিত্র না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
@@ -4655,181 +4240,11 @@ with st.sidebar:
                 f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
-            st.session_state["target_q_total"] = q_total_int
             st.session_state["pending_sidebar_prompt"] = (
                 auto_prompt,
                 short_badge,
             )
             st.rerun()
-
-    # --- StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনার প্যানেল (parent_id সার্ভার-সাইড ড্রিল-ডাউন) ---
-    st.divider()
-    with st.expander("**🗄️ StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনুন**", expanded=False):
-        _top_c1, _top_c2 = st.columns([3, 1])
-        if _top_c1.button("🔄 ব্যাংক লোড করুন", key="sr_load_banks", use_container_width=True):
-            _rows, _err = _sr_call({"resource": "banks", "limit": 50})
-            if _rows is None:
-                st.error(_err)
-            else:
-                st.session_state["sr_banks"] = _rows
-                for _k in ("sr_tree_cache", "sr_questions", "sr_last_bank"):
-                    st.session_state.pop(_k, None)
-        if _top_c2.button("🧹", key="sr_clear_cache", help="টপিক ক্যাশ রিসেট করুন", use_container_width=True):
-            st.session_state.pop("sr_tree_cache", None)
-            st.rerun()
-
-        _banks = st.session_state.get("sr_banks") or []
-        if _banks:
-            _bank_titles = [str(b.get("title", "")) for b in _banks]
-            _sel_bank = st.selectbox("🏛️ প্রশ্নব্যাংক", _bank_titles, key="sr_bank_sel")
-
-            if st.session_state.get("sr_last_bank") != _sel_bank:
-                st.session_state["sr_last_bank"] = _sel_bank
-                st.session_state.pop("sr_questions", None)
-
-            # --- parent_id দিয়ে ধাপে ধাপে সাব-টপিক লোড ---
-            _current_parent = 0
-            _selected_topic = None
-            _breadcrumb = [_sel_bank]
-
-            for _lvl, _lvl_label in enumerate(_SR_LEVEL_LABELS):
-                _children, _err = _sr_get_children(_sel_bank, _current_parent)
-                if _err:
-                    st.error(_err)
-                    break
-                if not _children:
-                    break
-
-                _opt_labels = []
-                for _t in _children:
-                    _t_name = str(_t.get("title") or _t.get("name") or f"Topic #{_t.get('id')}")
-                    _q_cnt = _t.get("questions_count") or _t.get("question_count")
-                    _opt_labels.append(f"{_t_name} ({_q_cnt})" if _q_cnt is not None else _t_name)
-
-                _pick = st.selectbox(
-                    _lvl_label,
-                    options=["— নির্বাচন করুন —"] + _opt_labels,
-                    key=f"sr_node_{_sel_bank}_{_lvl}_{_current_parent}",
-                )
-                if _pick == "— নির্বাচন করুন —":
-                    break
-
-                _chosen_idx = _opt_labels.index(_pick)
-                _selected_topic = _children[_chosen_idx]
-                _breadcrumb.append(str(_selected_topic.get("title") or _selected_topic.get("name") or _pick))
-                _current_parent = int(_selected_topic.get("id") or 0)
-                if not _current_parent:
-                    break
-
-            if len(_breadcrumb) > 1:
-                st.caption("📍 " + " › ".join(_breadcrumb))
-
-            if _selected_topic:
-                _kw = st.text_input("কীওয়ার্ড (ঐচ্ছিক)", key="sr_kw")
-                _c1, _c2, _c3 = st.columns(3)
-                _lim = _c1.number_input("সংখ্যা", min_value=1, max_value=50, value=20, key="sr_limit")
-                _pg = _c2.number_input("পৃষ্ঠা", min_value=1, max_value=999, value=1, key="sr_page")
-                _diff = _c3.selectbox("মান", ["সব", "EASY", "MEDIUM", "HARD"], key="sr_diff")
-
-                if st.button("📥 প্রশ্ন আনুন", key="sr_fetch_q", type="primary", use_container_width=True):
-                    _rows, _err = _sr_call_bank(
-                        {
-                            "resource": "questions",
-                            "topic_id": _selected_topic.get("id"),
-                            "keyword": _kw,
-                            "limit": int(_lim),
-                            "page": int(_pg),
-                        },
-                        _sel_bank,
-                    )
-                    if _rows is None:
-                        st.error(_err)
-                    else:
-                        if _diff != "সব":
-                            _rows = [
-                                r for r in _rows
-                                if str(r.get("difficulty") or "").upper() == _diff
-                            ]
-                        if not _rows:
-                            st.warning("এই টপিক/ফিল্টারে কোনো প্রশ্ন পাওয়া যায়নি।")
-                        else:
-                            st.session_state["sr_questions"] = _rows
-                            st.session_state["sr_questions_label"] = " › ".join(_breadcrumb)
-
-        _qs = st.session_state.get("sr_questions") or []
-        if _qs:
-            _qlabel = st.session_state.get("sr_questions_label", "StudyRoom")
-            st.success(f"{len(_qs)}টি প্রশ্ন আনা হয়েছে")
-            st.download_button(
-                "📊 Excel ডাউনলোড করুন",
-                data=_sr_questions_xlsx(_qs),
-                file_name="StudyRoom_Questions.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key="sr_dl_xlsx",
-            )
-            if st.button("💬 চ্যাটে দেখান", key="sr_show_chat", use_container_width=True):
-                st.session_state.messages.append(
-                    {"role": "user", "content": f"🗄️ StudyRoom প্রশ্নব্যাংক: {_qlabel} ({len(_qs)}টি প্রশ্ন)"}
-                )
-                st.session_state.messages.append(
-                    {
-                        "role": "assistant",
-                        "content": _sr_format_questions(_qs),
-                        "tools": [f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: {len(_qs)}টি প্রশ্ন আনা হয়েছে"],
-                    }
-                )
-                st.rerun()
-            with st.form("sr_docx_form"):
-                st.markdown("**📝 এই প্রশ্নগুলো দিয়ে Word প্রশ্নপত্র**")
-                _d_school = st.text_input("প্রতিষ্ঠানের নাম", key="sr_d_school", placeholder="যেমন: কুমিল্লা হাই স্কুল")
-                _d_subject = st.text_input("বিষয় ও অভীক্ষা", key="sr_d_subject", placeholder="যেমন: অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা")
-                _dc1, _dc2 = st.columns(2)
-                _d_code = _dc1.text_input("বিষয় কোড", key="sr_d_code", placeholder="যেমন: ১০৯")
-                _d_dur = _dc2.text_input("সময়", key="sr_d_dur", placeholder="যেমন: ৩০ মিনিট")
-                _dc3, _dc4 = st.columns(2)
-                _d_cols = _dc3.selectbox("কলাম", [3, 2, 1], key="sr_d_cols", format_func=lambda c: f"{to_bn_num(c)} কলাম")
-                _d_marks = _dc4.text_input("পূর্ণমান", key="sr_d_marks", placeholder=f"যেমন: {to_bn_num(len(_qs))}")
-                _d_omr = st.checkbox("নিচে OMR বৃত্ত সারি", value=True, key="sr_d_omr")
-                _d_key = st.checkbox("শেষ পৃষ্ঠায় উত্তরমালা", value=True, key="sr_d_key")
-                _d_go = st.form_submit_button("📝 Word প্রশ্নপত্র তৈরি করুন", type="primary", use_container_width=True)
-            if _d_go:
-                try:
-                    _fname, _tot = _sr_build_docx(
-                        _qs, "StudyRoom_Question_Paper", _d_school, _d_subject, _d_code,
-                        _d_dur, int(_d_cols), _d_marks, _d_omr, _d_key,
-                    )
-                    st.session_state["sr_docx_ready"] = _fname
-                    st.success(f"{to_bn_num(_tot)}টি প্রশ্নের প্রশ্নপত্র তৈরি হয়েছে।")
-                except Exception as _e:
-                    st.error(f"প্রশ্নপত্র তৈরিতে ত্রুটি: {_e}")
-            _ready = st.session_state.get("sr_docx_ready")
-            if _ready and os.path.exists(_ready):
-                with open(_ready, "rb") as _f:
-                    st.download_button(
-                        f"📥 Word ডাউনলোড ({_ready})",
-                        data=_f.read(),
-                        file_name=_ready,
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        type="primary",
-                        use_container_width=True,
-                        key="sr_dl_docx",
-                    )
-            _task = st.text_input(
-                "এই প্রশ্নগুলো দিয়ে এজেন্টকে কী করাবেন?",
-                key="sr_task",
-                placeholder="যেমন: এগুলোর ধাঁচে ১০টি নতুন প্রশ্ন বানাও",
-            )
-            if st.button("🤖 এজেন্টকে পাঠান", key="sr_send_agent", use_container_width=True):
-                if _task.strip():
-                    st.session_state["pending_sidebar_prompt"] = (
-                        f"{_task.strip()}\n\nStudyRoom প্রশ্নব্যাংক থেকে আনা প্রশ্ন ({_qlabel}):\n"
-                        f"{_sr_format_questions(_qs)[:9000]}",
-                        f"🗄️ StudyRoom প্রশ্নব্যাংকের {len(_qs)}টি প্রশ্ন নিয়ে: {_task.strip()}",
-                    )
-                    st.rerun()
-                else:
-                    st.warning("আগে লিখুন এজেন্টকে কী করাতে চান।")
 
     # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
     st.divider()
