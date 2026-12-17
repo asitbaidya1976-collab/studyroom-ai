@@ -11,6 +11,7 @@ import re
 import smtplib
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 try:
@@ -3765,6 +3766,154 @@ def search_live_web(query: str) -> str:
                 time.sleep(2)
             else:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
+# --- StudyRoom প্রশ্নব্যাংক API (পড়া ও আপলোড) ---
+
+def _studyroom_request(method: str, path: str, params: dict = None, payload: dict = None) -> str:
+    base = (get_secret("STUDYROOM_API_BASE") or "").rstrip("/")
+    token = get_secret("STUDYROOM_AGENT_TOKEN")
+    if not base or not token:
+        return "StudyRoom API সেটআপ অসম্পূর্ণ: Secrets-এ STUDYROOM_API_BASE ও STUDYROOM_AGENT_TOKEN দিন।"
+    url = f"{base}/{path.lstrip('/')}"
+    if params:
+        clean = {k: v for k, v in params.items() if v not in (None, "", 0)}
+        if clean:
+            url += "?" + urllib.parse.urlencode(clean)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {
+        "X-Agent-Token": token,
+        "Accept": "application/json",
+        "User-Agent": "StudyRoomAgent/1.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            return resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return f"StudyRoom API ত্রুটি ({e.code}): {e.read().decode('utf-8', errors='ignore')}"
+    except Exception as e:
+        return f"StudyRoom API সংযোগে সমস্যা: {e}"
+
+
+def _strip_html(s) -> str:
+    s = re.sub(r"<[^>]+>", " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def fetch_studyroom_data(
+    resource: str = "questions",
+    bank_name: str = "",
+    topic_name: str = "",
+    topic_id: int = 0,
+    keyword: str = "",
+    limit: int = 20,
+    page: int = 1,
+) -> str:
+    """StudyRoom প্রশ্নব্যাংক থেকে ব্যাংকের তালিকা (resource='banks'), টপিক (resource='topics') বা
+    বিদ্যমান বহুনির্বাচনি প্রশ্ন (resource='questions') পড়ে আনে।"""
+    res = resource if resource in ("banks", "topics", "questions") else "questions"
+    params = {
+        "resource": res,
+        "bank_name": bank_name,
+        "topic_name": topic_name,
+        "topic_id": int(topic_id or 0),
+        "keyword": keyword,
+        "limit": max(1, min(int(limit or 20), 50)),
+        "page": max(1, int(page or 1)),
+    }
+    raw = _studyroom_request("GET", "fetch", params=params)
+    log_tool(f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: '{res}' তথ্য আনা হয়েছে")
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return raw[:3000]
+    if res != "questions" or not isinstance(obj.get("data"), list):
+        return json.dumps(obj, ensure_ascii=False)[:8000]
+    lines = []
+    for q in obj["data"]:
+        lines.append(
+            f"[id {q.get('id')} | topic {q.get('topic_id')}] {_strip_html(q.get('question_text'))}\n"
+            f"  ক) {_strip_html(q.get('option_a'))}  খ) {_strip_html(q.get('option_b'))}  "
+            f"গ) {_strip_html(q.get('option_c'))}  ঘ) {_strip_html(q.get('option_d'))}\n"
+            f"  সঠিক: {q.get('correct_option')} | কাঠিন্য: {q.get('difficulty')}"
+        )
+    return (f"মোট {len(lines)}টি প্রশ্ন (পৃষ্ঠা {page}):\n" + "\n".join(lines))[:8000]
+
+
+def _studyroom_questions_from_state(state: dict):
+    """সর্বশেষ তৈরি প্রশ্নপত্র থেকে StudyRoom API-র ফরম্যাটে প্রশ্ন বানায়; চিত্রযুক্ত প্রশ্ন বাদ দেয়।"""
+    bn_to_en = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
+    out, skipped = [], 0
+    for q in state.get("questions", []):
+        if str(q.get("stimulus_diagram_code") or "").strip():
+            skipped += 1
+            continue
+        parts = []
+        if q.get("stimulus_title"):
+            parts.append(str(q["stimulus_title"]).strip())
+        if q.get("stimulus_text"):
+            parts.append(str(q["stimulus_text"]).strip())
+        tbl = q.get("stimulus_table")
+        if isinstance(tbl, list):
+            for row in tbl:
+                if isinstance(row, (list, tuple)):
+                    parts.append(" | ".join(str(c) for c in row))
+        parts.append(str(q.get("question_text") or "").strip())
+        for r in q.get("roman_statements") or []:
+            parts.append(str(r).strip())
+        if q.get("roman_statements"):
+            parts.append(str(q.get("roman_prompt") or "নিচের কোনটি সঠিক?").strip())
+        opts = [str(o or "").strip()[:255] for o in (q.get("options") or ["", "", "", ""])]
+        opts += [""] * (4 - len(opts))
+        out.append({
+            "question_text": "\n".join(x for x in parts if x),
+            "option_a": opts[0], "option_b": opts[1], "option_c": opts[2], "option_d": opts[3],
+            "correct_option": bn_to_en.get(q.get("correct_option"), "A"),
+            "explanation": str(q.get("explanation") or "").strip(),
+        })
+    return out, skipped
+
+
+def upload_to_studyroom(
+    bank_name: str,
+    topic_id: int = 0,
+    topic_name: str = "",
+    create_test_paper: bool = True,
+    test_title: str = "",
+    duration_minutes: int = 30,
+    negative_mark_per_wrong: float = 0.0,
+    filename: str = "",
+) -> str:
+    """সর্বশেষ তৈরি (বা filename দিয়ে নির্দিষ্ট) প্রশ্নপত্রের প্রশ্নগুলো StudyRoom প্রশ্নব্যাংকে আপলোড করে।
+    শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললে চালাবে। আগে fetch_studyroom_data(resource='topics')
+    দিয়ে can_upload=true টপিকের topic_id নিশ্চিত করবে।"""
+    name = filename or st.session_state.get("latest_docx") or ""
+    state = st.session_state.get("active_exam_papers", {}).get(name)
+    if not state:
+        return "আপলোডের জন্য কোনো তৈরি প্রশ্নপত্র পাওয়া যায়নি। আগে প্রশ্নপত্র তৈরি করুন।"
+    if not topic_id and not topic_name:
+        return "ত্রুটি: topic_id (বা সম্পূর্ণ topic path) প্রয়োজন। আগে resource='topics' দিয়ে টপিক খুঁজুন।"
+    questions, skipped = _studyroom_questions_from_state(state)
+    if not questions:
+        return "আপলোডযোগ্য কোনো প্রশ্ন নেই।"
+    payload = {"bank_name": bank_name, "questions": questions[:200]}
+    if topic_id:
+        payload["topic_id"] = int(topic_id)
+    else:
+        payload["topic_name"] = topic_name
+    if create_test_paper:
+        payload["create_test_paper"] = True
+        payload["test_title"] = test_title or str(state.get("subject_name") or "মডেল টেস্ট")
+        payload["duration_minutes"] = int(duration_minutes or 30)
+        if negative_mark_per_wrong:
+            payload["negative_mark_per_wrong"] = float(negative_mark_per_wrong)
+    raw = _studyroom_request("POST", "upload", payload=payload)
+    log_tool(f"📤 StudyRoom আপলোড টুল: '{name}' থেকে {len(payload['questions'])}টি প্রশ্ন পাঠানো হয়েছে")
+    note = f"\n(চিত্রযুক্ত {skipped}টি প্রশ্ন আপলোড হয়নি, কারণ API-তে ছবি পাঠানো যায় না।)" if skipped else ""
+    return raw[:3000] + note + "\nমনে রাখবে: অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।"
+
+
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -3794,6 +3943,7 @@ agent_instruction = """
   ৪) ব্যবহারকারী একাধিক অধ্যায়/গল্প/কবিতার নাম দিলে (যেমন 'ক ও খ') প্রশ্ন তৈরির আগে প্রতিটির জন্য আলাদাভাবে 'read_pdf_chapter' (না পেলে 'search_pdf_topic') চালিয়ে সবগুলোর পাঠ্যাংশ পড়বে। বানান কিছুটা আলাদা হলেও (যেমন প্রত্যুপকার/প্রত্যুপোকার) সেটি বাদ দেবে না। প্রশ্নগুলো সব অংশ থেকে প্রায় সমানভাবে নেবে।
   ৫) বাংলা সাহিত্য বা অন্য পাঠ্যবইয়ের প্রশ্ন কেবল পড়া পাঠ্যাংশ থেকে করবে; লেখকের জীবনী বা সাধারণ জ্ঞানের প্রশ্ন দিয়ে সংখ্যা পূরণ করবে না। ব্যবহারকারী ঠিক যতটি প্রশ্ন চেয়েছেন ততটিই তৈরি করবে।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
+- StudyRoom প্রশ্নব্যাংক (API): ব্যাংকের তালিকা, টপিক বা বিদ্যমান প্রশ্ন দেখতে 'fetch_studyroom_data' (resource=banks/topics/questions) চালাবে। আপলোডের আগে অবশ্যই resource=topics দিয়ে সঠিক টপিক খুঁজে can_upload=true টপিকের topic_id নিশ্চিত করবে (টপিক নিজে বানাবে না বা অনুমান করবে না)। 'upload_to_studyroom' শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললেই চালাবে; এটি সর্বশেষ তৈরি প্রশ্নপত্র থেকেই প্রশ্ন নেয়, তাই প্রশ্ন আবার লিখবে না। আপলোডের পর জানাবে যে অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
 """
@@ -3836,6 +3986,8 @@ if "chat" not in st.session_state:
                 generate_diagram,
                 export_to_word,
                 search_live_web,
+                fetch_studyroom_data,
+                upload_to_studyroom,
             ],
             temperature=0.2,
         ),
