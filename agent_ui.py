@@ -3806,12 +3806,15 @@ def fetch_studyroom_data(
     bank_name: str = "",
     topic_name: str = "",
     topic_id: int = 0,
+    parent_id: int = -1,
     keyword: str = "",
     limit: int = 20,
     page: int = 1,
 ) -> str:
     """StudyRoom প্রশ্নব্যাংক থেকে ব্যাংকের তালিকা (resource='banks'), টপিক (resource='topics') বা
-    বিদ্যমান বহুনির্বাচনি প্রশ্ন (resource='questions') পড়ে আনে।"""
+    বিদ্যমান বহুনির্বাচনি প্রশ্ন (resource='questions') পড়ে আনে।
+    টপিক ধাপে ধাপে (শ্রেণি -> বিভাগ -> বিষয় -> অধ্যায় -> উপ-টপিক) খুঁজতে parent_id=0 (রুট)
+    এবং পরবর্তী ধাপে নির্বাচিত টপিকের id-কে parent_id হিসেবে পাঠাবে।"""
     res = resource if resource in ("banks", "topics", "questions") else "questions"
     params = {
         "resource": res,
@@ -3822,6 +3825,9 @@ def fetch_studyroom_data(
         "limit": max(1, min(int(limit or 20), 50)),
         "page": max(1, int(page or 1)),
     }
+    if res == "topics" and int(parent_id) >= 0:
+        params["parent_id"] = str(int(parent_id))
+
     raw = _studyroom_request("GET", "fetch", params=params)
     log_tool(f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: '{res}' তথ্য আনা হয়েছে")
     try:
@@ -3943,7 +3949,7 @@ agent_instruction = """
   ৪) ব্যবহারকারী একাধিক অধ্যায়/গল্প/কবিতার নাম দিলে (যেমন 'ক ও খ') প্রশ্ন তৈরির আগে প্রতিটির জন্য আলাদাভাবে 'read_pdf_chapter' (না পেলে 'search_pdf_topic') চালিয়ে সবগুলোর পাঠ্যাংশ পড়বে। বানান কিছুটা আলাদা হলেও (যেমন প্রত্যুপকার/প্রত্যুপোকার) সেটি বাদ দেবে না। প্রশ্নগুলো সব অংশ থেকে প্রায় সমানভাবে নেবে।
   ৫) বাংলা সাহিত্য বা অন্য পাঠ্যবইয়ের প্রশ্ন কেবল পড়া পাঠ্যাংশ থেকে করবে; লেখকের জীবনী বা সাধারণ জ্ঞানের প্রশ্ন দিয়ে সংখ্যা পূরণ করবে না। ব্যবহারকারী ঠিক যতটি প্রশ্ন চেয়েছেন ততটিই তৈরি করবে।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
-- StudyRoom প্রশ্নব্যাংক (API): ব্যাংকের তালিকা, টপিক বা বিদ্যমান প্রশ্ন দেখতে 'fetch_studyroom_data' (resource=banks/topics/questions) চালাবে। আপলোডের আগে অবশ্যই resource=topics দিয়ে সঠিক টপিক খুঁজে can_upload=true টপিকের topic_id নিশ্চিত করবে (টপিক নিজে বানাবে না বা অনুমান করবে না)। 'upload_to_studyroom' শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললেই চালাবে; এটি সর্বশেষ তৈরি প্রশ্নপত্র থেকেই প্রশ্ন নেয়, তাই প্রশ্ন আবার লিখবে না। আপলোডের পর জানাবে যে অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।
+- StudyRoom প্রশ্নব্যাংক (API): ব্যাংকের তালিকা, টপিক বা বিদ্যমান প্রশ্ন দেখতে 'fetch_studyroom_data' (resource=banks/topics/questions) চালাবে। কোনো নির্দিষ্ট শ্রেণি/বিভাগ/বিষয়/অধ্যায়ের টপিক খুঁজতে resource='topics'-এর সাথে parent_id=0 দিয়ে শুরু করে ধাপে ধাপে পরবর্তী টপিকের id-কে parent_id হিসেবে পাঠাবে (অথবা সরাসরি topic_name দিয়ে খুঁজবে)। আপলোডের আগে অবশ্যই resource=topics দিয়ে সঠিক টপিক খুঁজে can_upload=true টপিকের topic_id নিশ্চিত করবে (টপিক নিজে বানাবে না বা অনুমান করবে না)। 'upload_to_studyroom' শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললেই চালাবে; এটি সর্বশেষ তৈরি প্রশ্নপত্র থেকেই প্রশ্ন নেয়, তাই প্রশ্ন আবার লিখবে না। আপলোডের পর জানাবে যে অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
 """
@@ -4351,6 +4357,38 @@ def _sr_call_bank(params: dict, bank_title: str):
     return rows, err
 
 
+_SR_LEVEL_LABELS = [
+    "১. শ্রেণি / স্তর",
+    "২. বিভাগ / গ্রুপ",
+    "৩. বিষয়",
+    "৪. অধ্যায়",
+    "৫. প্রশ্নের ধরন",
+    "৬. উপ-টপিক",
+]
+
+
+def _sr_get_children(bank_title: str, parent_id: int = 0):
+    """নির্দিষ্ট ব্যাংক ও parent_id অনুযায়ী সাব-টপিক আনে এবং সেশনে ক্যাশ করে।"""
+    cache = st.session_state.setdefault("sr_tree_cache", {})
+    cache_key = f"{bank_title}::{parent_id}"
+    if cache_key in cache:
+        return cache[cache_key], ""
+
+    params = {"resource": "topics", "limit": 100, "parent_id": str(int(parent_id))}
+    rows, err = _sr_call_bank(params, bank_title)
+    if parent_id == 0 and (rows is None or not rows):
+        # API যদি রুট টপিকের জন্য parent_id ছাড়া চায় তবে ফলব্যাক
+        fallback_rows, fallback_err = _sr_call_bank(
+            {"resource": "topics", "limit": 100}, bank_title
+        )
+        if fallback_rows:
+            rows, err = fallback_rows, fallback_err
+
+    if rows is not None:
+        cache[cache_key] = rows
+    return rows, err
+
+
 def _sr_clean(s) -> str:
     s = re.sub(r"<img[^>]*>", " [চিত্র] ", str(s or ""), flags=re.IGNORECASE)
     return _strip_html(s)
@@ -4624,49 +4662,80 @@ with st.sidebar:
             )
             st.rerun()
 
-    # --- StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনার প্যানেল ---
+    # --- StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনার প্যানেল (parent_id সার্ভার-সাইড ড্রিল-ডাউন) ---
     st.divider()
     with st.expander("**🗄️ StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনুন**", expanded=False):
-        if st.button("🔄 ব্যাংক তালিকা লোড করুন", key="sr_load_banks", use_container_width=True):
+        _top_c1, _top_c2 = st.columns([3, 1])
+        if _top_c1.button("🔄 ব্যাংক লোড করুন", key="sr_load_banks", use_container_width=True):
             _rows, _err = _sr_call({"resource": "banks", "limit": 50})
             if _rows is None:
                 st.error(_err)
             else:
                 st.session_state["sr_banks"] = _rows
-                st.session_state.pop("sr_topics", None)
-                st.session_state.pop("sr_questions", None)
+                for _k in ("sr_tree_cache", "sr_questions", "sr_last_bank"):
+                    st.session_state.pop(_k, None)
+        if _top_c2.button("🧹", key="sr_clear_cache", help="টপিক ক্যাশ রিসেট করুন", use_container_width=True):
+            st.session_state.pop("sr_tree_cache", None)
+            st.rerun()
 
         _banks = st.session_state.get("sr_banks") or []
         if _banks:
             _bank_titles = [str(b.get("title", "")) for b in _banks]
-            _sel_bank = st.selectbox("ব্যাংক", _bank_titles, key="sr_bank_sel")
-            _topic_q = st.text_input("টপিকের নাম (আংশিক)", key="sr_topic_q", placeholder="যেমন: অর্থনীতি")
-            if st.button("🔎 টপিক খুঁজুন", key="sr_find_topics", use_container_width=True):
-                _rows, _err = _sr_call_bank(
-                    {"resource": "topics", "topic_name": _topic_q, "limit": 50}, _sel_bank
-                )
-                if _rows is None:
-                    st.error(_err)
-                elif not _rows:
-                    st.warning("কোনো টপিক পাওয়া যায়নি।")
-                else:
-                    st.session_state["sr_topics"] = _rows
-                    st.session_state.pop("sr_questions", None)
+            _sel_bank = st.selectbox("🏛️ প্রশ্নব্যাংক", _bank_titles, key="sr_bank_sel")
 
-            _topics = st.session_state.get("sr_topics") or []
-            if _topics:
-                _labels = [f"{t.get('path') or t.get('title')} (#{t.get('id')})" for t in _topics]
-                _sel_label = st.selectbox("টপিক", _labels, key="sr_topic_sel")
-                _sel_topic = _topics[_labels.index(_sel_label)] if _sel_label in _labels else _topics[0]
+            if st.session_state.get("sr_last_bank") != _sel_bank:
+                st.session_state["sr_last_bank"] = _sel_bank
+                st.session_state.pop("sr_questions", None)
+
+            # --- parent_id দিয়ে ধাপে ধাপে সাব-টপিক লোড ---
+            _current_parent = 0
+            _selected_topic = None
+            _breadcrumb = [_sel_bank]
+
+            for _lvl, _lvl_label in enumerate(_SR_LEVEL_LABELS):
+                _children, _err = _sr_get_children(_sel_bank, _current_parent)
+                if _err:
+                    st.error(_err)
+                    break
+                if not _children:
+                    break
+
+                _opt_labels = []
+                for _t in _children:
+                    _t_name = str(_t.get("title") or _t.get("name") or f"Topic #{_t.get('id')}")
+                    _q_cnt = _t.get("questions_count") or _t.get("question_count")
+                    _opt_labels.append(f"{_t_name} ({_q_cnt})" if _q_cnt is not None else _t_name)
+
+                _pick = st.selectbox(
+                    _lvl_label,
+                    options=["— নির্বাচন করুন —"] + _opt_labels,
+                    key=f"sr_node_{_sel_bank}_{_lvl}_{_current_parent}",
+                )
+                if _pick == "— নির্বাচন করুন —":
+                    break
+
+                _chosen_idx = _opt_labels.index(_pick)
+                _selected_topic = _children[_chosen_idx]
+                _breadcrumb.append(str(_selected_topic.get("title") or _selected_topic.get("name") or _pick))
+                _current_parent = int(_selected_topic.get("id") or 0)
+                if not _current_parent:
+                    break
+
+            if len(_breadcrumb) > 1:
+                st.caption("📍 " + " › ".join(_breadcrumb))
+
+            if _selected_topic:
                 _kw = st.text_input("কীওয়ার্ড (ঐচ্ছিক)", key="sr_kw")
-                _c1, _c2 = st.columns(2)
-                _lim = _c1.number_input("প্রশ্ন সংখ্যা", min_value=1, max_value=50, value=20, key="sr_limit")
+                _c1, _c2, _c3 = st.columns(3)
+                _lim = _c1.number_input("সংখ্যা", min_value=1, max_value=50, value=20, key="sr_limit")
                 _pg = _c2.number_input("পৃষ্ঠা", min_value=1, max_value=999, value=1, key="sr_page")
+                _diff = _c3.selectbox("মান", ["সব", "EASY", "MEDIUM", "HARD"], key="sr_diff")
+
                 if st.button("📥 প্রশ্ন আনুন", key="sr_fetch_q", type="primary", use_container_width=True):
                     _rows, _err = _sr_call_bank(
                         {
                             "resource": "questions",
-                            "topic_id": _sel_topic.get("id"),
+                            "topic_id": _selected_topic.get("id"),
                             "keyword": _kw,
                             "limit": int(_lim),
                             "page": int(_pg),
@@ -4675,13 +4744,17 @@ with st.sidebar:
                     )
                     if _rows is None:
                         st.error(_err)
-                    elif not _rows:
-                        st.warning("এই টপিকে কোনো প্রশ্ন পাওয়া যায়নি।")
                     else:
-                        st.session_state["sr_questions"] = _rows
-                        st.session_state["sr_questions_label"] = (
-                            f"{_sel_bank} › {_sel_topic.get('path') or _sel_topic.get('title')}"
-                        )
+                        if _diff != "সব":
+                            _rows = [
+                                r for r in _rows
+                                if str(r.get("difficulty") or "").upper() == _diff
+                            ]
+                        if not _rows:
+                            st.warning("এই টপিক/ফিল্টারে কোনো প্রশ্ন পাওয়া যায়নি।")
+                        else:
+                            st.session_state["sr_questions"] = _rows
+                            st.session_state["sr_questions_label"] = " › ".join(_breadcrumb)
 
         _qs = st.session_state.get("sr_questions") or []
         if _qs:
