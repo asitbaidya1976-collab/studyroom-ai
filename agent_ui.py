@@ -2070,6 +2070,36 @@ def _clean_single_option_value(val) -> str:
     return _fix_bangla_glitches(txt)
 
 
+def _roman_fix_fields(opt_vals: list, romans: list):
+    """বহুপদী প্রশ্নে ১/২/৩ কে i/ii/iii-তে রূপান্তর করে (অপশন ও বিবৃতি উভয়ে)।"""
+    to_roman = {"১": "i", "২": "ii", "৩": "iii", "1": "i", "2": "ii", "3": "iii"}
+
+    def _opt(v):
+        t = (v or "").strip()
+        if t and re.fullmatch(r"[\s,ও()১২৩123]+", t) and re.search(r"[১২৩123]", t) and re.search(r"[,ও]", t):
+            t = re.sub(r"[১২৩123]", lambda m: to_roman[m.group()], t)
+            t = t.replace("(", "").replace(")", "")
+            t = re.sub(r"\s+", " ", t).strip()
+        return t
+
+    new_opts = [_opt(v) for v in opt_vals]
+
+    marker = re.compile(r"^\(?\s*(i{1,3}|iv|[১২৩123])\s*\)?\s*[\.\)\-:।]?\s*", re.IGNORECASE)
+    fixed, has_marker = [], 0
+    for ln in romans or []:
+        s = str(ln).strip()
+        m = marker.match(s)
+        if m and (m.group(1).lower().startswith("i") or m.group(1) in to_roman):
+            has_marker += 1
+            token = m.group(1)
+            rn = to_roman.get(token, token.lower())
+            s = f"{rn}. " + s[m.end():].strip()
+        fixed.append(s)
+    if fixed and has_marker == 0 and 2 <= len(fixed) <= 3:
+        fixed = [f"{['i', 'ii', 'iii'][i]}. {s}" for i, s in enumerate(fixed)]
+    return new_opts, fixed
+
+
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
@@ -2137,6 +2167,8 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
                     found = q[k_try]
                     break
             opt_vals[i] = _clean_single_option_value(found)
+
+    opt_vals, romans = _roman_fix_fields(opt_vals, romans)
 
     raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
     if isinstance(raw_corr, dict):
@@ -2539,7 +2571,7 @@ def create_board_exam_paper(
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         opts_str = " ".join(str(x) for x in norm_q["options"])
-        if ("i ও ii" in opts_str or "i, ii ও iii" in opts_str) and not norm_q["roman_statements"]:
+        if re.search(r"\bi{1,3}\b\s*(?:ও|,)", opts_str) and len(norm_q["roman_statements"]) < 3:
             missing_roman_qs.append(to_bn_num(q_serial))
 
     if missing_roman_qs:
@@ -3754,6 +3786,7 @@ agent_instruction = """
      - যে অধ্যায়ে চিত্র বা লেখচিত্র রয়েছে (যেমন: উচ্চতর গণিতের সেট ও ফাংশনে ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র; জ্যামিতি ও পরিমিতির ত্রিভুজ/বৃত্ত/ঘনবস্তু; পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেন্স/লেখচিত্র; রসায়নের পরমাণু মডেল/শক্তি লেখচিত্র; পরিসংখ্যানের আয়তলেখ/বহুভুজ/অজিভ রেখা; অর্থনীতির DD'/SS', PPC, TU/MU), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে) এবং প্রশ্নের শুরুতে 'নিচের চিত্রটি লক্ষ কর:' লিখবে।
      - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৬) বহুপদী সমাপ্তিসূচক প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ): প্রতি ৩০টি প্রশ্নের সেটে কমপক্ষে ৫টি (প্রতি ১৫টির ব্যাচে কমপক্ষে ২–৩টি) প্রশ্ন বহুপদী সমাপ্তিসূচক হবে। এই প্রশ্নের JSON-এ অবশ্যই থাকবে: "question_text": প্রশ্নের মূল বাক্য (যেমন 'নিচের তথ্যগুলো লক্ষ কর:'), "roman_statements": ["i. প্রথম বিবৃতি", "ii. দ্বিতীয় বিবৃতি", "iii. তৃতীয় বিবৃতি"], "roman_prompt": "নিচের কোনটি সঠিক?", এবং "options": {"ক": "i ও ii", "খ": "i ও iii", "গ": "ii ও iii", "ঘ": "i, ii ও iii"}। রোমান সংখ্যা i, ii, iii-ই ব্যবহার করবে, কখনোই ১, ২, ৩ নয়। বিবৃতিগুলো stimulus_text বা stimulus_table-এ না দিয়ে শুধু 'roman_statements'-এ দেবে। প্রতিটি বিবৃতি পাঠ্যাংশ থেকে হবে; কোনোটি সত্য ও কোনোটি মিথ্যা বিবৃতি রাখলে সঠিক উত্তর অবশ্যই মিলিয়ে দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
@@ -4291,7 +4324,7 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। "
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। বহুপদী প্রশ্নে অবশ্যই 'roman_statements' (i., ii., iii.) ও 'roman_prompt' ফিল্ড দেবে এবং অপশনে ১, ২, ৩ নয়, i, ii, iii লিখবে; কমপক্ষে ৫টি প্রশ্ন বহুপদী হবে। "
                 f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
                 f"তবে **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে; আর অধ্যায়ে চিত্র না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
