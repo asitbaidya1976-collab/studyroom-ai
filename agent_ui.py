@@ -2372,7 +2372,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         has_diag = False
         if stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-        if not has_diag:
+        if not has_diag and not q.get("no_auto_diagram"):
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
             temp_diagrams.append(diag_file)
@@ -4390,6 +4390,44 @@ def _sr_format_questions(rows) -> str:
     return "\n\n---\n\n".join(out)
 
 
+def _sr_build_docx(rows, file_name, school, subject, code, duration, columns, full_marks, include_omr, include_key) -> tuple[str, int]:
+    """StudyRoom প্রশ্নব্যাংকের আনা প্রশ্ন সরাসরি (মডেল ছাড়াই) Word প্রশ্নপত্রে রূপান্তর করে।"""
+    clean_name = re.sub(r"[^\w\-_\. ]", "_", file_name).strip() or "StudyRoom_Paper"
+    if not clean_name.endswith(".docx"):
+        clean_name += ".docx"
+    questions = []
+    for n, q in enumerate(rows, 1):
+        stim = _sr_stim_text(q.get("stimulus"))
+        raw = {
+            "question_text": _sr_clean(q.get("question_text")),
+            "stimulus_text": stim,
+            "options": [
+                _sr_clean(q.get("option_a")), _sr_clean(q.get("option_b")),
+                _sr_clean(q.get("option_c")), _sr_clean(q.get("option_d")),
+            ],
+            "correct_option": str(q.get("correct_option") or "A").upper(),
+            "explanation": _sr_clean(q.get("explanation")),
+        }
+        nq = _normalize_question_dict(raw, n)
+        nq["no_auto_diagram"] = True
+        questions.append(nq)
+    state = {
+        "school_name": school.strip() or "StudyRoom Model School",
+        "subject_name": subject.strip() or "বহুনির্বাচনি অভীক্ষা",
+        "subject_code": code.strip() or "১১০",
+        "duration": duration.strip() or f"{to_bn_num(len(questions))} মিনিট",
+        "full_marks": (full_marks or "").strip() or to_bn_num(len(questions)),
+        "columns": columns if columns in (1, 2, 3) else 3,
+        "include_omr_footer": bool(include_omr),
+        "include_answer_key": bool(include_key),
+        "questions": questions,
+    }
+    st.session_state.setdefault("active_exam_papers", {})[clean_name] = state
+    total = _render_board_docx_from_state(clean_name, state)
+    st.session_state["latest_docx"] = clean_name
+    return clean_name, total
+
+
 def _sr_questions_xlsx(rows) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -4669,6 +4707,41 @@ with st.sidebar:
                     }
                 )
                 st.rerun()
+            with st.form("sr_docx_form"):
+                st.markdown("**📝 এই প্রশ্নগুলো দিয়ে Word প্রশ্নপত্র**")
+                _d_school = st.text_input("প্রতিষ্ঠানের নাম", key="sr_d_school", placeholder="যেমন: কুমিল্লা হাই স্কুল")
+                _d_subject = st.text_input("বিষয় ও অভীক্ষা", key="sr_d_subject", placeholder="যেমন: অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা")
+                _dc1, _dc2 = st.columns(2)
+                _d_code = _dc1.text_input("বিষয় কোড", key="sr_d_code", placeholder="যেমন: ১০৯")
+                _d_dur = _dc2.text_input("সময়", key="sr_d_dur", placeholder="যেমন: ৩০ মিনিট")
+                _dc3, _dc4 = st.columns(2)
+                _d_cols = _dc3.selectbox("কলাম", [3, 2, 1], key="sr_d_cols", format_func=lambda c: f"{to_bn_num(c)} কলাম")
+                _d_marks = _dc4.text_input("পূর্ণমান", key="sr_d_marks", placeholder=f"যেমন: {to_bn_num(len(_qs))}")
+                _d_omr = st.checkbox("নিচে OMR বৃত্ত সারি", value=True, key="sr_d_omr")
+                _d_key = st.checkbox("শেষ পৃষ্ঠায় উত্তরমালা", value=True, key="sr_d_key")
+                _d_go = st.form_submit_button("📝 Word প্রশ্নপত্র তৈরি করুন", type="primary", use_container_width=True)
+            if _d_go:
+                try:
+                    _fname, _tot = _sr_build_docx(
+                        _qs, "StudyRoom_Question_Paper", _d_school, _d_subject, _d_code,
+                        _d_dur, int(_d_cols), _d_marks, _d_omr, _d_key,
+                    )
+                    st.session_state["sr_docx_ready"] = _fname
+                    st.success(f"{to_bn_num(_tot)}টি প্রশ্নের প্রশ্নপত্র তৈরি হয়েছে।")
+                except Exception as _e:
+                    st.error(f"প্রশ্নপত্র তৈরিতে ত্রুটি: {_e}")
+            _ready = st.session_state.get("sr_docx_ready")
+            if _ready and os.path.exists(_ready):
+                with open(_ready, "rb") as _f:
+                    st.download_button(
+                        f"📥 Word ডাউনলোড ({_ready})",
+                        data=_f.read(),
+                        file_name=_ready,
+                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        type="primary",
+                        use_container_width=True,
+                        key="sr_dl_docx",
+                    )
             _task = st.text_input(
                 "এই প্রশ্নগুলো দিয়ে এজেন্টকে কী করাবেন?",
                 key="sr_task",
