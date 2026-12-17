@@ -2970,6 +2970,15 @@ def list_pdf_chapters(filename: str = "") -> str:
     return "\n".join(lines)
 
 
+_BN_VOWEL_SIGNS = "\u09BE\u09BF\u09C0\u09C1\u09C2\u09C3\u09C7\u09C8\u09CB\u09CC\u09D7"
+
+
+def _loose_bn(s: str) -> str:
+    """বানানের ছোটখাটো ভিন্নতা (প্রত্যুপকার/প্রত্যুপোকার) উপেক্ষা করতে স্বরচিহ্ন ও স্পেস বাদ দেয়।"""
+    s = unicodedata.normalize("NFC", s or "").lower()
+    return "".join(ch for ch in s if ch not in _BN_VOWEL_SIGNS and not ch.isspace())
+
+
 def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
     """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -2994,6 +3003,14 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
         for ch in chapters:
             ctitle = unicodedata.normalize("NFC", ch.get("title", "")).lower()
             if ctitle and (query_clean.lower() in ctitle or ctitle in query_clean.lower()):
+                target_ch = ch
+                break
+
+    if target_ch is None and chapters:
+        q_loose = _loose_bn(query_clean)
+        for ch in chapters:
+            c_loose = _loose_bn(ch.get("title", ""))
+            if len(c_loose) >= 3 and q_loose and (c_loose in q_loose or q_loose in c_loose):
                 target_ch = ch
                 break
 
@@ -3731,8 +3748,8 @@ agent_instruction = """
      - "correct_option": "ক" (বা খ/গ/ঘ)
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
   ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
-     - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
-     - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+     - প্রশ্ন সংখ্যা ১৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ১৫-এর বেশি (যেমন ৩০, ৫০, ১০০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে সর্বোচ্চ ১৫টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) চিত্রযুক্ত প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
      - যে অধ্যায়ে চিত্র বা লেখচিত্র রয়েছে (যেমন: উচ্চতর গণিতের সেট ও ফাংশনে ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র; জ্যামিতি ও পরিমিতির ত্রিভুজ/বৃত্ত/ঘনবস্তু; পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেন্স/লেখচিত্র; রসায়নের পরমাণু মডেল/শক্তি লেখচিত্র; পরিসংখ্যানের আয়তলেখ/বহুভুজ/অজিভ রেখা; অর্থনীতির DD'/SS', PPC, TU/MU), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে) এবং প্রশ্নের শুরুতে 'নিচের চিত্রটি লক্ষ কর:' লিখবে।
      - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
@@ -3741,6 +3758,8 @@ agent_instruction = """
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
+  ৪) ব্যবহারকারী একাধিক অধ্যায়/গল্প/কবিতার নাম দিলে (যেমন 'ক ও খ') প্রশ্ন তৈরির আগে প্রতিটির জন্য আলাদাভাবে 'read_pdf_chapter' (না পেলে 'search_pdf_topic') চালিয়ে সবগুলোর পাঠ্যাংশ পড়বে। বানান কিছুটা আলাদা হলেও (যেমন প্রত্যুপকার/প্রত্যুপোকার) সেটি বাদ দেবে না। প্রশ্নগুলো সব অংশ থেকে প্রায় সমানভাবে নেবে।
+  ৫) বাংলা সাহিত্য বা অন্য পাঠ্যবইয়ের প্রশ্ন কেবল পড়া পাঠ্যাংশ থেকে করবে; লেখকের জীবনী বা সাধারণ জ্ঞানের প্রশ্ন দিয়ে সংখ্যা পূরণ করবে না। ব্যবহারকারী ঠিক যতটি প্রশ্ন চেয়েছেন ততটিই তৈরি করবে।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
@@ -3885,6 +3904,19 @@ def handle_direct_read_aloud(display_user_text: str):
         )
 
 
+def _guess_target_questions(text: str):
+    """ব্যবহারকারীর লেখা থেকে কতটি প্রশ্ন চাওয়া হয়েছে তা বের করে (যেমন '৩০টি বহুনির্বাচনি প্রশ্ন')।"""
+    t = unicodedata.normalize("NFC", str(text or "")).translate(
+        str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    )
+    m = re.search(r"(\d{1,3})\s*টি\s*(?:\S+\s+){0,2}?(?:প্রশ্ন|MCQ|বহুনির্বাচনি)", t)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 300:
+            return n
+    return None
+
+
 def run_agent_turn(payload, display_user_text: str):
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -3975,7 +4007,7 @@ def run_agent_turn(payload, display_user_text: str):
                     store = st.session_state.get("active_exam_papers", {})
                     return len(store.get(name, {}).get("questions", [])) if name else 0
 
-                target = st.session_state.pop("target_q_total", None)
+                target = st.session_state.pop("target_q_total", None) or _guess_target_questions(user_req_str)
 
                 # ধাপ ১: টুল একবারও না চললে প্রথম ব্যাচ জোর করে চালানো
                 if not st.session_state.current_docx:
@@ -3999,7 +4031,9 @@ def run_agent_turn(payload, display_user_text: str):
                     cmd = (
                         f"'create_board_exam_paper' টুল কল করো: filename='{fname}', append_mode=True। "
                         f"এ পর্যন্ত {have}টি প্রশ্ন হয়েছে; এবার প্রশ্ন নং {have+1} থেকে {have+n} পর্যন্ত "
-                        f"নতুন {n}টি প্রশ্ন যোগ করো (আগের প্রশ্ন পুনরাবৃত্তি করবে না)। শুধু টুল কল করবে।"
+                        f"নতুন {n}টি প্রশ্ন যোগ করো (আগের প্রশ্ন পুনরাবৃত্তি করবে না)। "
+                        f"প্রশ্নগুলো ব্যবহারকারীর নির্বাচিত সবগুলো অধ্যায়/গল্প থেকে সমানভাবে নেবে এবং শুধু বইয়ের পাঠ্যাংশ থেকে করবে। "
+                        f"কোনো অধ্যায় এখনো পড়া না হলে আগে read_pdf_chapter বা search_pdf_topic চালিয়ে সেটি পড়ে নাও।"
                     )
                     try:
                         time.sleep(1.0)
@@ -4238,10 +4272,10 @@ with st.sidebar:
             )
 
             batch_clause = (
-                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
-                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (১৫-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
+                f"সর্বোচ্চ ১৫টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
                 f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
-                if q_total_int > 30
+                if q_total_int > 15
                 else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
             )
 
