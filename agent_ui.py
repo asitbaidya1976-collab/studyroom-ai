@@ -244,7 +244,34 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
+FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
 load_dotenv()
+
+
+def _generate_content_with_fallback(client, contents, config=None):
+    """প্রাথমিক মডেলে 503/429 ত্রুটি এলে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে (Auto-Fallback) অনুরোধ সম্পন্ন করে।"""
+    last_err = None
+    for m_idx, m_name in enumerate(FALLBACK_MODELS):
+        for attempt in range(1, 3):
+            try:
+                return client.models.generate_content(
+                    model=m_name,
+                    contents=contents,
+                    config=config,
+                )
+            except errors.ServerError as e:
+                last_err = e
+                if attempt < 2:
+                    time.sleep(1.5)
+            except errors.ClientError as e:
+                last_err = e
+                err_s = str(e)
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
+                    break  # পরের ব্যাকআপ মডেলে যাও
+                raise
+    if last_err:
+        raise last_err
+    raise RuntimeError("No fallback model succeeded.")
 
 
 def get_secret(key_name: str) -> str:
@@ -812,22 +839,18 @@ def _vision_ocr_bytes(
     file_bytes: bytes, mime_type: str, client, prompt_text: str
 ) -> tuple[str, str]:
     """ছবি বা স্ক্যানড PDF অংশ থেকে Gemini Vision দিয়ে লেখা ও টেবিল পড়ে আনে।"""
-    for attempt in range(1, 4):
-        try:
-            part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
-            res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=[part, prompt_text],
-                config=types.GenerateContentConfig(temperature=0.1),
-            )
-            return (res.text or "").strip()[:45000], "Vision OCR"
-        except errors.ServerError:
-            if attempt < 3:
-                time.sleep(2)
-            else:
-                return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
-        except Exception as e:
-            return "", f"ত্রুটি: {str(e)}"
+    try:
+        part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
+        res = _generate_content_with_fallback(
+            client,
+            contents=[part, prompt_text],
+            config=types.GenerateContentConfig(temperature=0.1),
+        )
+        return (res.text or "").strip()[:45000], "Vision OCR"
+    except errors.ServerError:
+        return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
+    except Exception as e:
+        return "", f"ত্রুটি: {str(e)}"
     return "", "OCR ব্যর্থ হয়েছে"
 
 
@@ -4593,38 +4616,90 @@ if not api_key:
 if "client" not in st.session_state:
     st.session_state.client = genai.Client(api_key=api_key)
 
-if "chat" not in st.session_state:
-    st.session_state.chat = st.session_state.client.chats.create(
-        model="gemini-3.5-flash-lite",
-        config=types.GenerateContentConfig(
-            system_instruction=agent_instruction,
-            tools=[
-                create_board_exam_paper,
-                batch_evaluate_omr_sheets,
-                load_book_from_drive,
-                read_pdf_chapter,
-                list_pdf_chapters,
-                read_pdf_pages,
-                search_pdf_topic,
-                export_to_excel,
-                read_uploaded_document,
-                save_whatsapp_contact,
-                prepare_whatsapp_action,
-                play_youtube_song,
-                read_aloud,
-                draft_and_send_email,
-                build_website,
-                search_academic_articles,
-                save_study_note,
-                search_study_notes,
-                calculate_mcq_score,
-                generate_diagram,
-                export_to_word,
-                search_live_web,
-            ],
-            temperature=0.2,
-        ),
+def _get_agent_chat_config():
+    return types.GenerateContentConfig(
+        system_instruction=agent_instruction,
+        tools=[
+            create_board_exam_paper,
+            batch_evaluate_omr_sheets,
+            load_book_from_drive,
+            read_pdf_chapter,
+            list_pdf_chapters,
+            read_pdf_pages,
+            search_pdf_topic,
+            export_to_excel,
+            read_uploaded_document,
+            save_whatsapp_contact,
+            prepare_whatsapp_action,
+            play_youtube_song,
+            read_aloud,
+            draft_and_send_email,
+            build_website,
+            search_academic_articles,
+            save_study_note,
+            search_study_notes,
+            calculate_mcq_score,
+            generate_diagram,
+            export_to_word,
+            search_live_web,
+        ],
+        temperature=0.2,
     )
+
+
+def _create_agent_chat(model_name: str, history=None):
+    kwargs = {"model": model_name, "config": _get_agent_chat_config()}
+    if history:
+        kwargs["history"] = history
+    return st.session_state.client.chats.create(**kwargs)
+
+
+def _send_chat_with_fallback(payload):
+    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি অক্ষুণ্ণ রেখে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে সুইচ করে।"""
+    cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
+    # বর্তমান মডেলকে সবার আগে রেখে বাকি ব্যাকআপ মডেলগুলোর তালিকা তৈরি
+    ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
+    last_err = None
+
+    for m_idx, m_name in enumerate(ordered_models):
+        if m_idx > 0:
+            # আগের চ্যাট হিস্ট্রি সংরক্ষণ করে নতুন ব্যাকআপ মডেলে চ্যাট তৈরি
+            try:
+                old_hist = st.session_state.chat.get_history()
+            except Exception:
+                old_hist = None
+            try:
+                st.session_state.chat = _create_agent_chat(m_name, history=old_hist)
+                st.session_state["active_model_name"] = m_name
+                log_tool(f"🔄 অটো-ফলব্যাক: সার্ভার ব্যস্ত থাকায় `{m_name}` মডেলে সুইচ করা হয়েছে")
+            except Exception as ce:
+                last_err = ce
+                continue
+
+        for attempt in range(1, 3):
+            try:
+                return st.session_state.chat.send_message(payload)
+            except errors.ServerError as e:
+                last_err = e
+                if attempt < 2:
+                    time.sleep(1.5)
+            except errors.ClientError as e:
+                last_err = e
+                err_s = str(e)
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
+                    break  # পরের ব্যাকআপ মডেলে যাও
+                raise
+
+    if last_err:
+        raise last_err
+    raise RuntimeError("All models failed.")
+
+
+if "active_model_name" not in st.session_state:
+    st.session_state["active_model_name"] = FALLBACK_MODELS[0]
+
+if "chat" not in st.session_state:
+    st.session_state.chat = _create_agent_chat(st.session_state["active_model_name"])
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -4792,37 +4867,28 @@ def run_agent_turn(payload, display_user_text: str):
         with st.spinner("কাজ চলছে..."):
             reply = ""
             send_succeeded = False
-            for attempt in range(1, 5):
-                try:
-                    response = st.session_state.chat.send_message(final_payload)
-                    reply = response.text or ""
-                    send_succeeded = True
-                    break
-                except errors.ServerError:
-                    if attempt < 4:
-                        time.sleep(2 * attempt)
-                    else:
-                        reply = (
-                            "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে (503)। "
-                            "একবারেই পুরো বই না পড়ে ১৫টি করে প্রশ্ন চাইলে বা কয়েক সেকেন্ড পর আবার চেষ্টা করলে দ্রুত কাজ হবে।"
-                        )
-                except errors.ClientError as e:
-                    err_str = str(e)
-                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-                        if attempt < 2:
-                            time.sleep(3)
-                            continue
-                        reply = (
-                            "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
-                            "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
-                        )
-                    else:
-                        reply = (
-                            "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
-                            "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
-                            "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
-                        )
-                    break
+            try:
+                response = _send_chat_with_fallback(final_payload)
+                reply = response.text or ""
+                send_succeeded = True
+            except errors.ServerError:
+                reply = (
+                    "⚠️ সবগুলো সার্ভার (প্রাথমিক ও ব্যাকআপ) সাময়িকভাবে ব্যস্ত আছে (503)। "
+                    "কয়েক সেকেন্ড পর বা **'🔄 নতুন সেশন শুরু করুন'** চেপে আবার চেষ্টা করুন।"
+                )
+            except errors.ClientError as e:
+                err_str = str(e)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    reply = (
+                        "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
+                        "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
+                    )
+                else:
+                    reply = (
+                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
+                        "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
+                        "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                    )
 
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
             if send_succeeded and wants_board_paper and not st.session_state.current_docx:
@@ -4835,7 +4901,7 @@ def run_agent_turn(payload, display_user_text: str):
                     )
                     try:
                         time.sleep(1.0)
-                        b_resp = st.session_state.chat.send_message(batch_cmd)
+                        b_resp = _send_chat_with_fallback(batch_cmd)
                         if b_resp and b_resp.text:
                             reply = b_resp.text
                     except (errors.ServerError, errors.ClientError):
@@ -4866,7 +4932,7 @@ def run_agent_turn(payload, display_user_text: str):
                         )
                         try:
                             time.sleep(1.0)
-                            c_resp = st.session_state.chat.send_message(cont_cmd)
+                            c_resp = _send_chat_with_fallback(cont_cmd)
                             if c_resp and c_resp.text:
                                 reply = c_resp.text
                         except (errors.ServerError, errors.ClientError):
@@ -4988,6 +5054,7 @@ with st.sidebar:
         st.session_state.uploaded_docs_list = []
         reset_keys = [
             "chat",
+            "active_model_name",
             "latest_image",
             "latest_website",
             "latest_xlsx",
