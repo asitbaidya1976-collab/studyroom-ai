@@ -115,22 +115,39 @@ st.markdown(
         letter-spacing: 0.1px !important;
     }
 
-    /* ১-ক্লিক বোর্ড প্রশ্নপত্র এক্সপ্যান্ডার শিরোনাম বোল্ড ও ব্র্যান্ড পার্পল করা */
+    /* সাইডবার কমপ্যাক্ট লিস্ট লেআউট: আলাদা বক্স ছাড়াই নিচে নিচে ড্রপডাউন এরোসহ সাজানো */
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+        gap: 0.22rem !important;
+    }
     [data-testid="stSidebar"] [data-testid="stExpander"] {
-        border: 1px solid #E5D4F0 !important;
-        border-radius: 10px !important;
-        background-color: #FCF9FE !important;
+        border: none !important;
+        border-bottom: 1px solid #F1E9F7 !important;
+        border-radius: 0 !important;
+        background-color: transparent !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] details {
+        border: none !important;
+        background-color: transparent !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] summary {
+        background-color: transparent !important;
+        border-radius: 6px !important;
+        padding: 5px 6px !important;
+        min-height: 0 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
         background-color: #F6EBFD !important;
-        border-radius: 9px !important;
-        padding: 6px 10px !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] summary p,
     [data-testid="stSidebar"] [data-testid="stExpander"] summary strong {
-        font-size: 0.88rem !important;
-        font-weight: 800 !important;
-        color: #9E2296 !important;
+        font-size: 0.85rem !important;
+        font-weight: 700 !important;
+        color: #3B1740 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+        padding: 6px 4px 8px 4px !important;
     }
 
     /* সাইডবার ইনপুট বক্স: ব্যবহারকারীর লেখা যেন গাঢ় ও স্পষ্ট কালো দেখায় (Dark Mode-এও অস্পষ্ট হবে না) */
@@ -4239,42 +4256,34 @@ def run_agent_turn(payload, display_user_text: str):
 
 # --- বাম পাশের সাইডবার ---
 with st.sidebar:
-    st.markdown('<div class="sr-sb-title">🔊 ভয়েস রিডার সেটিংস</div>', unsafe_allow_html=True)
-    voice_choice = st.selectbox(
-        "পড়ে শোনানোর কণ্ঠস্বর",
-        options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
-        format_func=lambda v: (
-            "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
-        ),
-    )
-    st.session_state["selected_voice"] = voice_choice
-    st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
-
-    st.divider()
-    st.markdown('<div class="sr-sb-title">📎 আপলোড করা বই ও ফাইল</div>', unsafe_allow_html=True)
+    # আপলোড করা ফাইল থেকে অধ্যায় তালিকা আগেই প্রস্তুত রাখা
     active_docs = st.session_state.get("uploaded_docs_list", [])
     detected_pdf_chapters = []
-    if active_docs:
-        for d_item in active_docs:
-            st.success(f"{d_item['name']} ({d_item['mode']})")
-            ch_list = d_item.get("chapters") or []
-            if ch_list:
-                detected_pdf_chapters = ch_list
-                with st.expander(f"**📑 অধ্যায় সূচি ({len(ch_list)}টি)**"):
-                    for c in ch_list:
-                        ct = f": {c['title']}" if c.get("title") else ""
-                        st.caption(
-                            f"• **{c['label']}**{ct} (পৃ. {c['start_page']}–{c['end_page']})"
-                        )
-        if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
-            st.session_state.uploaded_docs_list = []
-            st.rerun()
-    else:
-        st.caption("নিচের '+' বাটনে PDF বই, নমুনা প্রশ্নপত্রের ছবি বা Word যুক্ত করুন।")
+    for d_item in active_docs:
+        ch_list = d_item.get("chapters") or []
+        if ch_list:
+            detected_pdf_chapters = ch_list
 
-    # --- Google Drive স্থায়ী PDF বই লাইব্রেরি ---
-    st.divider()
-    with st.expander("**☁️ ড্রাইভ বই লাইব্রেরি (Google Drive)**", expanded=False):
+    # ১. নতুন সেশন শুরু করুন
+    if st.button("🔄 নতুন সেশন শুরু করুন", type="primary", use_container_width=True):
+        st.session_state.messages = []
+        st.session_state.uploaded_docs_list = []
+        reset_keys = [
+            "chat",
+            "latest_image",
+            "latest_website",
+            "latest_xlsx",
+            "latest_docx",
+            "pending_sidebar_prompt",
+            "active_exam_papers",
+            "active_excel_sheets",
+        ]
+        for key in reset_keys:
+            st.session_state.pop(key, None)
+        st.rerun()
+
+    # ২. লিংক আপলোড (Google Drive বই লাইব্রেরি)
+    with st.expander("🔗 লিংক আপলোড", expanded=False):
         saved_books = load_drive_books()
         if saved_books:
             book_names = list(saved_books.keys())
@@ -4284,7 +4293,7 @@ with st.sidebar:
                 key="sb_drive_book_select",
             )
             c_load, c_del = st.columns([2, 1])
-            if c_load.button("📥 লোড করুন", type="primary", use_container_width=True, key="sb_drive_load_btn"):
+            if c_load.button("📥 লোড", type="primary", use_container_width=True, key="sb_drive_load_btn"):
                 target_url = saved_books[sel_book]
                 with st.spinner(f"ড্রাইভ থেকে '{sel_book}' ডাউনলোড ও ইনডেক্স হচ্ছে..."):
                     pdf_bytes, st_msg = _download_pdf_from_url(target_url)
@@ -4304,7 +4313,6 @@ with st.sidebar:
                 saved_books.pop(sel_book, None)
                 save_drive_books(saved_books)
                 st.rerun()
-            st.markdown("---")
 
         with st.form("gdrive_add_book_form"):
             gd_title = st.text_input(
@@ -4317,9 +4325,9 @@ with st.sidebar:
                 value="",
                 placeholder="https://drive.google.com/file/d/.../view",
             )
-            gd_save = st.checkbox("লাইব্রেরিতে স্থায়ীভাবে সেভ রাখুন", value=True)
+            gd_save = st.checkbox("স্থায়ীভাবে সেভ রাখুন", value=True)
             gd_submit = st.form_submit_button(
-                "🔗 ড্রাইভ থেকে বই লোড করুন",
+                "🔗 লিংক থেকে লোড করুন",
                 type="primary",
                 use_container_width=True,
             )
@@ -4349,9 +4357,51 @@ with st.sidebar:
                 else:
                     st.error(st_msg)
 
-    # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
-    st.divider()
-    with st.expander("**📝 ১-ক্লিক প্রশ্নপত্র তৈরি**", expanded=False):
+    # ৩. StudyRoom প্রশ্নব্যাংক
+    with st.expander("📚 StudyRoom প্রশ্নব্যাংক", expanded=False):
+        with st.form("studyroom_qbank_form"):
+            qb_class = st.selectbox(
+                "শ্রেণি / স্তর",
+                options=["নবম-দশম (SSC)", "একাদশ-দ্বাদশ (HSC)", "বিশ্ববিদ্যালয় ভর্তি", "বিসিএস ও চাকরি"],
+            )
+            qb_subject = st.text_input(
+                "বিষয়",
+                value="",
+                placeholder="যেমন: রসায়ন, উচ্চতর গণিত, অর্থনীতি",
+            )
+            qb_chapter = st.text_input(
+                "অধ্যায় / টপিক",
+                value="",
+                placeholder="যেমন: ২য় অধ্যায় (পদার্থের অবস্থা)",
+            )
+            qb_count = st.number_input(
+                "প্রশ্ন সংখ্যা",
+                min_value=5,
+                max_value=100,
+                value=25,
+                step=5,
+            )
+            qb_submit = st.form_submit_button(
+                "🔎 প্রশ্নব্যাংক থেকে তৈরি করুন",
+                type="primary",
+                use_container_width=True,
+            )
+        if qb_submit:
+            q_s = qb_subject.strip() or "সাধারণ বিষয়"
+            q_c = qb_chapter.strip() or "নির্বাচিত অধ্যায়"
+            q_n = int(qb_count)
+            qb_prompt = (
+                f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
+                f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
+                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন রাখবে; অধ্যায়ে চিত্র/লেখচিত্র থাকলেই কেবল চিত্র দেবে)। "
+                f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
+            )
+            qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
+            st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
+            st.rerun()
+
+    # ৪. ১-ক্লিক প্রশ্নপত্র তৈরি
+    with st.expander("📝 ১-ক্লিক প্রশ্নপত্র তৈরি", expanded=False):
         with st.form("one_click_board_paper_form"):
             sb_school = st.text_input(
                 "প্রতিষ্ঠানের নাম",
@@ -4481,53 +4531,34 @@ with st.sidebar:
             )
             st.rerun()
 
-    # --- StudyRoom প্রশ্নব্যাংক (API / ফিল্টার প্যানেল) ---
-    st.divider()
-    with st.expander("**📚 StudyRoom প্রশ্নব্যাংক**", expanded=False):
-        with st.form("studyroom_qbank_form"):
-            qb_class = st.selectbox(
-                "শ্রেণি / স্তর",
-                options=["নবম-দশম (SSC)", "একাদশ-দ্বাদশ (HSC)", "বিশ্ববিদ্যালয় ভর্তি", "বিসিএস ও চাকরি"],
-            )
-            qb_subject = st.text_input(
-                "বিষয়",
-                value="",
-                placeholder="যেমন: রসায়ন, উচ্চতর গণিত, অর্থনীতি",
-            )
-            qb_chapter = st.text_input(
-                "অধ্যায় / টপিক",
-                value="",
-                placeholder="যেমন: ২য় অধ্যায় (পদার্থের অবস্থা)",
-            )
-            qb_count = st.number_input(
-                "প্রশ্ন সংখ্যা",
-                min_value=5,
-                max_value=100,
-                value=25,
-                step=5,
-            )
-            qb_submit = st.form_submit_button(
-                "🔎 প্রশ্নব্যাংক থেকে প্রশ্ন তৈরি করুন",
-                type="primary",
-                use_container_width=True,
-            )
-        if qb_submit:
-            q_s = qb_subject.strip() or "সাধারণ বিষয়"
-            q_c = qb_chapter.strip() or "নির্বাচিত অধ্যায়"
-            q_n = int(qb_count)
-            qb_prompt = (
-                f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
-                f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
-                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন রাখবে; অধ্যায়ে চিত্র/লেখচিত্র থাকলেই কেবল চিত্র দেবে)। "
-                f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
-            )
-            qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
-            st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
-            st.rerun()
+    # ৫. হোয়াটসঅ্যাপ কন্টাক্টস
+    with st.expander("📱 হোয়াটসঅ্যাপ কন্টাক্টস", expanded=False):
+        saved_contacts = load_contacts()
+        if saved_contacts:
+            for cname, cphone in saved_contacts.items():
+                st.write(f"• **{cname}**: `+{cphone}`")
+        else:
+            st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
 
-    # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
-    st.divider()
-    with st.expander("**OMR মূল্যায়ন**", expanded=False):
+    # ৬. এজেন্টের স্থায়ী মেমোরি
+    with st.expander("🧠 এজেন্টের স্থায়ী মেমোরি", expanded=False):
+        for k, v in load_notes().items():
+            st.markdown(f"**📌 {k}:** {v}")
+
+    # ৭. ভয়েস রিডার সেটিংস
+    with st.expander("🔊 ভয়েস রিডার সেটিংস", expanded=False):
+        voice_choice = st.selectbox(
+            "পড়ে শোনানোর কণ্ঠস্বর",
+            options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
+            format_func=lambda v: (
+                "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
+            ),
+        )
+        st.session_state["selected_voice"] = voice_choice
+        st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
+
+    # অতিরিক্ত: OMR মূল্যায়ন
+    with st.expander("📊 OMR মূল্যায়ন", expanded=False):
         with st.form("batch_omr_eval_form"):
             omr_exam_title = st.text_input(
                 "পরীক্ষার শিরোনাম",
@@ -4565,23 +4596,24 @@ with st.sidebar:
             st.session_state["pending_sidebar_prompt"] = (omr_prompt, omr_badge)
             st.rerun()
 
-    st.divider()
-    st.markdown('<div class="sr-sb-title">📱 হোয়াটসঅ্যাপ কন্টাক্টস</div>', unsafe_allow_html=True)
-    saved_contacts = load_contacts()
-    if saved_contacts:
-        for cname, cphone in saved_contacts.items():
-            st.write(f"• **{cname}**: `+{cphone}`")
-    else:
-        st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
-
-    st.divider()
-    with st.expander("**🧠 এজেন্টের স্থায়ী মেমোরি**", expanded=False):
-        for k, v in load_notes().items():
-            st.markdown(f"**📌 {k}:** {v}")
+    # লোড করা বই/ফাইল থাকলে কেবল তখনই কমপ্যাক্ট ড্রপডাউনে দেখাবে
+    if active_docs:
+        with st.expander(f"📎 লোডকৃত বই ও ফাইল ({to_bn_num(len(active_docs))})", expanded=False):
+            for d_item in active_docs:
+                st.caption(f"✅ **{d_item['name']}** ({d_item['mode']})")
+                ch_list = d_item.get("chapters") or []
+                if ch_list:
+                    for c in ch_list:
+                        ct = f": {c['title']}" if c.get("title") else ""
+                        st.caption(
+                            f"• {c['label']}{ct} (পৃ. {c['start_page']}–{c['end_page']})"
+                        )
+            if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
+                st.session_state.uploaded_docs_list = []
+                st.rerun()
 
     latest_xlsx = st.session_state.get("latest_xlsx")
     if latest_xlsx and os.path.exists(latest_xlsx):
-        st.divider()
         xlsx_mime_sb = (
             "application/vnd.openxmlformats-officedocument"
             ".spreadsheetml.sheet"
@@ -4598,7 +4630,6 @@ with st.sidebar:
 
     latest_docx = st.session_state.get("latest_docx")
     if latest_docx and os.path.exists(latest_docx):
-        st.divider()
         docx_mime = (
             "application/vnd.openxmlformats-officedocument"
             ".wordprocessingml.document"
@@ -4612,24 +4643,6 @@ with st.sidebar:
                 key="sidebar_docx_dl",
                 use_container_width=True,
             )
-
-    st.divider()
-    if st.button("🔄 নতুন সেশন শুরু করুন", use_container_width=True):
-        st.session_state.messages = []
-        st.session_state.uploaded_docs_list = []
-        reset_keys = [
-            "chat",
-            "latest_image",
-            "latest_website",
-            "latest_xlsx",
-            "latest_docx",
-            "pending_sidebar_prompt",
-            "active_exam_papers",
-            "active_excel_sheets",
-        ]
-        for key in reset_keys:
-            st.session_state.pop(key, None)
-        st.rerun()
 
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
