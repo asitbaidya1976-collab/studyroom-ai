@@ -1081,7 +1081,7 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
-    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা")
     # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
     t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
@@ -2149,6 +2149,436 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         return False
 
 
+def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = None) -> bool:
+    """রসায়ন, পদার্থবিজ্ঞান, গণিত, পরিসংখ্যান ও অর্থনীতির জন্য রেডিমেড প্রিসেট চিত্র (diagram_type) আঁকে,
+    যাতে মডেলকে JSON-এর ভেতরে বড় Python কোড না লিখেই নির্ভুল চিত্র যুক্ত করা যায়।
+    """
+    dtype = (diagram_type or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not dtype:
+        return False
+
+    q = q or {}
+    combined = unicodedata.normalize(
+        "NFC",
+        f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
+    )
+    nums = _extract_en_numbers(combined)
+
+    plt.close("all")
+    fig, ax = plt.subplots(figsize=(2.6, 2.05), dpi=180)
+    try:
+        import numpy as np
+        import matplotlib.patches as patches
+
+        # === ১. রসায়ন (Chemistry) ===
+        if dtype in ("heating_curve", "heating_graph", "temp_time", "boiling_curve"):
+            # বরফ (-40°C) -> গলন (0°C) -> তরল -> স্ফুটন (100°C) -> বাষ্প
+            t_pts = [0, 1.0, 2.2, 3.5, 4.7, 5.5]
+            temp_pts = [-40, 0, 0, 100, 100, 135]
+            ax.plot([0, 0, 5.8], [-55, -55, -55], color="#111827", lw=0)
+            ax.axhline(0, color="#9CA3AF", ls=":", lw=0.8)
+            ax.plot(t_pts, temp_pts, color="#DC2626", lw=1.8, marker="o", markersize=3)
+            labels = [("A", 0.05, -46), ("B", 0.95, 8), ("C", 2.15, 8), ("D", 3.45, 108), ("E", 4.65, 108), ("F", 5.42, 138)]
+            for lbl, lx, ly in labels:
+                ax.text(lx, ly, lbl, fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.text(1.55, -14, "0°C", ha="center", fontsize=7, fontweight="bold")
+            ax.text(4.05, 86, "100°C", ha="center", fontsize=7, fontweight="bold")
+            ax.set_xlabel("Time (t)", fontsize=7.5, fontweight="bold")
+            ax.set_ylabel("Temp (°C)", fontsize=7.5, fontweight="bold")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.set_xticks([])
+            ax.set_yticks([-40, 0, 100])
+            ax.tick_params(axis="y", labelsize=6.5)
+            ax.set_xlim(-0.2, 5.9)
+            ax.set_ylim(-55, 152)
+            plt.tight_layout(pad=0.2)
+            plt.savefig(out_png, bbox_inches="tight", dpi=180)
+            plt.close("all")
+            return os.path.exists(out_png)
+
+        elif dtype in ("cooling_curve", "cooling_graph"):
+            t_pts = [0, 0.9, 2.1, 3.4, 4.6, 5.5]
+            temp_pts = [135, 100, 100, 0, 0, -35]
+            ax.axhline(0, color="#9CA3AF", ls=":", lw=0.8)
+            ax.plot(t_pts, temp_pts, color="#1E3A8A", lw=1.8, marker="o", markersize=3)
+            for lbl, lx, ly in [("A", 0.05, 138), ("B", 0.85, 108), ("C", 2.05, 108), ("D", 3.35, 8), ("E", 4.55, 8), ("F", 5.38, -46)]:
+                ax.text(lx, ly, lbl, fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.set_xlabel("Time (t)", fontsize=7.5, fontweight="bold")
+            ax.set_ylabel("Temp (°C)", fontsize=7.5, fontweight="bold")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.set_xticks([])
+            ax.set_yticks([-40, 0, 100])
+            ax.tick_params(axis="y", labelsize=6.5)
+            ax.set_xlim(-0.2, 5.9)
+            ax.set_ylim(-55, 152)
+            plt.tight_layout(pad=0.2)
+            plt.savefig(out_png, bbox_inches="tight", dpi=180)
+            plt.close("all")
+            return os.path.exists(out_png)
+
+        elif dtype in ("particle_states", "states_of_matter", "solid_liquid_gas"):
+            # ৩টি বক্সে কঠিন (A), তরল (B), গ্যাসীয় (C) কণার বিন্যাস
+            box_xs = [0.0, 1.9, 3.8]
+            titles = ["(A) Solid", "(B) Liquid", "(C) Gas"]
+            colors = ["#DBEAFE", "#FEF3C7", "#FCE7F3"]
+            for b_i, (bx, ttl, col) in enumerate(zip(box_xs, titles, colors)):
+                ax.add_patch(patches.Rectangle((bx, 0), 1.5, 1.5, facecolor=col, edgecolor="#111827", lw=1.2))
+                ax.text(bx + 0.75, -0.32, ttl, ha="center", fontsize=7.5, fontweight="bold")
+                if b_i == 0:
+                    for gx in [0.3, 0.6, 0.9, 1.2]:
+                        for gy in [0.3, 0.6, 0.9, 1.2]:
+                            ax.add_patch(patches.Circle((bx + gx, gy), 0.12, facecolor="#1E3A8A", edgecolor="#111827", lw=0.5))
+                elif b_i == 1:
+                    pts_l = [(0.3, 0.25), (0.65, 0.3), (1.05, 0.28), (1.25, 0.55), (0.45, 0.65), (0.85, 0.68), (0.28, 0.98), (0.72, 1.02), (1.15, 0.95)]
+                    for px, py in pts_l:
+                        ax.add_patch(patches.Circle((bx + px, py), 0.12, facecolor="#D97706", edgecolor="#111827", lw=0.5))
+                else:
+                    pts_g = [(0.35, 0.35), (1.15, 0.45), (0.65, 1.15), (1.2, 1.18)]
+                    for px, py in pts_g:
+                        ax.add_patch(patches.Circle((bx + px, py), 0.12, facecolor="#BE185D", edgecolor="#111827", lw=0.5))
+            ax.set_xlim(-0.2, 5.5)
+            ax.set_ylim(-0.5, 1.75)
+
+        elif dtype in ("bohr_atom", "atom_model", "energy_levels"):
+            ax.plot(0, 0, "ro", markersize=6)
+            ax.text(0, 0, "+", color="white", ha="center", va="center", fontsize=7, fontweight="bold")
+            for rad, lbl in [(0.7, "n=1 (K)"), (1.25, "n=2 (L)"), (1.8, "n=3 (M)")]:
+                ax.add_patch(patches.Circle((0, 0), rad, fill=False, edgecolor="#1E3A8A", lw=1.2, ls="--" if rad > 1.3 else "-"))
+                ax.text(rad * 0.72, rad * 0.72, lbl, fontsize=6.8, fontweight="bold", color="#1E3A8A")
+            ax.set_xlim(-2.1, 2.3)
+            ax.set_ylim(-2.0, 2.0)
+
+        elif dtype in ("activation_energy", "reaction_energy", "exothermic"):
+            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
+            x = np.linspace(0.3, 3.6, 120)
+            y = 1.6 + 1.3 * np.exp(-((x - 1.7) ** 2) / 0.35) - 0.35 * x
+            ax.plot(x, y, color="#9D174D", lw=1.7)
+            ax.text(-0.25, 3.1, "E", fontsize=8.5, fontweight="bold")
+            ax.text(3.8, -0.25, "Reaction", ha="right", fontsize=7.5, fontweight="bold")
+            ax.text(1.7, 2.75, "Ea", ha="center", fontsize=8, fontweight="bold", color="#9D174D")
+            ax.set_xlim(-0.5, 4.3)
+            ax.set_ylim(-0.5, 3.5)
+
+        # === ২. পদার্থবিজ্ঞান (Physics) ===
+        elif dtype in ("vt_graph", "velocity_time"):
+            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0, 1.5, 3.0, 3.8], [0, 2.4, 2.4, 0], color="#1E3A8A", lw=1.7)
+            ax.text(-0.25, 3.1, "v", fontsize=8.5, fontweight="bold")
+            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
+            ax.text(0.65, 1.4, "A", fontsize=8, fontweight="bold")
+            ax.text(2.2, 2.55, "B", fontsize=8, fontweight="bold")
+            ax.text(3.55, 1.3, "C", fontsize=8, fontweight="bold")
+            ax.set_xlim(-0.5, 4.4)
+            ax.set_ylim(-0.5, 3.6)
+
+        elif dtype in ("st_graph", "distance_time"):
+            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0, 1.6, 3.2], [0, 2.2, 2.2], color="#1E3A8A", lw=1.7)
+            ax.text(-0.25, 3.1, "s", fontsize=8.5, fontweight="bold")
+            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
+            ax.text(0.75, 1.3, "A", fontsize=8, fontweight="bold")
+            ax.text(2.35, 2.38, "B", fontsize=8, fontweight="bold")
+            ax.set_xlim(-0.5, 4.4)
+            ax.set_ylim(-0.5, 3.6)
+
+        elif dtype in ("circuit_series", "circuit"):
+            r1 = nums[0] if len(nums) >= 1 else "4"
+            r2 = nums[1] if len(nums) >= 2 else "6"
+            v_val = nums[2] if len(nums) >= 3 else "12"
+            ax.plot([0, 0, 1.1], [0, 1.8, 1.8], color="#111827", lw=1.4)
+            ax.plot([2.5, 3.6, 3.6, 0], [1.8, 1.8, 0, 0], color="#111827", lw=1.4)
+            ax.add_patch(patches.Rectangle((1.1, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+            ax.add_patch(patches.Rectangle((1.95, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+            ax.plot([1.65, 1.95], [1.8, 1.8], color="#111827", lw=1.4)
+            ax.text(1.37, 2.1, f"R1={r1}Ω", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(2.22, 2.1, f"R2={r2}Ω", ha="center", fontsize=7.5, fontweight="bold")
+            ax.plot([1.65, 1.65], [-0.25, 0.25], color="#DC2626", lw=2.0)
+            ax.plot([1.95, 1.95], [-0.14, 0.14], color="#111827", lw=2.0)
+            ax.text(1.8, -0.52, f"V = {v_val} V", ha="center", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.set_xlim(-0.4, 4.0)
+            ax.set_ylim(-0.75, 2.5)
+
+        elif dtype == "circuit_parallel":
+            r1 = nums[0] if len(nums) >= 1 else "4"
+            r2 = nums[1] if len(nums) >= 2 else "6"
+            v_val = nums[2] if len(nums) >= 3 else "12"
+            ax.plot([0, 0, 0.9], [0, 1.4, 1.4], color="#111827", lw=1.3)
+            ax.plot([0.9, 0.9, 1.3], [0.9, 1.9, 1.9], color="#111827", lw=1.3)
+            ax.plot([0.9, 1.3], [0.9, 0.9], color="#111827", lw=1.3)
+            ax.add_patch(patches.Rectangle((1.3, 1.72), 0.8, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+            ax.add_patch(patches.Rectangle((1.3, 0.72), 0.8, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
+            ax.plot([2.1, 2.5, 2.5], [1.9, 1.9, 0.9], color="#111827", lw=1.3)
+            ax.plot([2.1, 2.5], [0.9, 0.9], color="#111827", lw=1.3)
+            ax.plot([2.5, 3.4, 3.4, 0], [1.4, 1.4, 0, 0], color="#111827", lw=1.3)
+            ax.text(1.7, 2.22, f"R1={r1}Ω", ha="center", fontsize=7.2, fontweight="bold")
+            ax.text(1.7, 0.42, f"R2={r2}Ω", ha="center", fontsize=7.2, fontweight="bold")
+            ax.plot([1.55, 1.55], [-0.22, 0.22], color="#DC2626", lw=2.0)
+            ax.plot([1.85, 1.85], [-0.12, 0.12], color="#111827", lw=2.0)
+            ax.text(1.7, -0.48, f"V = {v_val} V", ha="center", fontsize=7.8, fontweight="bold", color="#DC2626")
+            ax.set_xlim(-0.4, 3.8)
+            ax.set_ylim(-0.7, 2.6)
+
+        elif dtype == "wave":
+            x = np.linspace(0, 4 * np.pi, 200)
+            y = np.sin(x)
+            ax.axhline(0, color="#111827", lw=1.2)
+            ax.axvline(0, color="#111827", lw=1.2)
+            ax.plot(x, y, color="#1E3A8A", lw=1.6)
+            ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
+            ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.5, 4 * np.pi + 0.5)
+            ax.set_ylim(-1.4, 1.4)
+
+        elif dtype in ("convex_lens", "lens"):
+            ax.axhline(0, color="#111827", lw=1.2)
+            ax.add_patch(patches.Ellipse((0, 0), 0.45, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.plot([-2.2, 0, 2.2], [0.8, 0.8, -0.8], color="#DC2626", lw=1.2)
+            ax.plot([-2.2, 2.2], [0.8, -0.8], color="#DC2626", lw=1.2)
+            ax.plot([-1.1, 1.1], [0, 0], "ko", markersize=3)
+            ax.text(-1.1, -0.3, "F", ha="center", fontsize=8, fontweight="bold")
+            ax.text(1.1, -0.3, "F'", ha="center", fontsize=8, fontweight="bold")
+            ax.text(0.1, -0.3, "O", fontsize=8, fontweight="bold")
+            ax.set_xlim(-2.5, 2.5)
+            ax.set_ylim(-1.5, 1.5)
+
+        # === ৩. গণিত (Math) ===
+        elif dtype == "venn":
+            ax.add_patch(patches.Rectangle((-2.2, -1.4), 4.4, 2.8, facecolor="#F8FAFC", edgecolor="#111827", lw=1.4))
+            ax.text(1.95, 1.15, "U", fontsize=8.5, fontweight="bold")
+            ax.add_patch(patches.Circle((-0.55, 0.0), 0.95, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4, alpha=0.65))
+            ax.add_patch(patches.Circle((0.55, 0.0), 0.95, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.4, alpha=0.65))
+            ax.text(-0.95, 0.65, "A", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+            ax.text(0.85, 0.65, "B", fontsize=8.5, fontweight="bold", color="#9D174D")
+            ax.text(-0.85, -0.1, "1, 3", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(0.0, -0.1, "2, 4", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(0.85, -0.1, "5, 6", ha="center", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-2.4, 2.4)
+            ax.set_ylim(-1.6, 1.6)
+
+        elif dtype in ("arrow_mapping", "mapping", "function_mapping"):
+            ax.add_patch(patches.Ellipse((-1.1, 0), 1.15, 2.5, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.add_patch(patches.Ellipse((1.1, 0), 1.15, 2.5, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.4))
+            ax.text(-1.1, 1.42, "A", ha="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+            ax.text(1.1, 1.42, "B", ha="center", fontsize=8.5, fontweight="bold", color="#92400E")
+            for idx_p, yp in enumerate([0.65, 0.0, -0.65], start=1):
+                ax.plot(-1.1, yp, "ko", markersize=3.5)
+                ax.plot(1.1, yp, "ko", markersize=3.5)
+                ax.text(-1.32, yp, str(idx_p), ha="right", va="center", fontsize=7.5, fontweight="bold")
+                ax.text(1.32, yp, str(idx_p * 2), ha="left", va="center", fontsize=7.5, fontweight="bold")
+                ax.annotate("", xy=(0.98, yp), xytext=(-0.98, yp), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
+            ax.set_xlim(-2.0, 2.0)
+            ax.set_ylim(-1.6, 1.75)
+
+        elif dtype in ("func_graph", "parabola"):
+            ax.axhline(0, color="#111827", lw=1.2)
+            ax.axvline(0, color="#111827", lw=1.2)
+            xs = np.linspace(-1.8, 1.8, 120)
+            ax.plot(xs, xs ** 2 - 0.8, color="#1E3A8A", lw=1.6)
+            ax.text(1.85, -0.25, "X", fontsize=8, fontweight="bold")
+            ax.text(0.12, 2.3, "Y", fontsize=8, fontweight="bold")
+            ax.text(-0.22, -0.25, "O", fontsize=8, fontweight="bold")
+            ax.set_xlim(-2.2, 2.2)
+            ax.set_ylim(-1.2, 2.6)
+
+        elif dtype in ("right_triangle", "triangle"):
+            b_val = nums[0] if len(nums) >= 1 else "6"
+            h_val = nums[1] if len(nums) >= 2 else "8"
+            ax.plot([0, 4, 0, 0], [0, 0, 3, 0], color="#1E3A8A", lw=1.6)
+            ax.fill([0, 4, 0], [0, 0, 3], color="#DBEAFE", alpha=0.55)
+            ax.plot([0, 0.35, 0.35], [0.35, 0.35, 0], color="#1E3A8A", lw=1.0)
+            ax.text(2.0, -0.45, f"Base = {b_val} cm", ha="center", fontsize=8, fontweight="bold")
+            ax.text(-0.25, 1.5, f"h = {h_val} cm", ha="right", va="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(-1.5, 4.6)
+            ax.set_ylim(-0.8, 3.5)
+
+        elif dtype == "equilateral_triangle":
+            a_val = nums[0] if len(nums) >= 1 else "4"
+            h_tri = 2 * math.sqrt(3)
+            ax.plot([0, 4, 2, 0], [0, 0, h_tri, 0], color="#1E3A8A", lw=1.6)
+            ax.fill([0, 4, 2], [0, 0, h_tri], color="#DBEAFE", alpha=0.55)
+            ax.text(2.0, -0.45, f"a = {a_val} cm", ha="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(-0.6, 4.6)
+            ax.set_ylim(-0.8, h_tri + 0.5)
+
+        elif dtype == "circle":
+            r_val = nums[0] if len(nums) >= 1 else "7"
+            ax.add_patch(patches.Circle((0, 0), 1.0, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.5))
+            ax.plot([0, 1.0], [0, 0], color="#DC2626", lw=1.4)
+            ax.plot(0, 0, "ko", markersize=3)
+            ax.text(-0.14, -0.14, "O", fontsize=8, fontweight="bold")
+            ax.text(0.5, 0.1, f"r = {r_val} cm", ha="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(-1.25, 1.25)
+            ax.set_ylim(-1.25, 1.25)
+
+        elif dtype == "sector":
+            ang = nums[0] if len(nums) >= 1 else "60"
+            r_val = nums[1] if len(nums) >= 2 else "6"
+            ang_f = float(ang) if float(ang) <= 360 else 60.0
+            ax.add_patch(patches.Wedge((0, 0), 1.0, 0, ang_f, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.5))
+            ax.text(0.5, -0.18, f"r = {r_val} cm", ha="center", fontsize=8, fontweight="bold")
+            ax.text(0.32, 0.16, f"{ang}°", fontsize=8, fontweight="bold")
+            ax.set_xlim(-0.2, 1.25)
+            ax.set_ylim(-0.35, 1.15)
+
+        elif dtype == "rectangle":
+            l_val = nums[0] if len(nums) >= 1 else "12"
+            w_val = nums[1] if len(nums) >= 2 else "5"
+            ax.add_patch(patches.Rectangle((0, 0), 4.0, 2.2, facecolor="#FDE68A", edgecolor="#92400E", lw=1.5))
+            ax.plot([0, 4.0], [0, 2.2], color="#DC2626", ls="--", lw=1.2)
+            ax.text(2.0, -0.4, f"L = {l_val} cm", ha="center", fontsize=8, fontweight="bold")
+            ax.text(4.15, 1.1, f"W = {w_val} cm", va="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(-0.4, 5.4)
+            ax.set_ylim(-0.7, 2.6)
+
+        elif dtype == "cylinder":
+            r_val = nums[0] if len(nums) >= 1 else "3"
+            h_val = nums[1] if len(nums) >= 2 else "7"
+            ax.add_patch(patches.Ellipse((0, 0), 2.0, 0.55, facecolor="#BFDBFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.plot([-1.0, -1.0], [0, 2.4], color="#1E3A8A", lw=1.4)
+            ax.plot([1.0, 1.0], [0, 2.4], color="#1E3A8A", lw=1.4)
+            ax.add_patch(patches.Ellipse((0, 2.4), 2.0, 0.55, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.plot([0, 1.0], [2.4, 2.4], color="#DC2626", lw=1.2)
+            ax.text(0.5, 2.52, f"r={r_val}cm", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(1.15, 1.2, f"h={h_val}cm", va="center", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-1.4, 2.1)
+            ax.set_ylim(-0.5, 3.0)
+
+        elif dtype == "cone":
+            r_val = nums[0] if len(nums) >= 1 else "3"
+            h_val = nums[1] if len(nums) >= 2 else "4"
+            ax.add_patch(patches.Ellipse((0, 0), 2.0, 0.5, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.4))
+            ax.plot([-1.0, 0, 1.0], [0, 2.5, 0], color="#9D174D", lw=1.5)
+            ax.plot([0, 0], [0, 2.5], color="#DC2626", ls="--", lw=1.1)
+            ax.plot([0, 1.0], [0, 0], color="#1E3A8A", lw=1.1)
+            ax.text(0.5, -0.35, f"r={r_val}", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(-0.15, 1.2, f"h={h_val}", ha="right", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-1.4, 1.5)
+            ax.set_ylim(-0.55, 2.8)
+
+        elif dtype == "rhombus":
+            d1_val = nums[0] if len(nums) >= 1 else "6"
+            d2_val = nums[1] if len(nums) >= 2 else "8"
+            ax.plot([0, 2.0, 0, -2.0, 0], [1.3, 0, -1.3, 0, 1.3], color="#1E3A8A", lw=1.6)
+            ax.fill([0, 2.0, 0, -2.0], [1.3, 0, -1.3, 0], color="#E0E7FF", alpha=0.55)
+            ax.plot([-2.0, 2.0], [0, 0], color="#DC2626", ls="--", lw=1.1)
+            ax.plot([0, 0], [-1.3, 1.3], color="#DC2626", ls="--", lw=1.1)
+            ax.text(0, -1.65, f"d1={d1_val}, d2={d2_val}", ha="center", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-2.4, 2.4)
+            ax.set_ylim(-1.9, 1.6)
+
+        # === ৪. পরিসংখ্যান (Statistics) ===
+        elif dtype == "histogram":
+            ax.plot([0, 0, 4.2], [3.2, 0, 0], color="#111827", lw=1.4)
+            bars_x = [0.4, 1.1, 1.8, 2.5, 3.2]
+            bars_h = [1.0, 1.8, 2.7, 2.1, 1.2]
+            for bx, bh in zip(bars_x, bars_h):
+                ax.add_patch(patches.Rectangle((bx, 0), 0.7, bh, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+            ax.plot([bx + 0.35 for bx in bars_x], bars_h, "ro-", lw=1.3, markersize=3)
+            ax.text(-0.25, 3.1, "f", fontsize=8.5, fontweight="bold")
+            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.5, 4.6)
+            ax.set_ylim(-0.5, 3.5)
+
+        elif dtype == "ogive":
+            ax.plot([0, 0, 4.2], [3.2, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0.5, 1.2, 1.9, 2.6, 3.3, 3.9], [0.3, 0.8, 1.6, 2.4, 2.85, 3.0], "o-", color="#1E3A8A", lw=1.6, markersize=3.5)
+            ax.text(2.1, 2.8, "Ogive", fontsize=7.8, fontweight="bold", color="#1E3A8A")
+            ax.text(-0.25, 3.1, "cf", fontsize=8, fontweight="bold")
+            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.5, 4.6)
+            ax.set_ylim(-0.5, 3.5)
+
+        # === ৫. অর্থনীতি (Economics) ===
+        elif dtype in ("demand_supply", "equilibrium"):
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0.7, 3.3], [3.0, 0.6], color="#1E3A8A", lw=1.6)
+            ax.plot([0.7, 3.3], [0.6, 3.0], color="#DC2626", lw=1.6)
+            ax.plot([0, 2.0], [1.8, 1.8], color="#374151", ls=":", lw=1.1)
+            ax.plot([2.0, 2.0], [0, 1.8], color="#374151", ls=":", lw=1.1)
+            ax.plot(2.0, 1.8, "ko", markersize=3.5)
+            ax.text(0.45, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(3.38, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(0.42, 0.48, "S", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(3.38, 3.05, "S'", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(2.18, 1.75, "E", fontsize=8.5, fontweight="bold")
+            ax.text(-0.32, 1.75, "P", fontsize=8, fontweight="bold")
+            ax.text(1.92, -0.32, "Q", fontsize=8, fontweight="bold")
+            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        elif dtype == "demand_curve":
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0.6, 3.4], [3.0, 0.6], color="#1E3A8A", lw=1.7)
+            ax.text(0.4, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(3.48, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(-0.22, 3.55, "P", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "Q", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        elif dtype == "supply_curve":
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            ax.plot([0.6, 3.4], [0.6, 3.0], color="#DC2626", lw=1.7)
+            ax.text(0.4, 0.45, "S", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(3.48, 3.0, "S'", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(-0.22, 3.55, "P", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "Q", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        elif dtype == "ppc":
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            t = np.linspace(0, np.pi / 2, 100)
+            ax.plot(3.4 * np.cos(t), 3.0 * np.sin(t), color="#1E3A8A", lw=1.7)
+            ax.text(-0.2, 3.0, "A", fontsize=8, fontweight="bold")
+            ax.text(3.4, -0.32, "B", fontsize=8, fontweight="bold")
+            ax.text(2.1, 2.2, "PPC", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        elif dtype == "tu_mu":
+            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
+            x = np.linspace(0.2, 3.6, 100)
+            ax.plot(x, 2.8 * np.sin(x * np.pi / 4.2), color="#1E3A8A", lw=1.6)
+            ax.plot([0.3, 3.7], [2.7, 0.2], color="#DC2626", ls="--", lw=1.4)
+            ax.text(2.1, 2.9, "TU", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(3.55, 0.45, "MU", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
+            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.55, 4.65)
+            ax.set_ylim(-0.55, 4.0)
+
+        else:
+            plt.close("all")
+            return False
+
+        ax.set_aspect("equal")
+        ax.axis("off")
+        plt.tight_layout(pad=0.15)
+        plt.savefig(out_png, bbox_inches="tight", dpi=180)
+        plt.close("all")
+        return os.path.exists(out_png)
+    except Exception:
+        plt.close("all")
+        return False
+
+
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
     plt.close("all")
@@ -2230,6 +2660,7 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     stim_text = _fix_bangla_glitches(str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip())
     stim_table = q.get("stimulus_table") or q.get("table")
     stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or q.get("figure_code") or q.get("plot_code") or q.get("matplotlib_code") or "").strip()
+    diagram_type = str(q.get("diagram_type") or q.get("figure_type") or q.get("preset_diagram") or "").strip().lower()
 
     romans = q.get("roman_statements") or q.get("statements") or []
     if isinstance(romans, str):
@@ -2300,6 +2731,7 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         "stimulus_text": stim_text,
         "stimulus_table": stim_table,
         "stimulus_diagram_code": stim_diag_code,
+        "diagram_type": diagram_type,
         "question_text": q_text,
         "roman_statements": romans,
         "roman_prompt": roman_prompt,
@@ -2422,6 +2854,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         stim_text = q.get("stimulus_text", "")
         stim_table = q.get("stimulus_table")
         stim_diag_code = q.get("stimulus_diagram_code", "")
+        diagram_type = q.get("diagram_type", "")
         q_text = q.get("question_text", "")
         romans = q.get("roman_statements") or []
         roman_prompt = q.get("roman_prompt", "")
@@ -2482,7 +2915,9 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
-        if stim_diag_code:
+        if diagram_type:
+            has_diag = _render_preset_diagram(diagram_type, diag_file, q)
+        if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
             if not has_diag:
                 has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
@@ -2500,11 +2935,16 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         _add_styled_run(pq, q_text, size_pt=body_pt, bold=bool(romans))
 
         if isinstance(romans, list) and romans:
-            for r_line in romans:
+            roman_prefixes = ["i.", "ii.", "iii.", "iv."]
+            for r_i, r_line in enumerate(romans):
+                r_txt = str(r_line).strip()
+                if not re.match(r"^(?:[ivxIVX]+[\.\)]|\([ivxIVX]+\))\s*", r_txt):
+                    pref = roman_prefixes[r_i] if r_i < len(roman_prefixes) else f"{r_i + 1}."
+                    r_txt = f"{pref} {r_txt}"
                 pr = doc.add_paragraph()
                 pr.paragraph_format.left_indent = Inches(0.22 if num_cols == 1 else 0.16)
                 pr.paragraph_format.keep_with_next = True
-                _add_styled_run(pr, str(r_line).strip(), size_pt=body_pt)
+                _add_styled_run(pr, r_txt, size_pt=body_pt)
             pr_ask = doc.add_paragraph()
             pr_ask.paragraph_format.keep_with_next = True
             _add_styled_run(
@@ -2672,10 +3112,11 @@ def create_board_exam_paper(
         q_serial = start_idx + offset
         qt = norm_q["question_text"]
         stx = norm_q["stimulus_text"]
-        has_stim = bool(stx or norm_q["stimulus_table"] or norm_q["stimulus_diagram_code"])
+        has_diag_spec = bool(norm_q["stimulus_diagram_code"] or norm_q.get("diagram_type"))
+        has_stim = bool(stx or norm_q["stimulus_table"] or has_diag_spec)
         if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
             missing_stim_qs.append(to_bn_num(q_serial))
-        if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not norm_q["stimulus_diagram_code"]:
+        if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not has_diag_spec:
             missing_diag_qs.append(to_bn_num(q_serial))
 
     missing_roman_qs = []
@@ -2722,7 +3163,7 @@ def create_board_exam_paper(
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
     # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
-    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
+    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
 
     total_now = _render_board_docx_from_state(clean_name, state)
 
@@ -3902,10 +4343,17 @@ agent_instruction = """
   ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) চিত্রযুক্ত প্রশ্নের নিয়ম:
-     - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে (যেমন: সেট ও ফাংশনের ভেনচিত্র/তীরচিত্র, জ্যামিতি ও পরিমিতি, পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেখচিত্র, রসায়নের তাপ প্রদানের বক্ররেখা বা পরমাণু মডেল, পরিসংখ্যানের আয়তলেখ/অজিভ রেখা, অর্থনীতির চাহিদা-জোগান/PPC/TU-MU রেখা), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** 'stimulus_diagram_code'-এ সংক্ষিপ্ত ও নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে)।
-     - তবে যে বিষয় বা অধ্যায়ে কোনো চিত্র, রেখাচিত্র বা গ্রাফ নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা কেবল সংখ্যা পদ্ধতি/আবৃত্ত দশমিক), সেখানে কোনো চিত্র দেবে না।
-     - কখনোই চিত্রের কারণে টুল কল বাদ দেবে না—অবশ্যই 'create_board_exam_paper' কল করে .docx ফাইল তৈরি করবে।
+  ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
+     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
+  ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
+     - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
+       * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
+       * পদার্থবিজ্ঞান: `"vt_graph"` (বেগ-সময়), `"st_graph"` (সরণ-সময়), `"circuit_series"` (শ্রেণি বর্তনী), `"circuit_parallel"` (সমান্তরাল বর্তনী), `"wave"` (তরঙ্গ), `"convex_lens"` (উত্তল লেন্স)
+       * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
+       * পরিসংখ্যান: `"histogram"`, `"ogive"`
+       * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
+     - বিশেষ কোনো কাস্টম চিত্র লাগলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দিতে পারো।
+     - যে বিষয় বা অধ্যায়ে কোনো চিত্র, রেখাচিত্র বা গ্রাফ নেই (যেমন বাংলা সাহিত্য বা ইতিহাস), সেখানে কোনো চিত্র দেবে না।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ০) ব্যবহারকারী চ্যাটে কোনো Google Drive লিংক দিলে প্রথমে 'load_book_from_drive' চালিয়ে বইটি লোড ও ইনডেক্স করে নেবে।
@@ -4394,7 +4842,7 @@ with st.sidebar:
             qb_prompt = (
                 f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
                 f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
-                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন রাখবে; অধ্যায়ে চিত্র, রেখাচিত্র বা গ্রাফ থাকলে অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি চিত্রযুক্ত প্রশ্ন দেবে, আর না থাকলে চিত্র দেবে না)। "
+                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন, কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন রাখবে; অধ্যায়ে চিত্র, রেখাচিত্র বা গ্রাফ থাকলে অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে প্রিসেট `diagram_type` দেবে, আর না থাকলে চিত্র দেবে না)। "
                 f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
             )
             qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
@@ -4514,9 +4962,8 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) ও উদ্দীপক ছক/সারণি রাখবে। "
-                f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
-                f"তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** 'stimulus_diagram_code'-এ সংক্ষিপ্ত Python matplotlib কোড দেবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) এবং **কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (stimulus_title ও stimulus_text/stimulus_table/diagram_type-সহ) রাখবে। "
+                f"যদি নির্বাচিত অধ্যায়ে চিত্র/রেখাচিত্র/গ্রাফ থাকে, তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** প্রিসেট `diagram_type` (যেমন heating_curve, cooling_curve, particle_states, bohr_atom, vt_graph, circuit_series, venn, arrow_mapping, demand_supply, ppc ইত্যাদি) ব্যবহার করবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
                 f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
                 f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
