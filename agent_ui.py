@@ -266,8 +266,8 @@ def _generate_content_with_fallback(client, contents, config=None):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
-                    break  # পরের ব্যাকআপ মডেলে যাও
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
+                    break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
                 raise
     if last_err:
         raise last_err
@@ -3339,7 +3339,7 @@ def create_board_exam_paper(
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
         qt_check = norm_q["question_text"]
-        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প[ড়ড়]ে.*উত্তর\s+দাও[:।]?$", qt_check))
+        is_fake_q = ("নিচের উদ্দীপকটি" in qt_check and "উত্তর দাও" in qt_check)
         if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
@@ -4663,13 +4663,10 @@ def _send_chat_with_fallback(payload):
 
     for m_idx, m_name in enumerate(ordered_models):
         if m_idx > 0:
-            # আগের চ্যাট হিস্ট্রি সংরক্ষণ করে নতুন ব্যাকআপ মডেলে চ্যাট তৈরি
+            # ভিন্ন মডেলের হিস্ট্রিতে thought_signature বা অসম্পূর্ণ টুল-কল থাকলে 400 ClientError হয়,
+            # তাই ব্যাকআপ মডেলে পরিষ্কার নতুন চ্যাট সেশন তৈরি করা
             try:
-                old_hist = st.session_state.chat.get_history()
-            except Exception:
-                old_hist = None
-            try:
-                st.session_state.chat = _create_agent_chat(m_name, history=old_hist)
+                st.session_state.chat = _create_agent_chat(m_name, history=None)
                 st.session_state["active_model_name"] = m_name
                 log_tool(f"🔄 অটো-ফলব্যাক: সার্ভার ব্যস্ত থাকায় `{m_name}` মডেলে সুইচ করা হয়েছে")
             except Exception as ce:
@@ -4923,12 +4920,17 @@ def run_agent_turn(payload, display_user_text: str):
                             break
                         remaining = target_q_count - cur_cnt
                         next_batch = min(remaining, 20)
+                        subj_hint = st_obj.get("subject_name", "")
+                        existing_qs_preview = "; ".join(
+                            (x.get("question_text") or "")[:45] for x in (st_obj.get("questions") or [])[:15]
+                        )
                         cont_cmd = (
-                            f"বর্তমানে '{latest_doc_name}' ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, "
-                            f"কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
-                            f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
-                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগেরগুলোর পুনরাবৃত্তি না করে, "
-                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো।"
+                            f"বিষয়: {subj_hint} | ফাইল: '{latest_doc_name}'। "
+                            f"বর্তমানে এই ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
+                            f"প্রয়োজনে `read_pdf_chapter` দিয়ে অধ্যায়টি দেখে নিয়ে এখনই একই filename='{latest_doc_name}' দিয়ে "
+                            f"`create_board_exam_paper` টুল কল করে বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন "
+                            f"(আগের প্রশ্নগুলোর পুনরাবৃত্তি না করে, প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) "
+                            f"`append_mode=True` দিয়ে যুক্ত করো। আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}"
                         )
                         try:
                             time.sleep(1.0)
