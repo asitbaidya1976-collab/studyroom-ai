@@ -1081,7 +1081,7 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
-    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি")
     # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
     t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
@@ -1583,6 +1583,10 @@ def _plain_math_to_latex(text: str) -> str:
     if "->" in t or "<=>" in t or re.search(r"\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2|Fe2O3|KMnO4|K2Cr2O7)\b", t):
         return _chem_formula_to_latex(t)
 
+    # বৈজ্ঞানিক সংখ্যা যেমন 6.023x1023, 6.023 x 1023, 1.204×1024 -> 6.023 \times 10^{23}
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{}", t)
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{}", t)
+
     # cuberoot(...), 4throot(...), sqrt(...)
     t = re.sub(r"\bcuberoot\s*\(([^\)]+)\)", r"\\sqrt[3]{\1}", t)
     t = re.sub(r"\b4throot\s*\(([^\)]+)\)", r"\\sqrt[4]{\1}", t)
@@ -1656,7 +1660,9 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
 
     plain_math_re = re.compile(
         r"("
-        r"\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
+        r"\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b"
+        r"|\b[A-Z]_[A-Za-z0-9]+\b"
+        r"|\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
         r"|\b(?:emptyset|empty|infinity|inf|plus-minus|union|cap|symmetric_diff)\b"
         r"|\{[^\}]+(?:\b(?:in|subset|intersect|union|cap|U|R|N|Z|Q)\b|[∈⊂∪∩ℝℕℤℚ\\leq\\geq])[^\}]*\}"
         r"|[A-Z]\s+(?:U|union|cap|intersect|subset|cross|times|symmetric_diff|\\setminus)\s+[A-Z]"
@@ -1683,7 +1689,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -2149,7 +2155,27 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         return False
 
 
-def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = None) -> bool:
+def _is_preset_relevant(dtype: str, subject_name: str, combined_text: str) -> bool:
+    """নির্বাচিত diagram_type-টি বিষয় ও প্রশ্নের সাথে আসলেই প্রাসঙ্গিক কি না যাচাই করে,
+    যাতে জীববিজ্ঞান বা অপ্রাসঙ্গিক অধ্যায়ে ভুলবশত রসায়ন/পদার্থের চিত্র বসে না যায়।
+    """
+    subj = unicodedata.normalize("NFC", subject_name or "").lower()
+    txt = unicodedata.normalize("NFC", combined_text or "").lower()
+
+    # জীববিজ্ঞান বা সাহিত্যে রসায়ন/পদার্থ/অর্থনীতির প্রিসেট চিত্র বসানো যাবে না
+    if any(k in subj for k in ("জীববিজ্ঞান", "biology", "বাংলা", "ইতিহাস", "পৌরনীতি", "সমাজ")):
+        return False
+
+    chem_state_presets = ("heating_curve", "heating_graph", "temp_time", "boiling_curve", "cooling_curve", "cooling_graph", "particle_states", "states_of_matter", "solid_liquid_gas")
+    if dtype in chem_state_presets:
+        # কেবল তাপমাত্রা, গলন, স্ফুটন, কণার বিন্যাস, অবস্থা পরিবর্তন বা লেখচিত্র প্রাসঙ্গিক হলেই রেন্ডার করবে
+        if not any(k in txt for k in ("তাপ", "গলন", "স্ফুটন", "বরফ", "বাষ্প", "অবস্থা", "কণা", "লেখচিত্র", "চিত্র", "কঠিন", "তরল", "গ্যাস", "শীতল")):
+            return False
+
+    return True
+
+
+def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = None, subject_name: str = "") -> bool:
     """রসায়ন, পদার্থবিজ্ঞান, গণিত, পরিসংখ্যান ও অর্থনীতির জন্য রেডিমেড প্রিসেট চিত্র (diagram_type) আঁকে,
     যাতে মডেলকে JSON-এর ভেতরে বড় Python কোড না লিখেই নির্ভুল চিত্র যুক্ত করা যায়।
     """
@@ -2162,6 +2188,8 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
         "NFC",
         f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
     )
+    if not _is_preset_relevant(dtype, subject_name, combined):
+        return False
     nums = _extract_en_numbers(combined)
 
     plt.close("all")
@@ -2725,6 +2753,15 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
     expl = _fix_bangla_glitches(str(q.get("explanation") or q.get("explain") or "").strip())
 
+    # বহুপদী প্রশ্নের ভুল শিরোনাম ("নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?") স্বয়ংক্রিয়ভাবে সংশোধন
+    if "বহুপদী সমাপ্তিসূচক প্রশ্ন" in q_text:
+        q_text = "নিচের তথ্যগুলো লক্ষ কর:"
+
+    # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
+    if stim_title and not stim_text and not stim_table and not stim_diag_code and not diagram_type:
+        if "প্রযোজ্য" in stim_title or "উদ্দীপক" in stim_title:
+            stim_title = ""
+
     return {
         "q_no": q_no,
         "stimulus_title": stim_title,
@@ -2916,7 +2953,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
         if diagram_type:
-            has_diag = _render_preset_diagram(diagram_type, diag_file, q)
+            has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
             if not has_diag:
@@ -3102,7 +3139,9 @@ def create_board_exam_paper(
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
-        if not norm_q["question_text"] or not opts_ok:
+        qt_check = norm_q["question_text"]
+        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প[ড়ড়]ে.*উত্তর\s+দাও[:।]?$", qt_check))
+        if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
@@ -4353,7 +4392,8 @@ agent_instruction = """
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
      - বিশেষ কোনো কাস্টম চিত্র লাগলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দিতে পারো।
-     - যে বিষয় বা অধ্যায়ে কোনো চিত্র, রেখাচিত্র বা গ্রাফ নেই (যেমন বাংলা সাহিত্য বা ইতিহাস), সেখানে কোনো চিত্র দেবে না।
+     - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন জীববিজ্ঞান, বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
+     - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
   ০) ব্যবহারকারী চ্যাটে কোনো Google Drive লিংক দিলে প্রথমে 'load_book_from_drive' চালিয়ে বইটি লোড ও ইনডেক্স করে নেবে।
