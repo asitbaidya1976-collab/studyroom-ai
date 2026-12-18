@@ -266,8 +266,8 @@ def _generate_content_with_fallback(client, contents, config=None):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
-                    break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
+                    break  # পরের ব্যাকআপ মডেলে যাও
                 raise
     if last_err:
         raise last_err
@@ -3339,7 +3339,7 @@ def create_board_exam_paper(
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
         qt_check = norm_q["question_text"]
-        is_fake_q = ("নিচের উদ্দীপকটি" in qt_check and "উত্তর দাও" in qt_check)
+        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প[ড়ড়]ে.*উত্তর\s+দাও[:।]?$", qt_check))
         if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
@@ -4654,21 +4654,50 @@ def _create_agent_chat(model_name: str, history=None):
     return st.session_state.client.chats.create(**kwargs)
 
 
+def _sanitize_history(history):
+    """মডেল বদলানোর সময় function_call/function_response/thought-signature বাদ দিয়ে শুধু টেক্সট অংশ রাখে (400 INVALID_ARGUMENT এড়াতে)।"""
+    if not history:
+        return None
+    clean = []
+    for content in history:
+        try:
+            parts = []
+            for part in (getattr(content, "parts", None) or []):
+                txt = getattr(part, "text", None)
+                if txt and not getattr(part, "thought", False):
+                    parts.append(types.Part(text=txt))
+            if parts:
+                clean.append(types.Content(role=content.role, parts=parts))
+        except Exception:
+            continue
+    # হিস্ট্রি user দিয়ে শুরু ও model দিয়ে শেষ না হলে খালি রাখা নিরাপদ
+    if clean and (clean[0].role != "user" or clean[-1].role != "model"):
+        return None
+    return clean or None
+
+
+def _is_fallbackable_client_error(err_s: str) -> bool:
+    return any(k in err_s for k in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT"))
+
+
 def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি অক্ষুণ্ণ রেখে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে সুইচ করে।"""
+    """বর্তমান মডেলে 503/429/404/400 ত্রুটি এলে পরিষ্কার হিস্ট্রি রেখে ব্যাকআপ মডেলে সুইচ করে।"""
     cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
-    # বর্তমান মডেলকে সবার আগে রেখে বাকি ব্যাকআপ মডেলগুলোর তালিকা তৈরি
     ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
     last_err = None
+    last_reason = ""
 
     for m_idx, m_name in enumerate(ordered_models):
         if m_idx > 0:
-            # ভিন্ন মডেলের হিস্ট্রিতে thought_signature বা অসম্পূর্ণ টুল-কল থাকলে 400 ClientError হয়,
-            # তাই ব্যাকআপ মডেলে পরিষ্কার নতুন চ্যাট সেশন তৈরি করা
             try:
-                st.session_state.chat = _create_agent_chat(m_name, history=None)
+                old_hist = st.session_state.chat.get_history()
+            except Exception:
+                old_hist = None
+            old_hist = _sanitize_history(old_hist)
+            try:
+                st.session_state.chat = _create_agent_chat(m_name, history=old_hist)
                 st.session_state["active_model_name"] = m_name
-                log_tool(f"🔄 অটো-ফলব্যাক: সার্ভার ব্যস্ত থাকায় `{m_name}` মডেলে সুইচ করা হয়েছে")
+                log_tool(f"🔄 অটো-ফলব্যাক ({last_reason or 'ত্রুটি'}): `{m_name}` মডেলে সুইচ করা হয়েছে")
             except Exception as ce:
                 last_err = ce
                 continue
@@ -4678,13 +4707,20 @@ def _send_chat_with_fallback(payload):
                 return st.session_state.chat.send_message(payload)
             except errors.ServerError as e:
                 last_err = e
+                last_reason = "সার্ভার ব্যস্ত 503"
                 if attempt < 2:
                     time.sleep(1.5)
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
-                    break  # পরের ব্যাকআপ মডেলে যাও
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
+                    last_reason = "কোটা 429"
+                elif "404" in err_s or "NOT_FOUND" in err_s:
+                    last_reason = "মডেল পাওয়া যায়নি 404"
+                elif "400" in err_s or "INVALID_ARGUMENT" in err_s:
+                    last_reason = "অনুরোধ অগ্রহণযোগ্য 400"
+                if _is_fallbackable_client_error(err_s):
+                    break
                 raise
 
     if last_err:
@@ -4881,10 +4917,13 @@ def run_agent_turn(payload, display_user_text: str):
                         "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
                     )
                 else:
+                    import traceback
+                    print(traceback.format_exc())  # Streamlit Cloud logs-এ দেখা যাবে
                     reply = (
                         "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
                         "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
                         "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                        + f"\n\n```\nমডেল: {st.session_state.get('active_model_name')}\n{err_str[:800]}\n```"
                     )
 
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
@@ -4920,17 +4959,12 @@ def run_agent_turn(payload, display_user_text: str):
                             break
                         remaining = target_q_count - cur_cnt
                         next_batch = min(remaining, 20)
-                        subj_hint = st_obj.get("subject_name", "")
-                        existing_qs_preview = "; ".join(
-                            (x.get("question_text") or "")[:45] for x in (st_obj.get("questions") or [])[:15]
-                        )
                         cont_cmd = (
-                            f"বিষয়: {subj_hint} | ফাইল: '{latest_doc_name}'। "
-                            f"বর্তমানে এই ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
-                            f"প্রয়োজনে `read_pdf_chapter` দিয়ে অধ্যায়টি দেখে নিয়ে এখনই একই filename='{latest_doc_name}' দিয়ে "
-                            f"`create_board_exam_paper` টুল কল করে বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন "
-                            f"(আগের প্রশ্নগুলোর পুনরাবৃত্তি না করে, প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) "
-                            f"`append_mode=True` দিয়ে যুক্ত করো। আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}"
+                            f"বর্তমানে '{latest_doc_name}' ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, "
+                            f"কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
+                            f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
+                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগেরগুলোর পুনরাবৃত্তি না করে, "
+                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো।"
                         )
                         try:
                             time.sleep(1.0)
