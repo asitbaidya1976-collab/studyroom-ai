@@ -1091,6 +1091,8 @@ def _recover_latex_escapes(text: str) -> str:
     t = t.replace("\x08eta", "\\beta")
     t = re.sub(r"\t(imes|heta|riangle|ext|au)", r"\\t\1", t)
     t = re.sub(r"\r(ight|ho)", r"\\r\1", t)
+    # '\text$N$' / '\text$ N $' জাতীয় ভাঙা লেখা -> '\text{N}'
+    t = re.sub(r"\\text\s*\$([^$\n]*)\$", r"\\text{\1}", t)
     return t
 
 
@@ -1722,15 +1724,23 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
                 result.append((False, seg))
             continue
 
-        pos = 0
-        for m in plain_math_re.finditer(seg):
-            if m.start() > pos:
-                result.append((False, seg[pos : m.start()]))
-            math_cand = m.group(0).strip()
-            result.append((True, _plain_math_to_latex(math_cand)))
-            pos = m.end()
-        if pos < len(seg):
-            result.append((False, seg[pos:]))
+        # '১০ \\text{ ms}^{-1}'-এর মতো '$' ছাড়া লেখা একক বাংলা অঙ্কের কারণে সাধারণ লেখা ধরা পড়ত;
+        # তাই আগে \\text{...}(^{...}) অংশগুলো আলাদা করে গণিত হিসেবে চিহ্নিত করা হয়
+        for sub in re.split(r"((?:\\text\{[^}]*\}(?:\^\{[^}]*\}|\^-?\d)?)+)", seg):
+            if not sub:
+                continue
+            if sub.startswith("\\text{"):
+                result.append((True, sub))
+                continue
+            pos = 0
+            for m in plain_math_re.finditer(sub):
+                if m.start() > pos:
+                    result.append((False, sub[pos : m.start()]))
+                math_cand = m.group(0).strip()
+                result.append((True, _plain_math_to_latex(math_cand)))
+                pos = m.end()
+            if pos < len(sub):
+                result.append((False, sub[pos:]))
 
     return result
 
@@ -3579,20 +3589,28 @@ def create_board_exam_paper(
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
         qt_check = norm_q["question_text"]
-        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প[ড়ড়]ে.*উত্তর\s+দাও[:।]?$", qt_check))
+        # NFC-এ 'ড়' = ড + ় (দুটি কোড-পয়েন্ট), তাই [ড়ড়] দিয়ে 'পড়ে' মেলে না; এখানে উভয় রূপ ধরা হয়েছে।
+        # question_text 'নিচের উদ্দীপকটি পড়ে…' দিয়ে শুরু হলেই (পরে উদ্দীপকের লেখা থাকলেও) অসম্পূর্ণ ধরা হবে।
+        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প(?:\u09DC|\u09A1\u09BC)ে", qt_check))
         if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
     missing_stim_qs = []
     missing_diag_qs = []
+    seen_stim = any(
+        bool(x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code") or x.get("diagram_type"))
+        for x in state["questions"][-4:]
+    )
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         qt = norm_q["question_text"]
         stx = norm_q["stimulus_text"]
         has_diag_spec = bool(norm_q["stimulus_diagram_code"] or norm_q.get("diagram_type"))
         has_stim = bool(stx or norm_q["stimulus_table"] or has_diag_spec)
-        if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
+        if has_stim:
+            seen_stim = True
+        if ("উদ্দীপক" in qt) and not has_stim and not seen_stim:
             missing_stim_qs.append(to_bn_num(q_serial))
         if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not has_diag_spec:
             missing_diag_qs.append(to_bn_num(q_serial))
@@ -3646,6 +3664,12 @@ def create_board_exam_paper(
     # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
     diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
 
+    roman_count = sum(1 for x in state["questions"] if x.get("roman_statements"))
+    stim_count = sum(
+        1 for x in state["questions"]
+        if x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code")
+    )
+
     total_now = _render_board_docx_from_state(clean_name, state)
 
     st.session_state["latest_docx"] = clean_name
@@ -3659,7 +3683,8 @@ def create_board_exam_paper(
     return (
         f"'{clean_name}' ফাইলে {to_bn_num(len(normalized_batch))}টি প্রশ্ন {action_word} "
         f"{to_bn_num(total_now)}টি প্রশ্ন সম্পন্ন হয়েছে ({to_bn_num(num_cols)} কলাম, "
-        f"চিত্র: {to_bn_num(diag_count)}টি, OMR ও উত্তরমালাসহ)।{diag_warning_note}"
+        f"চিত্র: {to_bn_num(diag_count)}টি, বহুপদী: {to_bn_num(roman_count)}টি, "
+        f"উদ্দীপকসহ প্রশ্নগুচ্ছ: {to_bn_num(stim_count)}টি, OMR ও উত্তরমালাসহ)।{diag_warning_note}"
         + (f" (স্বয়ংক্রিয়ভাবে {to_bn_num(auto_diag_added)}টি চিত্রভিত্তিক প্রশ্ন যুক্ত হয়েছে)" if auto_diag_added else "")
     )
 
@@ -4821,12 +4846,12 @@ agent_instruction = """
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
-  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **সর্বোচ্চ ৩ থেকে ৫টি** দেবে—এর বেশি নয়। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
+  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **কমপক্ষে ৩টি** দেবে; ব্যবহারকারী নির্দিষ্ট বা সর্বনিম্ন সংখ্যা (যেমন \"কমপক্ষে ৫টি\") বলে দিলে সেটাই চূড়ান্ত—তার চেয়ে কম দেবে না। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
   ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
-     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
+     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (ব্যবহারকারী বেশি চাইলে তা-ই মানবে; যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
      - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
@@ -4849,6 +4874,10 @@ agent_instruction = """
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
+- এককসহ রাশি (যেমন ২০ m/s², ১০ N, ৫০০ g, ৩৬ km/h) লিখতে সরল ইউনিকোড ব্যবহার করবে (m/s, m/s², kg, N, J, W, °C)। '\\text{...}' কখনোই '$' ছাড়া লিখবে না; LaTeX দরকার হলে পুরো রাশি '$20\\text{ m/s}^{2}$' আকারে '$'-এর ভেতরে দেবে।
+- 'question_text'-এ কখনোই উদ্দীপকের লেখা বা 'নিচের উদ্দীপকটি পড়ে…' লিখবে না; ওগুলো কেবল 'stimulus_title' ও 'stimulus_text'-এ যাবে। উদ্দীপকের প্রতিটি প্রশ্নে 'question_text'-এ আসল প্রশ্নবাক্য (যেমন \"বস্তুটির ত্বরণ কত?\") অবশ্যই থাকবে।
+- গাণিতিক প্রশ্নে সমাধানের জন্য প্রয়োজনীয় সব রাশি (ভর, বল, সময়, বেগ ইত্যাদি) প্রশ্নেই দেবে। 'correct_option' দেওয়ার আগে উত্তর ধাপে ধাপে নিজে কষে নেবে এবং কষা মানটি যে অপশনে আছে ঠিক সেটিই দেবে। একাধিক অপশন সঠিক হতে পারে—এমন প্রশ্ন বা অপশন রাখবে না।
+- পদার্থবিজ্ঞানের গতি অধ্যায়ে বেগ-সময় বা সরণ-সময় লেখচিত্র থাকলে সংশ্লিষ্ট প্রিসেট ('vt_graph' / 'st_graph') ব্যবহার করে চিত্রভিত্তিক প্রশ্ন দেবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
