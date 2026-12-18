@@ -4722,6 +4722,24 @@ def handle_direct_read_aloud(display_user_text: str):
         )
 
 
+def _extract_requested_q_count(req_text: str) -> int | None:
+    """ব্যবহারকারীর প্রম্পট থেকে কাঙ্ক্ষিত মোট প্রশ্ন সংখ্যা (যেমন ২৫, ৩০, ৫০) বের করে।"""
+    norm = unicodedata.normalize("NFC", req_text or "").translate(_BN_DIGITS_MAP)
+    patterns = [
+        r"ঠিক\s*(\d+)\s*টি\s*প্রশ্ন",
+        r"full_marks\s*=\s*['\"](\d+)['\"]",
+        r"পূর্ণমান\s*[:—\-]\s*\[?(\d+)\]?",
+        r"(\d+)\s*টি\s*(?:সম্পূর্ণ\s*নতুন\s*)?(?:মানসম্মত\s*)?(?:বহুনির্বাচনি\s*)?প্রশ্ন",
+    ]
+    for pat in patterns:
+        m = re.search(pat, norm)
+        if m:
+            val = int(m.group(1))
+            if 5 <= val <= 250:
+                return val
+    return None
+
+
 def run_agent_turn(payload, display_user_text: str):
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -4823,6 +4841,40 @@ def run_agent_turn(payload, display_user_text: str):
                     except (errors.ServerError, errors.ClientError):
                         time.sleep(2)
                         break
+
+            # অটো-ব্যাচ কমপ্লিশন লুপ: ১ম ব্যাচে ১৩/১৫টি প্রশ্ন দিয়ে থেমে গেলে বাকি প্রশ্ন স্বয়ংক্রিয়ভাবে append_mode=True দিয়ে পূর্ণ করা
+            if send_succeeded and wants_board_paper and st.session_state.current_docx:
+                target_q_count = _extract_requested_q_count(user_req_str)
+                if target_q_count:
+                    latest_doc_name = st.session_state.current_docx[-1]
+                    papers_store = st.session_state.get("active_exam_papers", {})
+                    for _cont_try in range(4):
+                        st_obj = papers_store.get(latest_doc_name)
+                        if not st_obj:
+                            break
+                        cur_cnt = len(st_obj.get("questions") or [])
+                        if cur_cnt >= target_q_count:
+                            break
+                        remaining = target_q_count - cur_cnt
+                        next_batch = min(remaining, 20)
+                        cont_cmd = (
+                            f"বর্তমানে '{latest_doc_name}' ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, "
+                            f"কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
+                            f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
+                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগেরগুলোর পুনরাবৃত্তি না করে, "
+                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো।"
+                        )
+                        try:
+                            time.sleep(1.0)
+                            c_resp = st.session_state.chat.send_message(cont_cmd)
+                            if c_resp and c_resp.text:
+                                reply = c_resp.text
+                        except (errors.ServerError, errors.ClientError):
+                            time.sleep(2)
+                            break
+                        new_cnt = len((papers_store.get(latest_doc_name) or {}).get("questions") or [])
+                        if new_cnt <= cur_cnt:
+                            break
 
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
