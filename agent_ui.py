@@ -11,9 +11,9 @@ import re
 import smtplib
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
-import http.cookiejar
 try:
     import edge_tts
 except ImportError:
@@ -115,39 +115,22 @@ st.markdown(
         letter-spacing: 0.1px !important;
     }
 
-    /* সাইডবার কমপ্যাক্ট লিস্ট লেআউট: আলাদা বক্স ছাড়াই নিচে নিচে ড্রপডাউন এরোসহ সাজানো */
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
-        gap: 0.22rem !important;
-    }
+    /* ১-ক্লিক বোর্ড প্রশ্নপত্র এক্সপ্যান্ডার শিরোনাম বোল্ড ও ব্র্যান্ড পার্পল করা */
     [data-testid="stSidebar"] [data-testid="stExpander"] {
-        border: none !important;
-        border-bottom: 1px solid #F1E9F7 !important;
-        border-radius: 0 !important;
-        background-color: transparent !important;
-        margin: 0 !important;
-        padding: 0 !important;
-    }
-    [data-testid="stSidebar"] [data-testid="stExpander"] details {
-        border: none !important;
-        background-color: transparent !important;
+        border: 1px solid #E5D4F0 !important;
+        border-radius: 10px !important;
+        background-color: #FCF9FE !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] summary {
-        background-color: transparent !important;
-        border-radius: 6px !important;
-        padding: 5px 6px !important;
-        min-height: 0 !important;
-    }
-    [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
         background-color: #F6EBFD !important;
+        border-radius: 9px !important;
+        padding: 6px 10px !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] summary p,
     [data-testid="stSidebar"] [data-testid="stExpander"] summary strong {
-        font-size: 0.85rem !important;
-        font-weight: 700 !important;
-        color: #3B1740 !important;
-    }
-    [data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
-        padding: 6px 4px 8px 4px !important;
+        font-size: 0.88rem !important;
+        font-weight: 800 !important;
+        color: #9E2296 !important;
     }
 
     /* সাইডবার ইনপুট বক্স: ব্যবহারকারীর লেখা যেন গাঢ় ও স্পষ্ট কালো দেখায় (Dark Mode-এও অস্পষ্ট হবে না) */
@@ -243,35 +226,7 @@ st.markdown(
 
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
-DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]  # gemini-2.5-* এখন 404 দিচ্ছে (বন্ধ/অনুপলব্ধ)
 load_dotenv()
-
-
-def _generate_content_with_fallback(client, contents, config=None):
-    """প্রাথমিক মডেলে 503/429 ত্রুটি এলে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে (Auto-Fallback) অনুরোধ সম্পন্ন করে।"""
-    last_err = None
-    for m_idx, m_name in enumerate(FALLBACK_MODELS):
-        for attempt in range(1, 3):
-            try:
-                return client.models.generate_content(
-                    model=m_name,
-                    contents=contents,
-                    config=config,
-                )
-            except errors.ServerError as e:
-                last_err = e
-                if attempt < 2:
-                    time.sleep(1.5)
-            except errors.ClientError as e:
-                last_err = e
-                err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
-                    break  # পরের ব্যাকআপ মডেলে যাও
-                raise
-    if last_err:
-        raise last_err
-    raise RuntimeError("No fallback model succeeded.")
 
 
 def get_secret(key_name: str) -> str:
@@ -321,115 +276,6 @@ def load_contacts() -> dict:
             return json.load(f)
     except Exception:
         return {}
-
-
-def load_drive_books() -> dict:
-    """স্থায়ী Google Drive PDF বই লাইব্রেরি (drive_books.json ও Streamlit Secrets থেকে) লোড করে।"""
-    books: dict = {}
-    # Streamlit Cloud রিবুট হলেও যেন Secrets-এ রাখা বই স্থায়ী থাকে
-    raw_sec = get_secret("DRIVE_BOOKS_JSON")
-    if raw_sec:
-        try:
-            sec_data = json.loads(raw_sec)
-            if isinstance(sec_data, dict):
-                books.update(sec_data)
-        except Exception:
-            pass
-    if os.path.exists(DRIVE_BOOKS_FILE):
-        try:
-            with open(DRIVE_BOOKS_FILE, "r", encoding="utf-8") as f:
-                local_data = json.load(f)
-            if isinstance(local_data, dict):
-                books.update(local_data)
-        except Exception:
-            pass
-    return books
-
-
-def save_drive_books(books: dict):
-    with open(DRIVE_BOOKS_FILE, "w", encoding="utf-8") as f:
-        json.dump(books, f, ensure_ascii=False, indent=2)
-
-
-def _extract_gdrive_file_id(url: str) -> str | None:
-    """যেকোনো Google Drive শেয়ার লিংক থেকে File ID বের করে।"""
-    u = (url or "").strip()
-    patterns = [
-        r"/file/d/([a-zA-Z0-9_-]{15,})",
-        r"[?&]id=([a-zA-Z0-9_-]{15,})",
-        r"/d/([a-zA-Z0-9_-]{15,})",
-    ]
-    for pat in patterns:
-        m = re.search(pat, u)
-        if m:
-            return m.group(1)
-    if re.fullmatch(r"[a-zA-Z0-9_-]{20,50}", u):
-        return u
-    return None
-
-
-def _download_pdf_from_url(url: str) -> tuple[bytes | None, str]:
-    """Google Drive শেয়ার লিংক বা সরাসরি PDF URL থেকে PDF ফাইল ডাউনলোড করে।"""
-    clean_url = (url or "").strip()
-    if not clean_url:
-        return None, "অনুগ্রহ করে একটি বৈধ Google Drive লিংক দিন।"
-
-    file_id = _extract_gdrive_file_id(clean_url)
-    candidate_urls = []
-    if file_id:
-        # বড় ফাইলের (Virus scan warning) ক্ষেত্রে usercontent confirm=t সরাসরি PDF দেয়
-        candidate_urls.append(
-            f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
-        )
-        candidate_urls.append(
-            f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t"
-        )
-    else:
-        candidate_urls.append(clean_url)
-
-    cj = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-    opener.addheaders = [
-        (
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        )
-    ]
-
-    last_err = ""
-    for dl_url in candidate_urls:
-        try:
-            with opener.open(dl_url, timeout=45) as resp:
-                data = resp.read()
-            if data and data[:4] == b"%PDF":
-                return data, "OK"
-
-            # যদি HTML কনফার্মেশন পেজ আসে, তবে confirm টোকেন খুঁজে আবার ডাউনলোড চেষ্টা করা
-            if data and file_id:
-                html_txt = data[:12000].decode("utf-8", errors="ignore")
-                m_tok = re.search(r'name="confirm"\s+value="([^"]+)"', html_txt)
-                m_uuid = re.search(r'name="uuid"\s+value="([^"]+)"', html_txt)
-                if m_tok:
-                    extra = f"&uuid={m_uuid.group(1)}" if m_uuid else ""
-                    retry_url = (
-                        f"https://drive.usercontent.google.com/download?id={file_id}"
-                        f"&export=download&confirm={m_tok.group(1)}{extra}"
-                    )
-                    with opener.open(retry_url, timeout=45) as resp2:
-                        data2 = resp2.read()
-                    if data2 and data2[:4] == b"%PDF":
-                        return data2, "OK"
-        except Exception as e:
-            last_err = str(e)
-
-    err_detail = f" ({last_err})" if last_err else ""
-    return (
-        None,
-        "PDF ডাউনলোড করা যায়নি। Google Drive ফাইলটির Share সেটিংস "
-        "'Anyone with the link (Viewer)' করা আছে কি না এবং এটি একটি PDF ফাইল কি না যাচাই করুন"
-        + err_detail,
-    )
 
 
 def log_tool(msg: str):
@@ -839,69 +685,23 @@ def _vision_ocr_bytes(
     file_bytes: bytes, mime_type: str, client, prompt_text: str
 ) -> tuple[str, str]:
     """ছবি বা স্ক্যানড PDF অংশ থেকে Gemini Vision দিয়ে লেখা ও টেবিল পড়ে আনে।"""
-    try:
-        part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
-        res = _generate_content_with_fallback(
-            client,
-            contents=[part, prompt_text],
-            config=types.GenerateContentConfig(temperature=0.1),
-        )
-        return (res.text or "").strip()[:45000], "Vision OCR"
-    except errors.ServerError:
-        return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
-    except Exception as e:
-        return "", f"ত্রুটি: {str(e)}"
+    for attempt in range(1, 4):
+        try:
+            part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=[part, prompt_text],
+                config=types.GenerateContentConfig(temperature=0.1),
+            )
+            return (res.text or "").strip()[:45000], "Vision OCR"
+        except errors.ServerError:
+            if attempt < 3:
+                time.sleep(2)
+            else:
+                return "", "সার্ভার ব্যস্ত থাকায় OCR ব্যর্থ হয়েছে"
+        except Exception as e:
+            return "", f"ত্রুটি: {str(e)}"
     return "", "OCR ব্যর্থ হয়েছে"
-
-
-def process_pdf_bytes(file_bytes: bytes, name: str, client) -> dict:
-    """PDF ফাইল বাইটস থেকে পৃষ্ঠা ও অধ্যায় সূচি ইনডেক্স করে (লোকাল আপলোড ও Google Drive উভয়ের জন্য)।"""
-    reader = PdfReader(io.BytesIO(file_bytes))
-    total_pages = len(reader.pages)
-    pages_list = []
-    non_empty_chars = 0
-
-    for page in reader.pages:
-        p_txt = unicodedata.normalize(
-            "NFC", (page.extract_text() or "").strip()
-        )
-        pages_list.append(p_txt)
-        non_empty_chars += len(p_txt)
-
-    if non_empty_chars >= 40:
-        chapters = _detect_chapters_from_text_pages(pages_list)
-        ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
-        mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
-        preview_chunks = []
-        char_sum = 0
-        for idx, p_txt in enumerate(pages_list, start=1):
-            if p_txt:
-                block = f"--- পৃষ্ঠা {idx} ---\n{p_txt}"
-                if char_sum + len(block) <= 45000:
-                    preview_chunks.append(block)
-                    char_sum += len(block)
-                else:
-                    break
-        full_or_preview = "\n\n".join(preview_chunks)
-    else:
-        chapters = _extract_toc_from_scanned_pdf(
-            file_bytes, total_pages, client
-        )
-        ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
-        mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
-        full_or_preview = ""
-
-    return {
-        "name": name,
-        "kind": "pdf",
-        "mode": mode_label,
-        "total_pages": total_pages,
-        "pages": pages_list,
-        "chapters": chapters,
-        "raw_bytes": file_bytes,
-        "mime_type": "application/pdf",
-        "text": full_or_preview,
-    }
 
 
 def process_uploaded_file(uploaded_file, client) -> dict:
@@ -912,7 +712,52 @@ def process_uploaded_file(uploaded_file, client) -> dict:
     text_parts = []
 
     if lower_name.endswith(".pdf"):
-        return process_pdf_bytes(file_bytes, name, client)
+        reader = PdfReader(io.BytesIO(file_bytes))
+        total_pages = len(reader.pages)
+        pages_list = []
+        non_empty_chars = 0
+
+        for page in reader.pages:
+            p_txt = unicodedata.normalize(
+                "NFC", (page.extract_text() or "").strip()
+            )
+            pages_list.append(p_txt)
+            non_empty_chars += len(p_txt)
+
+        if non_empty_chars >= 40:
+            chapters = _detect_chapters_from_text_pages(pages_list)
+            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+            mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
+            preview_chunks = []
+            char_sum = 0
+            for idx, p_txt in enumerate(pages_list, start=1):
+                if p_txt:
+                    block = f"--- পৃষ্ঠা {idx} ---\n{p_txt}"
+                    if char_sum + len(block) <= 45000:
+                        preview_chunks.append(block)
+                        char_sum += len(block)
+                    else:
+                        break
+            full_or_preview = "\n\n".join(preview_chunks)
+        else:
+            chapters = _extract_toc_from_scanned_pdf(
+                file_bytes, total_pages, client
+            )
+            ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
+            mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
+            full_or_preview = ""
+
+        return {
+            "name": name,
+            "kind": "pdf",
+            "mode": mode_label,
+            "total_pages": total_pages,
+            "pages": pages_list,
+            "chapters": chapters,
+            "raw_bytes": file_bytes,
+            "mime_type": "application/pdf",
+            "text": full_or_preview,
+        }
 
     elif lower_name.endswith((".png", ".jpg", ".jpeg", ".webp")):
         mime_map = {
@@ -1074,8 +919,8 @@ def _set_section_columns(section, num_cols: int = 3, sep: bool = True, space_twi
 
 
 def _configure_compact_margins(section, margin_in: float = 0.45):
-    section.page_width = Inches(8.27)
-    section.page_height = Inches(11.69)
+    section.page_width = Inches(8.5)
+    section.page_height = Inches(11.0)
     section.top_margin = Inches(margin_in)
     section.bottom_margin = Inches(margin_in)
     section.left_margin = Inches(margin_in)
@@ -1091,8 +936,6 @@ def _recover_latex_escapes(text: str) -> str:
     t = t.replace("\x08eta", "\\beta")
     t = re.sub(r"\t(imes|heta|riangle|ext|au)", r"\\t\1", t)
     t = re.sub(r"\r(ight|ho)", r"\\r\1", t)
-    # '\text$N$' / '\text$ N $' জাতীয় ভাঙা লেখা -> '\text{N}'
-    t = re.sub(r"\\text\s*\$([^$\n]*)\$", r"\\text{\1}", t)
     return t
 
 
@@ -1106,7 +949,7 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
-    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট")
     # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
     t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
@@ -1608,10 +1451,6 @@ def _plain_math_to_latex(text: str) -> str:
     if "->" in t or "<=>" in t or re.search(r"\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2|Fe2O3|KMnO4|K2Cr2O7)\b", t):
         return _chem_formula_to_latex(t)
 
-    # বৈজ্ঞানিক সংখ্যা যেমন 6.023x1023, 6.023 x 1023, 1.204×1024 -> 6.023 \times 10^{23}
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{}", t)
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{}", t)
-
     # cuberoot(...), 4throot(...), sqrt(...)
     t = re.sub(r"\bcuberoot\s*\(([^\)]+)\)", r"\\sqrt[3]{\1}", t)
     t = re.sub(r"\b4throot\s*\(([^\)]+)\)", r"\\sqrt[4]{\1}", t)
@@ -1685,9 +1524,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
 
     plain_math_re = re.compile(
         r"("
-        r"\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b"
-        r"|\b[A-Z]_[A-Za-z0-9]+\b"
-        r"|\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
+        r"\b(?:cuberoot|4throot|sqrt)\s*\([^\)]+\)"
         r"|\b(?:emptyset|empty|infinity|inf|plus-minus|union|cap|symmetric_diff)\b"
         r"|\{[^\}]+(?:\b(?:in|subset|intersect|union|cap|U|R|N|Z|Q)\b|[∈⊂∪∩ℝℕℤℚ\\leq\\geq])[^\}]*\}"
         r"|[A-Z]\s+(?:U|union|cap|intersect|subset|cross|times|symmetric_diff|\\setminus)\s+[A-Z]"
@@ -1714,7 +1551,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -1724,23 +1561,15 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
                 result.append((False, seg))
             continue
 
-        # '১০ \\text{ ms}^{-1}'-এর মতো '$' ছাড়া লেখা একক বাংলা অঙ্কের কারণে সাধারণ লেখা ধরা পড়ত;
-        # তাই আগে \\text{...}(^{...}) অংশগুলো আলাদা করে গণিত হিসেবে চিহ্নিত করা হয়
-        for sub in re.split(r"((?:\\text\{[^}]*\}(?:\^\{[^}]*\}|\^-?\d)?)+)", seg):
-            if not sub:
-                continue
-            if sub.startswith("\\text{"):
-                result.append((True, sub))
-                continue
-            pos = 0
-            for m in plain_math_re.finditer(sub):
-                if m.start() > pos:
-                    result.append((False, sub[pos : m.start()]))
-                math_cand = m.group(0).strip()
-                result.append((True, _plain_math_to_latex(math_cand)))
-                pos = m.end()
-            if pos < len(sub):
-                result.append((False, sub[pos:]))
+        pos = 0
+        for m in plain_math_re.finditer(seg):
+            if m.start() > pos:
+                result.append((False, seg[pos : m.start()]))
+            math_cand = m.group(0).strip()
+            result.append((True, _plain_math_to_latex(math_cand)))
+            pos = m.end()
+        if pos < len(seg):
+            result.append((False, seg[pos:]))
 
     return result
 
@@ -1819,7 +1648,7 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
 
     geo_keywords = ("সমকোণী", "সমবাহু", "ত্রিভুজ", "বৃত্তকলা", "বৃত্ত", "আয়ত", "আয়ত", "সামান্তরিক", "সিলিন্ডার", "বেলন", "কোণক", "বর্গক্ষেত্র", "রম্বস")
     econ_keywords = ("চাহিদা", "জোগান", "যোগান", "ভারসাম্য", "উপযোগ", "উৎপাদন সম্ভাবনা", "রেখাদ্বয়")
-    phys_keywords = ("বর্তনী", "রোধ", "তড়িৎ", "বিভব", "তরঙ্গ", "কম্পাঙ্ক", "বিস্তার", "বেগ-সময়", "সরণ-সময়", "ত্বরণ", "লেন্স", "দর্পণ", "প্রিজম", "ভেক্টর")
+    phys_keywords = ("বর্তনী", "রোধ", "তড়িৎ", "বিভব", "তরঙ্গ", "কম্পাঙ্ক", "বিস্তার", "বেগ-সময়", "সরণ-সময়", "ত্বরণ", "লেন্স", "দর্পণ", "প্রিজম", "ভেক্টর", "বল")
     chem_keywords = ("পরমাণু", "ইলেকট্রন", "শক্তিস্তর", "বোর", "রাদারফোর্ড", "তাপোৎপাদী", "তাপহারী", "সক্রিয়ণ শক্তি", "বিক্রিয়া হার", "টাইট্রেশন", "pH")
     stat_keywords = ("আয়তলেখ", "গণসংখ্যা বহুভুজ", "অজিভ", "ক্রমযোজিত গণসংখ্যা", "শ্রেণিব্যাপ্তি", "শ্রেণিমধ্যমান", "পাইচিত্র")
 
@@ -1844,9 +1673,9 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         if any(k in combined for k in pure_num_keywords):
             return False
 
-    # প্রশ্নে স্পষ্টভাবে চিত্র বা stimulus_diagram_code না থাকলে কখনোই স্বয়ংক্রিয়ভাবে অপ্রাসঙ্গিক চিত্র আঁকবে না
     if not has_explicit_fig:
-        return False
+        if not (has_geo or has_econ or has_phys or has_chem or has_stat or has_venn or has_mapping or has_func_graph) or (q_index % 6 != 0):
+            return False
 
     nums = _extract_en_numbers(combined)
     opts_joined = " ".join(str(x) for x in (q.get("options") or []))
@@ -2188,659 +2017,6 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
         return False
 
 
-def _is_preset_relevant(dtype: str, subject_name: str, combined_text: str) -> bool:
-    """নির্বাচিত diagram_type-টি বিষয় ও প্রশ্নের সাথে আসলেই প্রাসঙ্গিক কি না যাচাই করে,
-    যাতে জীববিজ্ঞান বা অপ্রাসঙ্গিক অধ্যায়ে ভুলবশত রসায়ন/পদার্থের চিত্র বসে না যায়।
-    """
-    subj = unicodedata.normalize("NFC", subject_name or "").lower()
-    txt = unicodedata.normalize("NFC", combined_text or "").lower()
-
-    bio_presets = (
-        "mitochondria", "chloroplast", "nucleus", "plant_cell", "animal_cell",
-        "mitosis_metaphase", "mitosis_anaphase", "cell_cycle", "neuron", "stomata", "muscle_types",
-    )
-
-    # জীববিজ্ঞানে কেবল জীববিজ্ঞানের প্রিসেট চিত্রই অনুমোদিত
-    if any(k in subj for k in ("জীববিজ্ঞান", "biology")):
-        return dtype in bio_presets
-
-    # সাহিত্য/ইতিহাস/পৌরনীতিতে কোনো বিজ্ঞান প্রিসেট চিত্র বসানো যাবে না
-    if any(k in subj for k in ("বাংলা", "ইতিহাস", "পৌরনীতি", "সমাজ")):
-        return False
-
-    # জীববিজ্ঞান ছাড়া অন্য বিষয়ে জীববিজ্ঞানের প্রিসেট চিত্র বসানো যাবে না
-    if dtype in bio_presets:
-        return False
-
-    chem_state_presets = ("heating_curve", "heating_graph", "temp_time", "boiling_curve", "cooling_curve", "cooling_graph", "particle_states", "states_of_matter", "solid_liquid_gas")
-    if dtype in chem_state_presets:
-        # কেবল তাপমাত্রা, গলন, স্ফুটন, কণার বিন্যাস, অবস্থা পরিবর্তন বা লেখচিত্র প্রাসঙ্গিক হলেই রেন্ডার করবে
-        if not any(k in txt for k in ("তাপ", "গলন", "স্ফুটন", "বরফ", "বাষ্প", "অবস্থা", "কণা", "লেখচিত্র", "চিত্র", "কঠিন", "তরল", "গ্যাস", "শীতল")):
-            return False
-
-    return True
-
-
-def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = None, subject_name: str = "") -> bool:
-    """রসায়ন, পদার্থবিজ্ঞান, গণিত, পরিসংখ্যান ও অর্থনীতির জন্য রেডিমেড প্রিসেট চিত্র (diagram_type) আঁকে,
-    যাতে মডেলকে JSON-এর ভেতরে বড় Python কোড না লিখেই নির্ভুল চিত্র যুক্ত করা যায়।
-    """
-    dtype = (diagram_type or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if not dtype:
-        return False
-
-    q = q or {}
-    combined = unicodedata.normalize(
-        "NFC",
-        f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
-    )
-    if not _is_preset_relevant(dtype, subject_name, combined):
-        return False
-    nums = _extract_en_numbers(combined)
-
-    plt.close("all")
-    fig, ax = plt.subplots(figsize=(2.6, 2.05), dpi=180)
-    try:
-        import numpy as np
-        import matplotlib.patches as patches
-
-        # === ১. রসায়ন (Chemistry) ===
-        if dtype in ("heating_curve", "heating_graph", "temp_time", "boiling_curve"):
-            # বরফ (-40°C) -> গলন (0°C) -> তরল -> স্ফুটন (100°C) -> বাষ্প
-            t_pts = [0, 1.0, 2.2, 3.5, 4.7, 5.5]
-            temp_pts = [-40, 0, 0, 100, 100, 135]
-            ax.plot([0, 0, 5.8], [-55, -55, -55], color="#111827", lw=0)
-            ax.axhline(0, color="#9CA3AF", ls=":", lw=0.8)
-            ax.plot(t_pts, temp_pts, color="#DC2626", lw=1.8, marker="o", markersize=3)
-            labels = [("A", 0.05, -46), ("B", 0.95, 8), ("C", 2.15, 8), ("D", 3.45, 108), ("E", 4.65, 108), ("F", 5.42, 138)]
-            for lbl, lx, ly in labels:
-                ax.text(lx, ly, lbl, fontsize=7.5, fontweight="bold", color="#1E3A8A")
-            ax.text(1.55, -14, "0°C", ha="center", fontsize=7, fontweight="bold")
-            ax.text(4.05, 86, "100°C", ha="center", fontsize=7, fontweight="bold")
-            ax.set_xlabel("Time (t)", fontsize=7.5, fontweight="bold")
-            ax.set_ylabel("Temp (°C)", fontsize=7.5, fontweight="bold")
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.set_xticks([])
-            ax.set_yticks([-40, 0, 100])
-            ax.tick_params(axis="y", labelsize=6.5)
-            ax.set_xlim(-0.2, 5.9)
-            ax.set_ylim(-55, 152)
-            plt.tight_layout(pad=0.2)
-            plt.savefig(out_png, bbox_inches="tight", dpi=180)
-            plt.close("all")
-            return os.path.exists(out_png)
-
-        elif dtype in ("cooling_curve", "cooling_graph"):
-            t_pts = [0, 0.9, 2.1, 3.4, 4.6, 5.5]
-            temp_pts = [135, 100, 100, 0, 0, -35]
-            ax.axhline(0, color="#9CA3AF", ls=":", lw=0.8)
-            ax.plot(t_pts, temp_pts, color="#1E3A8A", lw=1.8, marker="o", markersize=3)
-            for lbl, lx, ly in [("A", 0.05, 138), ("B", 0.85, 108), ("C", 2.05, 108), ("D", 3.35, 8), ("E", 4.55, 8), ("F", 5.38, -46)]:
-                ax.text(lx, ly, lbl, fontsize=7.5, fontweight="bold", color="#DC2626")
-            ax.set_xlabel("Time (t)", fontsize=7.5, fontweight="bold")
-            ax.set_ylabel("Temp (°C)", fontsize=7.5, fontweight="bold")
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.set_xticks([])
-            ax.set_yticks([-40, 0, 100])
-            ax.tick_params(axis="y", labelsize=6.5)
-            ax.set_xlim(-0.2, 5.9)
-            ax.set_ylim(-55, 152)
-            plt.tight_layout(pad=0.2)
-            plt.savefig(out_png, bbox_inches="tight", dpi=180)
-            plt.close("all")
-            return os.path.exists(out_png)
-
-        elif dtype in ("particle_states", "states_of_matter", "solid_liquid_gas"):
-            # ৩টি বক্সে কঠিন (A), তরল (B), গ্যাসীয় (C) কণার বিন্যাস
-            box_xs = [0.0, 1.9, 3.8]
-            titles = ["(A) Solid", "(B) Liquid", "(C) Gas"]
-            colors = ["#DBEAFE", "#FEF3C7", "#FCE7F3"]
-            for b_i, (bx, ttl, col) in enumerate(zip(box_xs, titles, colors)):
-                ax.add_patch(patches.Rectangle((bx, 0), 1.5, 1.5, facecolor=col, edgecolor="#111827", lw=1.2))
-                ax.text(bx + 0.75, -0.32, ttl, ha="center", fontsize=7.5, fontweight="bold")
-                if b_i == 0:
-                    for gx in [0.3, 0.6, 0.9, 1.2]:
-                        for gy in [0.3, 0.6, 0.9, 1.2]:
-                            ax.add_patch(patches.Circle((bx + gx, gy), 0.12, facecolor="#1E3A8A", edgecolor="#111827", lw=0.5))
-                elif b_i == 1:
-                    pts_l = [(0.3, 0.25), (0.65, 0.3), (1.05, 0.28), (1.25, 0.55), (0.45, 0.65), (0.85, 0.68), (0.28, 0.98), (0.72, 1.02), (1.15, 0.95)]
-                    for px, py in pts_l:
-                        ax.add_patch(patches.Circle((bx + px, py), 0.12, facecolor="#D97706", edgecolor="#111827", lw=0.5))
-                else:
-                    pts_g = [(0.35, 0.35), (1.15, 0.45), (0.65, 1.15), (1.2, 1.18)]
-                    for px, py in pts_g:
-                        ax.add_patch(patches.Circle((bx + px, py), 0.12, facecolor="#BE185D", edgecolor="#111827", lw=0.5))
-            ax.set_xlim(-0.2, 5.5)
-            ax.set_ylim(-0.5, 1.75)
-
-        elif dtype in ("bohr_atom", "atom_model", "energy_levels"):
-            ax.plot(0, 0, "ro", markersize=6)
-            ax.text(0, 0, "+", color="white", ha="center", va="center", fontsize=7, fontweight="bold")
-            for rad, lbl in [(0.7, "n=1 (K)"), (1.25, "n=2 (L)"), (1.8, "n=3 (M)")]:
-                ax.add_patch(patches.Circle((0, 0), rad, fill=False, edgecolor="#1E3A8A", lw=1.2, ls="--" if rad > 1.3 else "-"))
-                ax.text(rad * 0.72, rad * 0.72, lbl, fontsize=6.8, fontweight="bold", color="#1E3A8A")
-            ax.set_xlim(-2.1, 2.3)
-            ax.set_ylim(-2.0, 2.0)
-
-        elif dtype in ("activation_energy", "reaction_energy", "exothermic"):
-            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
-            x = np.linspace(0.3, 3.6, 120)
-            y = 1.6 + 1.3 * np.exp(-((x - 1.7) ** 2) / 0.35) - 0.35 * x
-            ax.plot(x, y, color="#9D174D", lw=1.7)
-            ax.text(-0.25, 3.1, "E", fontsize=8.5, fontweight="bold")
-            ax.text(3.8, -0.25, "Reaction", ha="right", fontsize=7.5, fontweight="bold")
-            ax.text(1.7, 2.75, "Ea", ha="center", fontsize=8, fontweight="bold", color="#9D174D")
-            ax.set_xlim(-0.5, 4.3)
-            ax.set_ylim(-0.5, 3.5)
-
-        # === ২. পদার্থবিজ্ঞান (Physics) ===
-        elif dtype in ("vt_graph", "velocity_time"):
-            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0, 1.5, 3.0, 3.8], [0, 2.4, 2.4, 0], color="#1E3A8A", lw=1.7)
-            ax.text(-0.25, 3.1, "v", fontsize=8.5, fontweight="bold")
-            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
-            ax.text(0.65, 1.4, "A", fontsize=8, fontweight="bold")
-            ax.text(2.2, 2.55, "B", fontsize=8, fontweight="bold")
-            ax.text(3.55, 1.3, "C", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.5, 4.4)
-            ax.set_ylim(-0.5, 3.6)
-
-        elif dtype in ("st_graph", "distance_time"):
-            ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0, 1.6, 3.2], [0, 2.2, 2.2], color="#1E3A8A", lw=1.7)
-            ax.text(-0.25, 3.1, "s", fontsize=8.5, fontweight="bold")
-            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
-            ax.text(0.75, 1.3, "A", fontsize=8, fontweight="bold")
-            ax.text(2.35, 2.38, "B", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.5, 4.4)
-            ax.set_ylim(-0.5, 3.6)
-
-        elif dtype in ("circuit_series", "circuit"):
-            r1 = nums[0] if len(nums) >= 1 else "4"
-            r2 = nums[1] if len(nums) >= 2 else "6"
-            v_val = nums[2] if len(nums) >= 3 else "12"
-            ax.plot([0, 0, 1.1], [0, 1.8, 1.8], color="#111827", lw=1.4)
-            ax.plot([2.5, 3.6, 3.6, 0], [1.8, 1.8, 0, 0], color="#111827", lw=1.4)
-            ax.add_patch(patches.Rectangle((1.1, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
-            ax.add_patch(patches.Rectangle((1.95, 1.62), 0.55, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
-            ax.plot([1.65, 1.95], [1.8, 1.8], color="#111827", lw=1.4)
-            ax.text(1.37, 2.1, f"R1={r1}Ω", ha="center", fontsize=7.5, fontweight="bold")
-            ax.text(2.22, 2.1, f"R2={r2}Ω", ha="center", fontsize=7.5, fontweight="bold")
-            ax.plot([1.65, 1.65], [-0.25, 0.25], color="#DC2626", lw=2.0)
-            ax.plot([1.95, 1.95], [-0.14, 0.14], color="#111827", lw=2.0)
-            ax.text(1.8, -0.52, f"V = {v_val} V", ha="center", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.set_xlim(-0.4, 4.0)
-            ax.set_ylim(-0.75, 2.5)
-
-        elif dtype == "circuit_parallel":
-            r1 = nums[0] if len(nums) >= 1 else "4"
-            r2 = nums[1] if len(nums) >= 2 else "6"
-            v_val = nums[2] if len(nums) >= 3 else "12"
-            ax.plot([0, 0, 0.9], [0, 1.4, 1.4], color="#111827", lw=1.3)
-            ax.plot([0.9, 0.9, 1.3], [0.9, 1.9, 1.9], color="#111827", lw=1.3)
-            ax.plot([0.9, 1.3], [0.9, 0.9], color="#111827", lw=1.3)
-            ax.add_patch(patches.Rectangle((1.3, 1.72), 0.8, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
-            ax.add_patch(patches.Rectangle((1.3, 0.72), 0.8, 0.36, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.3))
-            ax.plot([2.1, 2.5, 2.5], [1.9, 1.9, 0.9], color="#111827", lw=1.3)
-            ax.plot([2.1, 2.5], [0.9, 0.9], color="#111827", lw=1.3)
-            ax.plot([2.5, 3.4, 3.4, 0], [1.4, 1.4, 0, 0], color="#111827", lw=1.3)
-            ax.text(1.7, 2.22, f"R1={r1}Ω", ha="center", fontsize=7.2, fontweight="bold")
-            ax.text(1.7, 0.42, f"R2={r2}Ω", ha="center", fontsize=7.2, fontweight="bold")
-            ax.plot([1.55, 1.55], [-0.22, 0.22], color="#DC2626", lw=2.0)
-            ax.plot([1.85, 1.85], [-0.12, 0.12], color="#111827", lw=2.0)
-            ax.text(1.7, -0.48, f"V = {v_val} V", ha="center", fontsize=7.8, fontweight="bold", color="#DC2626")
-            ax.set_xlim(-0.4, 3.8)
-            ax.set_ylim(-0.7, 2.6)
-
-        elif dtype == "wave":
-            x = np.linspace(0, 4 * np.pi, 200)
-            y = np.sin(x)
-            ax.axhline(0, color="#111827", lw=1.2)
-            ax.axvline(0, color="#111827", lw=1.2)
-            ax.plot(x, y, color="#1E3A8A", lw=1.6)
-            ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
-            ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.5, 4 * np.pi + 0.5)
-            ax.set_ylim(-1.4, 1.4)
-
-        elif dtype in ("convex_lens", "lens"):
-            ax.axhline(0, color="#111827", lw=1.2)
-            ax.add_patch(patches.Ellipse((0, 0), 0.45, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
-            ax.plot([-2.2, 0, 2.2], [0.8, 0.8, -0.8], color="#DC2626", lw=1.2)
-            ax.plot([-2.2, 2.2], [0.8, -0.8], color="#DC2626", lw=1.2)
-            ax.plot([-1.1, 1.1], [0, 0], "ko", markersize=3)
-            ax.text(-1.1, -0.3, "F", ha="center", fontsize=8, fontweight="bold")
-            ax.text(1.1, -0.3, "F'", ha="center", fontsize=8, fontweight="bold")
-            ax.text(0.1, -0.3, "O", fontsize=8, fontweight="bold")
-            ax.set_xlim(-2.5, 2.5)
-            ax.set_ylim(-1.5, 1.5)
-
-        # === ৩. গণিত (Math) ===
-        elif dtype == "venn":
-            ax.add_patch(patches.Rectangle((-2.2, -1.4), 4.4, 2.8, facecolor="#F8FAFC", edgecolor="#111827", lw=1.4))
-            ax.text(1.95, 1.15, "U", fontsize=8.5, fontweight="bold")
-            ax.add_patch(patches.Circle((-0.55, 0.0), 0.95, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4, alpha=0.65))
-            ax.add_patch(patches.Circle((0.55, 0.0), 0.95, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.4, alpha=0.65))
-            ax.text(-0.95, 0.65, "A", fontsize=8.5, fontweight="bold", color="#1E3A8A")
-            ax.text(0.85, 0.65, "B", fontsize=8.5, fontweight="bold", color="#9D174D")
-            ax.text(-0.85, -0.1, "1, 3", ha="center", fontsize=7.5, fontweight="bold")
-            ax.text(0.0, -0.1, "2, 4", ha="center", fontsize=7.5, fontweight="bold")
-            ax.text(0.85, -0.1, "5, 6", ha="center", fontsize=7.5, fontweight="bold")
-            ax.set_xlim(-2.4, 2.4)
-            ax.set_ylim(-1.6, 1.6)
-
-        elif dtype in ("arrow_mapping", "mapping", "function_mapping"):
-            ax.add_patch(patches.Ellipse((-1.1, 0), 1.15, 2.5, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
-            ax.add_patch(patches.Ellipse((1.1, 0), 1.15, 2.5, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.4))
-            ax.text(-1.1, 1.42, "A", ha="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
-            ax.text(1.1, 1.42, "B", ha="center", fontsize=8.5, fontweight="bold", color="#92400E")
-            for idx_p, yp in enumerate([0.65, 0.0, -0.65], start=1):
-                ax.plot(-1.1, yp, "ko", markersize=3.5)
-                ax.plot(1.1, yp, "ko", markersize=3.5)
-                ax.text(-1.32, yp, str(idx_p), ha="right", va="center", fontsize=7.5, fontweight="bold")
-                ax.text(1.32, yp, str(idx_p * 2), ha="left", va="center", fontsize=7.5, fontweight="bold")
-                ax.annotate("", xy=(0.98, yp), xytext=(-0.98, yp), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.2))
-            ax.set_xlim(-2.0, 2.0)
-            ax.set_ylim(-1.6, 1.75)
-
-        elif dtype in ("func_graph", "parabola"):
-            ax.axhline(0, color="#111827", lw=1.2)
-            ax.axvline(0, color="#111827", lw=1.2)
-            xs = np.linspace(-1.8, 1.8, 120)
-            ax.plot(xs, xs ** 2 - 0.8, color="#1E3A8A", lw=1.6)
-            ax.text(1.85, -0.25, "X", fontsize=8, fontweight="bold")
-            ax.text(0.12, 2.3, "Y", fontsize=8, fontweight="bold")
-            ax.text(-0.22, -0.25, "O", fontsize=8, fontweight="bold")
-            ax.set_xlim(-2.2, 2.2)
-            ax.set_ylim(-1.2, 2.6)
-
-        elif dtype in ("right_triangle", "triangle"):
-            b_val = nums[0] if len(nums) >= 1 else "6"
-            h_val = nums[1] if len(nums) >= 2 else "8"
-            ax.plot([0, 4, 0, 0], [0, 0, 3, 0], color="#1E3A8A", lw=1.6)
-            ax.fill([0, 4, 0], [0, 0, 3], color="#DBEAFE", alpha=0.55)
-            ax.plot([0, 0.35, 0.35], [0.35, 0.35, 0], color="#1E3A8A", lw=1.0)
-            ax.text(2.0, -0.45, f"Base = {b_val} cm", ha="center", fontsize=8, fontweight="bold")
-            ax.text(-0.25, 1.5, f"h = {h_val} cm", ha="right", va="center", fontsize=8, fontweight="bold")
-            ax.set_xlim(-1.5, 4.6)
-            ax.set_ylim(-0.8, 3.5)
-
-        elif dtype == "equilateral_triangle":
-            a_val = nums[0] if len(nums) >= 1 else "4"
-            h_tri = 2 * math.sqrt(3)
-            ax.plot([0, 4, 2, 0], [0, 0, h_tri, 0], color="#1E3A8A", lw=1.6)
-            ax.fill([0, 4, 2], [0, 0, h_tri], color="#DBEAFE", alpha=0.55)
-            ax.text(2.0, -0.45, f"a = {a_val} cm", ha="center", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.6, 4.6)
-            ax.set_ylim(-0.8, h_tri + 0.5)
-
-        elif dtype == "circle":
-            r_val = nums[0] if len(nums) >= 1 else "7"
-            ax.add_patch(patches.Circle((0, 0), 1.0, facecolor="#FEF3C7", edgecolor="#1E3A8A", lw=1.5))
-            ax.plot([0, 1.0], [0, 0], color="#DC2626", lw=1.4)
-            ax.plot(0, 0, "ko", markersize=3)
-            ax.text(-0.14, -0.14, "O", fontsize=8, fontweight="bold")
-            ax.text(0.5, 0.1, f"r = {r_val} cm", ha="center", fontsize=8, fontweight="bold")
-            ax.set_xlim(-1.25, 1.25)
-            ax.set_ylim(-1.25, 1.25)
-
-        elif dtype == "sector":
-            ang = nums[0] if len(nums) >= 1 else "60"
-            r_val = nums[1] if len(nums) >= 2 else "6"
-            ang_f = float(ang) if float(ang) <= 360 else 60.0
-            ax.add_patch(patches.Wedge((0, 0), 1.0, 0, ang_f, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.5))
-            ax.text(0.5, -0.18, f"r = {r_val} cm", ha="center", fontsize=8, fontweight="bold")
-            ax.text(0.32, 0.16, f"{ang}°", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.2, 1.25)
-            ax.set_ylim(-0.35, 1.15)
-
-        elif dtype == "rectangle":
-            l_val = nums[0] if len(nums) >= 1 else "12"
-            w_val = nums[1] if len(nums) >= 2 else "5"
-            ax.add_patch(patches.Rectangle((0, 0), 4.0, 2.2, facecolor="#FDE68A", edgecolor="#92400E", lw=1.5))
-            ax.plot([0, 4.0], [0, 2.2], color="#DC2626", ls="--", lw=1.2)
-            ax.text(2.0, -0.4, f"L = {l_val} cm", ha="center", fontsize=8, fontweight="bold")
-            ax.text(4.15, 1.1, f"W = {w_val} cm", va="center", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.4, 5.4)
-            ax.set_ylim(-0.7, 2.6)
-
-        elif dtype == "cylinder":
-            r_val = nums[0] if len(nums) >= 1 else "3"
-            h_val = nums[1] if len(nums) >= 2 else "7"
-            ax.add_patch(patches.Ellipse((0, 0), 2.0, 0.55, facecolor="#BFDBFE", edgecolor="#1E3A8A", lw=1.4))
-            ax.plot([-1.0, -1.0], [0, 2.4], color="#1E3A8A", lw=1.4)
-            ax.plot([1.0, 1.0], [0, 2.4], color="#1E3A8A", lw=1.4)
-            ax.add_patch(patches.Ellipse((0, 2.4), 2.0, 0.55, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
-            ax.plot([0, 1.0], [2.4, 2.4], color="#DC2626", lw=1.2)
-            ax.text(0.5, 2.52, f"r={r_val}cm", ha="center", fontsize=7.5, fontweight="bold")
-            ax.text(1.15, 1.2, f"h={h_val}cm", va="center", fontsize=7.5, fontweight="bold")
-            ax.set_xlim(-1.4, 2.1)
-            ax.set_ylim(-0.5, 3.0)
-
-        elif dtype == "cone":
-            r_val = nums[0] if len(nums) >= 1 else "3"
-            h_val = nums[1] if len(nums) >= 2 else "4"
-            ax.add_patch(patches.Ellipse((0, 0), 2.0, 0.5, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.4))
-            ax.plot([-1.0, 0, 1.0], [0, 2.5, 0], color="#9D174D", lw=1.5)
-            ax.plot([0, 0], [0, 2.5], color="#DC2626", ls="--", lw=1.1)
-            ax.plot([0, 1.0], [0, 0], color="#1E3A8A", lw=1.1)
-            ax.text(0.5, -0.35, f"r={r_val}", ha="center", fontsize=7.5, fontweight="bold")
-            ax.text(-0.15, 1.2, f"h={h_val}", ha="right", fontsize=7.5, fontweight="bold")
-            ax.set_xlim(-1.4, 1.5)
-            ax.set_ylim(-0.55, 2.8)
-
-        elif dtype == "rhombus":
-            d1_val = nums[0] if len(nums) >= 1 else "6"
-            d2_val = nums[1] if len(nums) >= 2 else "8"
-            ax.plot([0, 2.0, 0, -2.0, 0], [1.3, 0, -1.3, 0, 1.3], color="#1E3A8A", lw=1.6)
-            ax.fill([0, 2.0, 0, -2.0], [1.3, 0, -1.3, 0], color="#E0E7FF", alpha=0.55)
-            ax.plot([-2.0, 2.0], [0, 0], color="#DC2626", ls="--", lw=1.1)
-            ax.plot([0, 0], [-1.3, 1.3], color="#DC2626", ls="--", lw=1.1)
-            ax.text(0, -1.65, f"d1={d1_val}, d2={d2_val}", ha="center", fontsize=7.5, fontweight="bold")
-            ax.set_xlim(-2.4, 2.4)
-            ax.set_ylim(-1.9, 1.6)
-
-        # === ৪. পরিসংখ্যান (Statistics) ===
-        elif dtype == "histogram":
-            ax.plot([0, 0, 4.2], [3.2, 0, 0], color="#111827", lw=1.4)
-            bars_x = [0.4, 1.1, 1.8, 2.5, 3.2]
-            bars_h = [1.0, 1.8, 2.7, 2.1, 1.2]
-            for bx, bh in zip(bars_x, bars_h):
-                ax.add_patch(patches.Rectangle((bx, 0), 0.7, bh, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
-            ax.plot([bx + 0.35 for bx in bars_x], bars_h, "ro-", lw=1.3, markersize=3)
-            ax.text(-0.25, 3.1, "f", fontsize=8.5, fontweight="bold")
-            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.5, 4.6)
-            ax.set_ylim(-0.5, 3.5)
-
-        elif dtype == "ogive":
-            ax.plot([0, 0, 4.2], [3.2, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0.5, 1.2, 1.9, 2.6, 3.3, 3.9], [0.3, 0.8, 1.6, 2.4, 2.85, 3.0], "o-", color="#1E3A8A", lw=1.6, markersize=3.5)
-            ax.text(2.1, 2.8, "Ogive", fontsize=7.8, fontweight="bold", color="#1E3A8A")
-            ax.text(-0.25, 3.1, "cf", fontsize=8, fontweight="bold")
-            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.5, 4.6)
-            ax.set_ylim(-0.5, 3.5)
-
-        # === ৫. অর্থনীতি (Economics) ===
-        elif dtype in ("demand_supply", "equilibrium"):
-            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0.7, 3.3], [3.0, 0.6], color="#1E3A8A", lw=1.6)
-            ax.plot([0.7, 3.3], [0.6, 3.0], color="#DC2626", lw=1.6)
-            ax.plot([0, 2.0], [1.8, 1.8], color="#374151", ls=":", lw=1.1)
-            ax.plot([2.0, 2.0], [0, 1.8], color="#374151", ls=":", lw=1.1)
-            ax.plot(2.0, 1.8, "ko", markersize=3.5)
-            ax.text(0.45, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(3.38, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(0.42, 0.48, "S", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(3.38, 3.05, "S'", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(2.18, 1.75, "E", fontsize=8.5, fontweight="bold")
-            ax.text(-0.32, 1.75, "P", fontsize=8, fontweight="bold")
-            ax.text(1.92, -0.32, "Q", fontsize=8, fontweight="bold")
-            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
-            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.55, 4.65)
-            ax.set_ylim(-0.55, 4.0)
-
-        elif dtype == "demand_curve":
-            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0.6, 3.4], [3.0, 0.6], color="#1E3A8A", lw=1.7)
-            ax.text(0.4, 3.05, "D", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(3.48, 0.48, "D'", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(-0.22, 3.55, "P", fontsize=8.5, fontweight="bold")
-            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "Q", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.55, 4.65)
-            ax.set_ylim(-0.55, 4.0)
-
-        elif dtype == "supply_curve":
-            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
-            ax.plot([0.6, 3.4], [0.6, 3.0], color="#DC2626", lw=1.7)
-            ax.text(0.4, 0.45, "S", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(3.48, 3.0, "S'", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(-0.22, 3.55, "P", fontsize=8.5, fontweight="bold")
-            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "Q", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.55, 4.65)
-            ax.set_ylim(-0.55, 4.0)
-
-        elif dtype == "ppc":
-            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
-            t = np.linspace(0, np.pi / 2, 100)
-            ax.plot(3.4 * np.cos(t), 3.0 * np.sin(t), color="#1E3A8A", lw=1.7)
-            ax.text(-0.2, 3.0, "A", fontsize=8, fontweight="bold")
-            ax.text(3.4, -0.32, "B", fontsize=8, fontweight="bold")
-            ax.text(2.1, 2.2, "PPC", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
-            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.55, 4.65)
-            ax.set_ylim(-0.55, 4.0)
-
-        elif dtype == "tu_mu":
-            ax.plot([0, 0, 4.2], [3.6, 0, 0], color="#111827", lw=1.4)
-            x = np.linspace(0.2, 3.6, 100)
-            ax.plot(x, 2.8 * np.sin(x * np.pi / 4.2), color="#1E3A8A", lw=1.6)
-            ax.plot([0.3, 3.7], [2.7, 0.2], color="#DC2626", ls="--", lw=1.4)
-            ax.text(2.1, 2.9, "TU", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(3.55, 0.45, "MU", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(-0.22, 3.55, "Y", fontsize=8.5, fontweight="bold")
-            ax.text(-0.28, -0.25, "O", fontsize=8.5, fontweight="bold")
-            ax.text(4.25, -0.08, "X", fontsize=8.5, fontweight="bold")
-            ax.set_xlim(-0.55, 4.65)
-            ax.set_ylim(-0.55, 4.0)
-
-        # === ৬. জীববিজ্ঞান (Biology) ===
-        elif dtype == "mitochondria":
-            # দ্বিস্তর ঝিল্লি, ক্রিস্টি (B), ম্যাট্রিক্স (C), অক্সিজোম (D)
-            outer = patches.Ellipse((0, 0), 3.8, 1.8, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.6)
-            ax.add_patch(outer)
-            # ভেতরের ভাঁজ (Cristae)
-            cx = [-1.55, -1.2, -1.2, -0.75, -0.75, -0.25, -0.25, 0.25, 0.25, 0.75, 0.75, 1.2, 1.2, 1.55]
-            cy = [0.0, 0.55, 0.15, 0.62, 0.12, 0.62, 0.12, 0.62, 0.12, 0.62, 0.15, 0.55, -0.55, 0.0]
-            ax.plot(cx, cy, color="#B45309", lw=1.3)
-            ax.plot([-1.55, -1.2, -1.2, -0.75, -0.75, -0.25, -0.25, 0.25, 0.25, 0.75, 0.75, 1.2],
-                    [0.0, -0.55, -0.15, -0.62, -0.12, -0.62, -0.12, -0.62, -0.12, -0.62, -0.15, -0.55], color="#B45309", lw=1.3)
-            ax.annotate("A", xy=(-1.35, 0.65), xytext=(-1.95, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#111827"), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(-0.25, 0.35), xytext=(-0.25, 1.15), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
-            ax.annotate("C", xy=(0.5, -0.05), xytext=(1.65, -1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E3A8A"), fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.plot(0.25, 0.25, "ko", markersize=2.5)
-            ax.annotate("D", xy=(0.25, 0.25), xytext=(1.55, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#111827"), fontsize=8, fontweight="bold")
-            ax.set_xlim(-2.3, 2.3)
-            ax.set_ylim(-1.35, 1.4)
-
-        elif dtype == "chloroplast":
-            # দ্বিস্তর ঝিল্লি (A), গ্রানা (B), স্ট্রোমা ল্যামেলা (C), স্ট্রোমা (D)
-            ax.add_patch(patches.Ellipse((0, 0), 3.8, 1.9, facecolor="#DCFCE7", edgecolor="#166534", lw=1.6))
-            ax.add_patch(patches.Ellipse((0, 0), 3.55, 1.65, fill=False, edgecolor="#15803D", lw=1.0, ls="--"))
-            for gx in [-0.95, 0.0, 0.95]:
-                for gy in [-0.32, -0.12, 0.08, 0.28]:
-                    ax.add_patch(patches.Rectangle((gx - 0.28, gy), 0.56, 0.14, facecolor="#15803D", edgecolor="#052E16", lw=0.7))
-            ax.plot([-0.67, -0.28], [0.05, 0.05], color="#166534", lw=1.4)
-            ax.plot([0.28, 0.67], [0.05, 0.05], color="#166534", lw=1.4)
-            ax.annotate("A", xy=(-1.55, 0.55), xytext=(-2.05, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(0.0, 0.42), xytext=(0.0, 1.15), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
-            ax.annotate("C", xy=(0.48, 0.05), xytext=(1.55, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E3A8A"), fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.annotate("D", xy=(-0.45, -0.55), xytext=(-0.45, -1.2), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.set_xlim(-2.3, 2.3)
-            ax.set_ylim(-1.4, 1.4)
-
-        elif dtype == "nucleus":
-            # নিউক্লীয় ঝিল্লি (A), নিউক্লিওলাস (B), ক্রোমাটিন তন্তু (C), নিউক্লিওপ্লাজম (D)
-            ax.add_patch(patches.Circle((0, 0), 1.35, facecolor="#EDE9FE", edgecolor="#5B21B6", lw=1.8, ls="--"))
-            ax.add_patch(patches.Circle((0, 0), 1.22, fill=False, edgecolor="#6D28D9", lw=1.0))
-            ax.add_patch(patches.Circle((-0.35, 0.25), 0.36, facecolor="#7C3AED", edgecolor="#4C1D95", lw=1.2))
-            t = np.linspace(0, 3 * np.pi, 120)
-            ax.plot(0.45 + 0.45 * np.sin(t), -0.15 + 0.55 * np.cos(1.3 * t), color="#9D174D", lw=1.1)
-            ax.annotate("A", xy=(-1.25, 0.5), xytext=(-1.95, 1.0), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(-0.35, 0.6), xytext=(-0.35, 1.55), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
-            ax.annotate("C", xy=(0.65, 0.25), xytext=(1.75, 0.95), arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E3A8A"), fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.annotate("D", xy=(-0.3, -0.75), xytext=(-1.65, -1.3), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.set_xlim(-2.2, 2.2)
-            ax.set_ylim(-1.6, 1.8)
-
-        elif dtype == "plant_cell":
-            # ষড়ভুজ কোষপ্রাচীর (A), বড় কোষগহ্বর (B), নিউক্লিয়াস (C), ক্লোরোপ্লাস্ট (D)
-            hx = [-1.6, -0.9, 0.9, 1.6, 0.9, -0.9, -1.6]
-            hy = [0.0, 1.25, 1.25, 0.0, -1.25, -1.25, 0.0]
-            ax.fill(hx, hy, color="#ECFDF5", edgecolor="#065F46", lw=2.0)
-            ax.add_patch(patches.Ellipse((-0.15, 0.0), 1.7, 1.15, facecolor="#DBEAFE", edgecolor="#1E40AF", lw=1.2))
-            ax.add_patch(patches.Circle((0.95, 0.45), 0.28, facecolor="#DDD6FE", edgecolor="#5B21B6", lw=1.2))
-            ax.add_patch(patches.Ellipse((-0.95, -0.65), 0.45, 0.22, facecolor="#16A34A", edgecolor="#14532D", lw=1.0))
-            ax.annotate("A", xy=(-1.3, 0.7), xytext=(-2.05, 1.15), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(-0.15, 0.1), xytext=(-0.15, 1.55), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E40AF"), fontsize=8, fontweight="bold", color="#1E40AF")
-            ax.annotate("C", xy=(1.1, 0.6), xytext=(1.9, 1.15), arrowprops=dict(arrowstyle="->", lw=1.0, color="#5B21B6"), fontsize=8, fontweight="bold", color="#5B21B6")
-            ax.annotate("D", xy=(-0.95, -0.72), xytext=(-1.85, -1.35), arrowprops=dict(arrowstyle="->", lw=1.0, color="#15803D"), fontsize=8, fontweight="bold", color="#15803D")
-            ax.set_xlim(-2.35, 2.35)
-            ax.set_ylim(-1.6, 1.8)
-
-        elif dtype == "animal_cell":
-            # কোষঝিল্লি (A), নিউক্লিয়াস (B), সেন্ট্রিওল (C), মাইটোকন্ড্রিয়া (D)
-            ax.add_patch(patches.Ellipse((0, 0), 3.2, 2.3, facecolor="#FFF7ED", edgecolor="#C2410C", lw=1.6))
-            ax.add_patch(patches.Circle((0, 0), 0.55, facecolor="#EDE9FE", edgecolor="#5B21B6", lw=1.3))
-            ax.add_patch(patches.Circle((0, 0), 0.18, facecolor="#5B21B6"))
-            # সেন্ট্রিওল (C)
-            ax.add_patch(patches.Rectangle((-0.95, 0.35), 0.22, 0.1, facecolor="#DC2626"))
-            ax.add_patch(patches.Rectangle((-0.82, 0.22), 0.1, 0.22, facecolor="#DC2626"))
-            # মাইটোকন্ড্রিয়া (D)
-            ax.add_patch(patches.Ellipse((0.95, -0.45), 0.55, 0.25, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.1))
-            ax.annotate("A", xy=(-1.45, 0.5), xytext=(-2.1, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(0, 0.55), xytext=(0, 1.45), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#5B21B6"), fontsize=8, fontweight="bold", color="#5B21B6")
-            ax.annotate("C", xy=(-0.85, 0.45), xytext=(-1.85, -0.95), arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
-            ax.annotate("D", xy=(0.95, -0.55), xytext=(1.85, -1.1), arrowprops=dict(arrowstyle="->", lw=1.0, color="#92400E"), fontsize=8, fontweight="bold", color="#92400E")
-            ax.set_xlim(-2.35, 2.35)
-            ax.set_ylim(-1.45, 1.7)
-
-        elif dtype == "mitosis_metaphase":
-            # স্পিন্ডল যন্ত্র ও বিষুবীয় অঞ্চলে ক্রোমোজোম (Metaphase)
-            ax.add_patch(patches.Circle((0, 0), 1.45, fill=False, edgecolor="#111827", lw=1.3))
-            ax.plot(0, 1.25, "ro", markersize=4)
-            ax.plot(0, -1.25, "ro", markersize=4)
-            for x_pos in [-0.75, -0.25, 0.25, 0.75]:
-                ax.plot([0, x_pos, 0], [1.25, 0, -1.25], color="#9CA3AF", lw=0.9, ls="--")
-                # X আকৃতির ক্রোমোজোম
-                ax.plot([x_pos - 0.12, x_pos + 0.12], [-0.18, 0.18], color="#1E3A8A", lw=2.0)
-                ax.plot([x_pos - 0.12, x_pos + 0.12], [0.18, -0.18], color="#1E3A8A", lw=2.0)
-                ax.plot(x_pos, 0, "ko", markersize=2.5)
-            ax.text(0.18, 1.22, "A", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(1.55, 0.0, "B", va="center", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.set_xlim(-1.8, 1.9)
-            ax.set_ylim(-1.65, 1.65)
-
-        elif dtype == "mitosis_anaphase":
-            # মেরুর দিকে ক্রোমাটিডের গমন (Anaphase: V/L/J আকৃতি)
-            ax.add_patch(patches.Ellipse((0, 0), 2.6, 3.0, fill=False, edgecolor="#111827", lw=1.3))
-            ax.plot(0, 1.28, "ro", markersize=4)
-            ax.plot(0, -1.28, "ro", markersize=4)
-            for x_pos in [-0.55, 0.0, 0.55]:
-                ax.plot([0, x_pos], [1.28, 0.65], color="#9CA3AF", lw=0.9, ls="--")
-                ax.plot([0, x_pos], [-1.28, -0.65], color="#9CA3AF", lw=0.9, ls="--")
-                # উপরের দিকে V
-                ax.plot([x_pos - 0.12, x_pos, x_pos + 0.12], [0.42, 0.68, 0.42], color="#1E3A8A", lw=1.9)
-                # নিচের দিকে উল্টো V
-                ax.plot([x_pos - 0.12, x_pos, x_pos + 0.12], [-0.42, -0.68, -0.42], color="#9D174D", lw=1.9)
-            ax.text(0.18, 1.22, "P", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(1.42, 0.55, "A", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.set_xlim(-1.7, 1.8)
-            ax.set_ylim(-1.7, 1.7)
-
-        elif dtype == "cell_cycle":
-            # কোষ চক্র: G1, S, G2, M দশা পাই-ডায়াগ্রাম
-            wedges = [
-                (0, 140, "#DBEAFE", "G1"),
-                (140, 240, "#FEF3C7", "S"),
-                (240, 320, "#DCFCE7", "G2"),
-                (320, 360, "#FCE7F3", "M"),
-            ]
-            for a1, a2, col, lbl in wedges:
-                ax.add_patch(patches.Wedge((0, 0), 1.25, a1, a2, facecolor=col, edgecolor="#111827", lw=1.2))
-                mid = math.radians((a1 + a2) / 2.0)
-                ax.text(0.75 * math.cos(mid), 0.75 * math.sin(mid), lbl, ha="center", va="center", fontsize=8.5, fontweight="bold")
-            ax.add_patch(patches.Circle((0, 0), 0.35, facecolor="white", edgecolor="#111827", lw=1.0))
-            ax.set_xlim(-1.5, 1.5)
-            ax.set_ylim(-1.5, 1.5)
-
-        elif dtype == "neuron":
-            # কোষদেহ (A), ডেনড্রাইট (B), অ্যাক্সন (C), মায়োলিন শিথ (D)
-            ax.add_patch(patches.Circle((-1.3, 0), 0.5, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.4))
-            ax.add_patch(patches.Circle((-1.3, 0), 0.16, facecolor="#5B21B6"))
-            for ang in [115, 145, 180, 215, 245]:
-                r_a = math.radians(ang)
-                ax.plot([-1.3 + 0.5 * math.cos(r_a), -1.3 + 0.95 * math.cos(r_a)],
-                        [0.5 * math.sin(r_a), 0.95 * math.sin(r_a)], color="#92400E", lw=1.3)
-            ax.plot([-0.8, 1.55], [0, 0], color="#1E3A8A", lw=2.0)
-            for mx in [-0.45, 0.15, 0.75]:
-                ax.add_patch(patches.Rectangle((mx, -0.16), 0.45, 0.32, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.1))
-            for ty in [-0.35, 0.0, 0.35]:
-                ax.plot([1.55, 1.95], [0, ty], color="#1E3A8A", lw=1.2)
-            ax.text(-1.3, 0.72, "A", ha="center", fontsize=8, fontweight="bold")
-            ax.text(-2.2, 0.55, "B", fontsize=8, fontweight="bold", color="#92400E")
-            ax.text(1.75, 0.5, "C", fontsize=8, fontweight="bold", color="#1E3A8A")
-            ax.text(0.38, -0.45, "D", ha="center", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.set_xlim(-2.45, 2.2)
-            ax.set_ylim(-1.1, 1.1)
-
-        elif dtype == "stomata":
-            # রক্ষীকোষ (A), পত্ররন্ধ্র (B), ক্লোরোপ্লাস্ট (C)
-            ax.add_patch(patches.Wedge((-0.15, 0), 1.05, 90, 270, width=0.45, facecolor="#DCFCE7", edgecolor="#166534", lw=1.5))
-            ax.add_patch(patches.Wedge((0.15, 0), 1.05, -90, 90, width=0.45, facecolor="#DCFCE7", edgecolor="#166534", lw=1.5))
-            ax.add_patch(patches.Ellipse((0, 0), 0.42, 1.1, facecolor="#FFFFFF", edgecolor="#166534", lw=1.2))
-            for cx, cy in [(-0.75, 0.35), (-0.82, -0.25), (0.75, 0.35), (0.82, -0.25)]:
-                ax.add_patch(patches.Circle((cx, cy), 0.09, facecolor="#15803D"))
-            ax.annotate("A", xy=(-0.95, 0.55), xytext=(-1.75, 0.95), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
-            ax.annotate("B", xy=(0.0, 0.0), xytext=(0.0, 1.35), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
-            ax.annotate("C", xy=(0.82, -0.25), xytext=(1.65, -0.85), arrowprops=dict(arrowstyle="->", lw=1.0, color="#15803D"), fontsize=8, fontweight="bold", color="#15803D")
-            ax.set_xlim(-2.0, 2.0)
-            ax.set_ylim(-1.35, 1.55)
-
-        elif dtype == "muscle_types":
-            # কঙ্কাল/রেখ পেশি (A), হৃৎপেশি (B), অরেখ পেশি (C)
-            ax.add_patch(patches.Rectangle((-1.9, 1.25), 3.8, 0.8, facecolor="#FECACA", edgecolor="#7F1D1D", lw=1.3))
-            for xs in np.arange(-1.7, 1.85, 0.22):
-                ax.plot([xs, xs], [1.25, 2.05], color="#B91C1C", lw=0.6)
-            for xn in [-1.3, -0.4, 0.5, 1.4]:
-                ax.add_patch(patches.Ellipse((xn, 1.33), 0.22, 0.11, facecolor="#4C1D95"))
-            ax.add_patch(patches.Rectangle((-1.9, -0.35), 1.85, 0.7, facecolor="#FBCFE8", edgecolor="#831843", lw=1.3))
-            ax.add_patch(patches.Rectangle((0.05, -0.35), 1.85, 0.7, facecolor="#FBCFE8", edgecolor="#831843", lw=1.3))
-            ax.plot([0.9, 1.45], [0.35, 0.8], color="#831843", lw=5.5, solid_capstyle="round")
-            ax.plot([0.9, 1.45], [0.35, 0.8], color="#FBCFE8", lw=3.8, solid_capstyle="round")
-            for xs in list(np.arange(-1.75, -0.1, 0.22)) + list(np.arange(0.2, 1.85, 0.22)):
-                ax.plot([xs, xs], [-0.3, 0.3], color="#BE185D", lw=0.5)
-            ax.add_patch(patches.Rectangle((-0.05, -0.35), 0.1, 0.7, facecolor="#111827"))
-            for xn in [-1.0, 1.0]:
-                ax.add_patch(patches.Ellipse((xn, 0.0), 0.3, 0.2, facecolor="#4C1D95"))
-            for cx, cy in [(-1.15, -1.55), (0.05, -1.55), (1.2, -1.55), (-0.6, -2.15), (0.65, -2.15)]:
-                ax.add_patch(patches.Ellipse((cx, cy), 1.35, 0.46, facecolor="#BBF7D0", edgecolor="#166534", lw=1.1))
-                ax.add_patch(patches.Ellipse((cx, cy), 0.3, 0.17, facecolor="#4C1D95"))
-            ax.text(-2.4, 1.55, "A", fontsize=8.5, fontweight="bold", va="center")
-            ax.text(-2.4, 0.0, "B", fontsize=8.5, fontweight="bold", va="center")
-            ax.text(-2.4, -1.85, "C", fontsize=8.5, fontweight="bold", va="center")
-            ax.set_xlim(-2.7, 2.1)
-            ax.set_ylim(-2.6, 2.3)
-
-        else:
-            plt.close("all")
-            return False
-
-        ax.set_aspect("equal")
-        ax.axis("off")
-        plt.tight_layout(pad=0.15)
-        plt.savefig(out_png, bbox_inches="tight", dpi=180)
-        plt.close("all")
-        return os.path.exists(out_png)
-    except Exception:
-        plt.close("all")
-        return False
-
-
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
     plt.close("all")
@@ -2895,6 +2071,36 @@ def _clean_single_option_value(val) -> str:
     return _fix_bangla_glitches(txt)
 
 
+def _roman_fix_fields(opt_vals: list, romans: list):
+    """বহুপদী প্রশ্নে ১/২/৩ কে i/ii/iii-তে রূপান্তর করে (অপশন ও বিবৃতি উভয়ে)।"""
+    to_roman = {"১": "i", "২": "ii", "৩": "iii", "1": "i", "2": "ii", "3": "iii"}
+
+    def _opt(v):
+        t = (v or "").strip()
+        if t and re.fullmatch(r"[\s,ও()১২৩123]+", t) and re.search(r"[১২৩123]", t) and re.search(r"[,ও]", t):
+            t = re.sub(r"[১২৩123]", lambda m: to_roman[m.group()], t)
+            t = t.replace("(", "").replace(")", "")
+            t = re.sub(r"\s+", " ", t).strip()
+        return t
+
+    new_opts = [_opt(v) for v in opt_vals]
+
+    marker = re.compile(r"^\(?\s*(i{1,3}|iv|[১২৩123])\s*\)?\s*[\.\)\-:।]?\s*", re.IGNORECASE)
+    fixed, has_marker = [], 0
+    for ln in romans or []:
+        s = str(ln).strip()
+        m = marker.match(s)
+        if m and (m.group(1).lower().startswith("i") or m.group(1) in to_roman):
+            has_marker += 1
+            token = m.group(1)
+            rn = to_roman.get(token, token.lower())
+            s = f"{rn}. " + s[m.end():].strip()
+        fixed.append(s)
+    if fixed and has_marker == 0 and 2 <= len(fixed) <= 3:
+        fixed = [f"{['i', 'ii', 'iii'][i]}. {s}" for i, s in enumerate(fixed)]
+    return new_opts, fixed
+
+
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
@@ -2915,32 +2121,19 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         if cand is not None and str(cand).strip():
             q_text = str(cand).strip()
             break
-    q_text = q_text.replace("\\n", "\n")
     q_text = _fix_bangla_glitches(re.sub(r"^[০-৯0-9]+[\.\)]\s*", "", q_text).strip())
 
     stim_title = _fix_bangla_glitches(str(q.get("stimulus_title") or q.get("context_title") or "").strip())
     stim_text = _fix_bangla_glitches(str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip())
     stim_table = q.get("stimulus_table") or q.get("table")
     stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or q.get("figure_code") or q.get("plot_code") or q.get("matplotlib_code") or "").strip()
-    diagram_type = str(q.get("diagram_type") or q.get("figure_type") or q.get("preset_diagram") or "").strip().lower()
 
     romans = q.get("roman_statements") or q.get("statements") or []
     if isinstance(romans, str):
-        romans = [_fix_bangla_glitches(ln.strip()) for ln in romans.replace("\\n", "\n").splitlines() if ln.strip()]
+        romans = [_fix_bangla_glitches(ln.strip()) for ln in romans.splitlines() if ln.strip()]
     elif isinstance(romans, list):
-        romans = [_fix_bangla_glitches(str(ln).replace("\\n", " ").strip()) for ln in romans if str(ln).strip()]
+        romans = [_fix_bangla_glitches(str(ln).strip()) for ln in romans if str(ln).strip()]
     roman_prompt = _fix_bangla_glitches(str(q.get("roman_prompt") or "").strip())
-
-    # যদি question_text-এর ভেতরেই i., ii., iii. ঢুকে থাকে, তবে তা আলাদা করে ডাবল প্রিন্ট বন্ধ করা
-    if romans:
-        q_text = re.split(r"(?:\n|\s+)(?:i\.|\(i\))\s+", q_text, maxsplit=1)[0].strip()
-    elif re.search(r"(?:\n|\s)i\.\s+.+(?:\n|\s)ii\.\s+", q_text, re.DOTALL):
-        parts_r = re.split(r"\n+", q_text)
-        extracted_romans = [p.strip() for p in parts_r if re.match(r"^(?:i|ii|iii)[\.\)]\s*", p.strip())]
-        non_romans = [p.strip() for p in parts_r if p.strip() and not re.match(r"^(?:i|ii|iii)[\.\)]\s*", p.strip())]
-        if extracted_romans:
-            romans = extracted_romans
-            q_text = " ".join(non_romans).strip()
 
     raw_opts = q.get("options") or q.get("choices") or q.get("opts")
     opt_labels_bn = ["ক", "খ", "গ", "ঘ"]
@@ -2976,6 +2169,8 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
                     break
             opt_vals[i] = _clean_single_option_value(found)
 
+    opt_vals, romans = _roman_fix_fields(opt_vals, romans)
+
     raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
     if isinstance(raw_corr, dict):
         raw_corr = raw_corr.get("code") or raw_corr.get("answer") or raw_corr.get("text") or ""
@@ -2987,22 +2182,12 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
     expl = _fix_bangla_glitches(str(q.get("explanation") or q.get("explain") or "").strip())
 
-    # বহুপদী প্রশ্নের ভুল শিরোনাম ("নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?") স্বয়ংক্রিয়ভাবে সংশোধন
-    if "বহুপদী সমাপ্তিসূচক প্রশ্ন" in q_text:
-        q_text = "নিচের তথ্যগুলো লক্ষ কর:"
-
-    # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
-    if stim_title and not stim_text and not stim_table and not stim_diag_code and not diagram_type:
-        if "প্রযোজ্য" in stim_title or "উদ্দীপক" in stim_title:
-            stim_title = ""
-
     return {
         "q_no": q_no,
         "stimulus_title": stim_title,
         "stimulus_text": stim_text,
         "stimulus_table": stim_table,
         "stimulus_diagram_code": stim_diag_code,
-        "diagram_type": diagram_type,
         "question_text": q_text,
         "roman_statements": romans,
         "roman_prompt": roman_prompt,
@@ -3010,98 +2195,6 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         "correct_option": corr_bn,
         "explanation": expl,
     }
-
-
-def _fix_table_grid(table, widths_in):
-    """টেবিলের gridCol, tblW ও প্রতিটি ঘরের প্রস্থ একই মাপে বসায়, যাতে fixed-layout টেবিল কলামের বাইরে উপচে না পড়ে।"""
-    tw = [max(200, int(round(w * 1440))) for w in widths_in]
-    tbl = table._tbl
-    for gc, w in zip(tbl.tblGrid.findall(qn("w:gridCol")), tw):
-        gc.set(qn("w:w"), str(w))
-    tblW = tbl.tblPr.find(qn("w:tblW"))
-    if tblW is None:
-        tblW = OxmlElement("w:tblW")
-        tbl.tblPr.insert(1, tblW)
-    tblW.set(qn("w:w"), str(sum(tw)))
-    tblW.set(qn("w:type"), "dxa")
-    for row in table.rows:
-        for c_i, cell in enumerate(row.cells):
-            if c_i < len(widths_in):
-                cell.width = Inches(widths_in[c_i])
-
-
-def _is_shufflable_q(q: dict) -> bool:
-    """অপশনের ক্রম বদলানো নিরাপদ কি না (বহুপদী, 'সবগুলো', সংখ্যাভিত্তিক অপশনে ক্রম অক্ষুণ্ণ থাকবে)।"""
-    if q.get("roman_statements"):
-        return False
-    opts = [str(o).strip() for o in (q.get("options") or [])]
-    if len(opts) != 4 or not all(opts):
-        return False
-    joined = " ".join(opts)
-    if re.search(r"সবগুলো|উপরের|কোনোটিই|কোনটিই নয়|None of|All of", joined):
-        return False
-    if re.search(r"(?:^|\s)(?:i|ii|iii|iv)(?:\s|,|$)", joined):
-        return False
-    if re.search(r"[কখগঘ]\s*ও\s*[কখগঘ]", joined):
-        return False
-    if all(re.fullmatch(r"[0-9০-৯\.\,\-\+\s/%°a-zA-Z=]{1,12}", o) for o in opts):
-        return False
-    return True
-
-
-def _balance_answer_positions(questions):
-    """সঠিক উত্তর (ক/খ/গ/ঘ) চারটি অপশনে মোটামুটি সমানভাবে ছড়িয়ে দেয় এবং ৩টির বেশি টানা একই উত্তর এড়ায়।
-    মূল তালিকা অপরিবর্তিত রেখে নতুন তালিকা ফেরত দেয়; একই প্রশ্নসেটে ফল সবসময় একই হয়।"""
-    import random
-    import zlib
-    letters = ["ক", "খ", "গ", "ঘ"]
-    qs = []
-    for q in questions:
-        nq = dict(q)
-        nq["options"] = list(q.get("options") or [])
-        qs.append(nq)
-    idxs = [i for i, q in enumerate(qs) if _is_shufflable_q(q)]
-    if len(idxs) < 4:
-        return qs
-    idx_set = set(idxs)
-    counts = {l: 0 for l in letters}
-    for i, q in enumerate(qs):
-        if i not in idx_set and q.get("correct_option") in counts:
-            counts[q["correct_option"]] += 1
-    seed = zlib.crc32("|".join(str(q.get("question_text", "")) for q in qs).encode("utf-8"))
-    rng = random.Random(seed)
-    assign = []
-    for _ in idxs:
-        m = min(counts.values())
-        pick = rng.choice([l for l in letters if counts[l] == m])
-        counts[pick] += 1
-        assign.append(pick)
-
-    def _max_run(seq):
-        best = run = 1
-        for a, b in zip(seq, seq[1:]):
-            run = run + 1 if a == b else 1
-            best = max(best, run)
-        return best
-
-    for _try in range(80):
-        rng.shuffle(assign)
-        seq, k = [], 0
-        for i, q in enumerate(qs):
-            if i in idx_set:
-                seq.append(assign[k])
-                k += 1
-            else:
-                seq.append(q.get("correct_option"))
-        if _max_run(seq) <= 2:
-            break
-    for i, tgt_letter in zip(idxs, assign):
-        q = qs[i]
-        cur_letter = q.get("correct_option") if q.get("correct_option") in letters else "ক"
-        c, t = letters.index(cur_letter), letters.index(tgt_letter)
-        q["options"][c], q["options"][t] = q["options"][t], q["options"][c]
-        q["correct_option"] = tgt_letter
-    return qs
 
 
 def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
@@ -3114,29 +2207,28 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     num_cols = state["columns"]
     include_omr_footer = state["include_omr_footer"]
     include_answer_key = state["include_answer_key"]
-    q_list = _balance_answer_positions(state["questions"])
+    q_list = state["questions"]
 
-    page_w_in = 8.27
+    page_w_in = 8.5
     margin_in = 0.42 if num_cols > 1 else 0.45
     usable_w_in = page_w_in - (2.0 * margin_in)
     col_gap_in = (200.0 / 1440.0) if num_cols > 1 else 0.0
     single_col_w_in = (usable_w_in - ((num_cols - 1) * col_gap_in)) / max(1, num_cols)
-    fit_w = single_col_w_in - 0.05  # কলামের ভেতরে নিরাপদে বসার প্রস্থ
 
     if num_cols == 1:
         body_pt = 11.0
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(2.6)
     elif num_cols == 2:
         body_pt = 10.5
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(2.05)
     else:
         body_pt = 9.5
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(1.6)
 
     doc = Document()
@@ -3155,9 +2247,10 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     hdr_tbl = doc.add_table(rows=2, cols=3)
     hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borderless(hdr_tbl)
-    _hdr_ws = [usable_w_in * 0.27 - 0.01, usable_w_in * 0.46 - 0.01, usable_w_in * 0.27 - 0.01]
-    hdr_tbl.autofit = False
-    _fix_table_grid(hdr_tbl, _hdr_ws)
+    col_widths = [Inches(2.1), Inches(3.4), Inches(2.1)]
+    for row in hdr_tbl.rows:
+        for idx, w in enumerate(col_widths):
+            row.cells[idx].width = w
 
     p_time = hdr_tbl.cell(0, 0).paragraphs[0]
     p_time.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -3184,9 +2277,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     notice_tbl = doc.add_table(rows=1, cols=1)
     notice_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     ncell = notice_tbl.cell(0, 0)
-    ncell.width = Inches(usable_w_in - 0.03)
-    notice_tbl.autofit = False
-    _fix_table_grid(notice_tbl, [usable_w_in - 0.03])
+    ncell.width = Inches(7.6)
     _set_cell_borders(ncell, color="222222", sz="6")
     _set_cell_shading(ncell, "F8FAFC")
     np = ncell.paragraphs[0]
@@ -3219,7 +2310,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         stim_text = q.get("stimulus_text", "")
         stim_table = q.get("stimulus_table")
         stim_diag_code = q.get("stimulus_diagram_code", "")
-        diagram_type = q.get("diagram_type", "")
         q_text = q.get("question_text", "")
         romans = q.get("roman_statements") or []
         roman_prompt = q.get("roman_prompt", "")
@@ -3277,22 +2367,21 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                     cp.paragraph_format.line_spacing = 1.0
                     val_str = str(row_vals[c_i]) if c_i < len(row_vals) else ""
                     _add_styled_run(cp, val_str, size_pt=body_pt - 0.5, bold=(r_i == 0))
-            _fix_table_grid(st_tbl, [stim_tbl_total_w / max(1, c_cnt)] * c_cnt)
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
-        if diagram_type:
-            has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
-        if not has_diag and stim_diag_code:
+        if stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-            if not has_diag:
-                has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
+        if not has_diag:
+            has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
             temp_diagrams.append(diag_file)
             p_img = doc.add_paragraph()
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
+            if "চিত্র" not in q_text and not stim_text and not stim_title and len(q_text) > 1:
+                q_text = f"নিচের চিত্রে প্রদর্শিত তথ্য অনুযায়ী, {q_text[0].lower() + q_text[1:]}"
 
         pq = doc.add_paragraph()
         pq.paragraph_format.space_before = Pt(3 if num_cols == 1 else 2)
@@ -3301,16 +2390,11 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         _add_styled_run(pq, q_text, size_pt=body_pt, bold=bool(romans))
 
         if isinstance(romans, list) and romans:
-            roman_prefixes = ["i.", "ii.", "iii.", "iv."]
-            for r_i, r_line in enumerate(romans):
-                r_txt = str(r_line).strip()
-                if not re.match(r"^(?:[ivxIVX]+[\.\)]|\([ivxIVX]+\))\s*", r_txt):
-                    pref = roman_prefixes[r_i] if r_i < len(roman_prefixes) else f"{r_i + 1}."
-                    r_txt = f"{pref} {r_txt}"
+            for r_line in romans:
                 pr = doc.add_paragraph()
                 pr.paragraph_format.left_indent = Inches(0.22 if num_cols == 1 else 0.16)
                 pr.paragraph_format.keep_with_next = True
-                _add_styled_run(pr, r_txt, size_pt=body_pt)
+                _add_styled_run(pr, str(r_line).strip(), size_pt=body_pt)
             pr_ask = doc.add_paragraph()
             pr_ask.paragraph_format.keep_with_next = True
             _add_styled_run(
@@ -3321,21 +2405,13 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             )
 
         opt_labels = ["ক", "খ", "গ", "ঘ"]
-        opt_vals = [str(v) for v in opt_vals]
-        long_cut = 44 if num_cols == 1 else (24 if num_cols == 2 else 14)
-        vertical = max((len(v) for v in opt_vals), default=0) > long_cut
-        if vertical:
-            opt_tbl = doc.add_table(rows=4, cols=1)
-            grid_map = [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 0, 3)]
-            opt_col_ws = [fit_w]
-        else:
-            opt_tbl = doc.add_table(rows=2, cols=2)
-            grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
-            opt_col_ws = [fit_w / 2.0, fit_w / 2.0]
+        opt_tbl = doc.add_table(rows=2, cols=2)
         opt_tbl.autofit = False
         _set_table_borderless(opt_tbl)
+        grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
         for r_i, c_i, o_idx in grid_map:
             cell = opt_tbl.cell(r_i, c_i)
+            cell.width = half_opt_w
             op = cell.paragraphs[0]
             op.paragraph_format.line_spacing = 1.0
             op.paragraph_format.space_before = Pt(0)
@@ -3343,15 +2419,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
             val_txt = opt_vals[o_idx] if o_idx < len(opt_vals) else ""
             _add_styled_run(op, val_txt, size_pt=body_pt)
-        _fix_table_grid(opt_tbl, opt_col_ws)
-        # প্রশ্ন ও অপশন একই কলামে একসঙ্গে রাখা (অপশন ভেঙে পরের কলামে না যাওয়ার জন্য)
-        for _ri, _row in enumerate(opt_tbl.rows):
-            _trPr = _row._tr.get_or_add_trPr()
-            _trPr.append(OxmlElement("w:cantSplit"))
-            if _ri < len(opt_tbl.rows) - 1:
-                for _c in _row.cells:
-                    for _pp in _c.paragraphs:
-                        _pp.paragraph_format.keep_with_next = True
 
     # --- ৩. নিচের OMR বৃত্ত সারি ---
     if include_omr_footer:
@@ -3363,27 +2430,24 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             p_omr_sp = doc.add_paragraph()
             p_omr_sp.paragraph_format.space_before = Pt(6)
 
-        omr_cols = 5
+        omr_cols = 10
         omr_rows = math.ceil(len(q_list) / omr_cols)
-        omr_total_w = usable_w_in - 0.05
         omr_tbl = doc.add_table(rows=omr_rows, cols=omr_cols)
         omr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        omr_tbl.autofit = False
+        cell_w = Inches(7.6 / omr_cols)
         for r_i in range(omr_rows):
             for c_i in range(omr_cols):
                 q_idx = r_i * omr_cols + c_i
                 cell = omr_tbl.cell(r_i, c_i)
+                cell.width = cell_w
                 _set_cell_borders(cell, color="444444", sz="4")
                 p = cell.paragraphs[0]
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p.paragraph_format.line_spacing = 1.0
-                p.paragraph_format.space_before = Pt(1)
-                p.paragraph_format.space_after = Pt(1)
                 if q_idx < len(q_list):
                     bn_i = to_bn_num(q_idx + 1)
-                    _add_styled_run(p, f"{bn_i} ", size_pt=7.5, bold=True)
-                    _add_styled_run(p, "○ক ○খ ○গ ○ঘ", size_pt=7.5)
-        _fix_table_grid(omr_tbl, [omr_total_w / omr_cols] * omr_cols)
+                    _add_styled_run(p, f"{bn_i} ", size_pt=7.2, bold=True)
+                    _add_styled_run(p, "ক খ গ ঘ", size_pt=6.8)
 
     # --- ৪. উত্তরমালা (Answer Key) ---
     if include_answer_key and answer_records:
@@ -3399,9 +2463,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         ans_rows = math.ceil(len(answer_records) / ans_cols)
         ans_tbl = doc.add_table(rows=ans_rows, cols=ans_cols)
         ans_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        aw_in = (8.27 - 1.0 - 0.05) / ans_cols
-        aw = Inches(aw_in)
-        ans_tbl.autofit = False
+        aw = Inches(7.5 / ans_cols)
         for r_i in range(ans_rows):
             for c_i in range(ans_cols):
                 idx = r_i * ans_cols + c_i
@@ -3413,7 +2475,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                 if idx < len(answer_records):
                     qn_s, co_s, _ = answer_records[idx]
                     _add_styled_run(p, f"{qn_s}. ({co_s})", size_pt=9.5, bold=True)
-        _fix_table_grid(ans_tbl, [aw_in] * ans_cols)
 
     doc.save(clean_name)
     for tmp_f in temp_diagrams:
@@ -3421,103 +2482,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             os.remove(tmp_f)
 
     return len(q_list)
-
-
-_BIO_DIAGRAM_BANK = [
-    {"dtype": "mitochondria", "kw": ("মাইটোকন্ড্রিয়া", "ক্রিস্টি", "শক্তিঘর", "অক্সিজোম"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["ক্রিস্টি", "ম্যাট্রিক্স", "স্ট্রোমা", "গ্রানা"]},
-        {"q": "চিত্রে 'C' চিহ্নিত অংশটির নাম কী?", "opts": ["ম্যাট্রিক্স", "ক্রিস্টি", "থাইলাকয়েড", "স্ট্রোমা"]}]},
-    {"dtype": "chloroplast", "kw": ("ক্লোরোপ্লাস্ট", "গ্রানা", "স্ট্রোমা", "প্লাস্টিড", "থাইলাকয়েড"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["গ্রানা", "ক্রিস্টি", "ম্যাট্রিক্স", "স্ট্রোমা"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অংশটির নাম কী?", "opts": ["স্ট্রোমা", "গ্রানা", "ক্রিস্টি", "ম্যাট্রিক্স"]}]},
-    {"dtype": "nucleus", "kw": ("নিউক্লিয়াস", "নিউক্লিওলাস", "ক্রোমাটিন", "নিউক্লীয়"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["নিউক্লিওলাস", "ক্রোমাটিন তন্তু", "নিউক্লিওপ্লাজম", "নিউক্লীয় ঝিল্লি"]},
-        {"q": "চিত্রে 'C' চিহ্নিত অংশটির নাম কী?", "opts": ["ক্রোমাটিন তন্তু", "নিউক্লিওলাস", "নিউক্লিওপ্লাজম", "নিউক্লীয় ঝিল্লি"]}]},
-    {"dtype": "plant_cell", "kw": ("কোষপ্রাচীর", "কোষগহ্বর", "উদ্ভিদ কোষ", "উদ্ভিদকোষ", "ভ্যাকুওল"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["কোষগহ্বর", "সেন্ট্রিওল", "গলজি বস্তু", "লাইসোজোম"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অঙ্গাণুটির নাম কী?", "opts": ["ক্লোরোপ্লাস্ট", "মাইটোকন্ড্রিয়া", "লিউকোপ্লাস্ট", "রাইবোসোম"]}]},
-    {"dtype": "animal_cell", "kw": ("প্রাণিকোষ", "প্রাণীকোষ", "সেন্ট্রিওল", "লাইসোজোম", "প্রাণী কোষ"), "qs": [
-        {"q": "চিত্রে 'C' চিহ্নিত অঙ্গাণুর প্রধান কাজ কোনটি?", "opts": ["কোষ বিভাজনে স্পিন্ডল তন্তু সৃষ্টি", "প্রোটিন সংশ্লেষণ", "ATP উৎপাদন", "সালোকসংশ্লেষণের মাধ্যমে খাদ্য প্রস্তুত"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অঙ্গাণুটির নাম কী?", "opts": ["মাইটোকন্ড্রিয়া", "লাইসোজোম", "গলজি বস্তু", "রাইবোসোম"]}]},
-    {"dtype": "neuron", "kw": ("নিউরন", "অ্যাক্সন", "ডেনড্রাইট", "স্নায়ু", "সিন্যাপ্স", "মায়েলিন"), "qs": [
-        {"q": "চিত্রে 'D' চিহ্নিত অংশটির নাম কী?", "opts": ["মায়েলিন সিথ", "ডেনড্রাইট", "অ্যাক্সন", "কোষদেহ"]},
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["ডেনড্রাইট", "অ্যাক্সন", "মায়েলিন সিথ", "সিন্যাপ্স"]}]},
-    {"dtype": "stomata", "kw": ("পত্ররন্ধ্র", "রক্ষীকোষ", "স্টোমা"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["পত্ররন্ধ্র", "রক্ষীকোষ", "অধিচর্ম", "কিউটিকল"]},
-        {"q": "চিত্রে 'A' চিহ্নিত কোষটির নাম কী?", "opts": ["রক্ষীকোষ", "প্যারেনকাইমা কোষ", "কোলেনকাইমা কোষ", "জাইলেম ভেসেল"]}]},
-    {"dtype": "muscle_types", "kw": ("পেশি", "হৃৎপেশি", "ইন্টারক্যালেটেড", "কঙ্কাল"), "qs": [
-        {"q": "চিত্রে কোন টিস্যুতে ইন্টারক্যালেটেড ডিস্ক দেখা যায়?", "opts": ["B", "A", "C", "A ও C"]},
-        {"q": "চিত্রে 'A' চিহ্নিত পেশি টিস্যুটির বৈশিষ্ট্য কোনটি?", "opts": ["একাধিক নিউক্লিয়াসযুক্ত ও ঐচ্ছিক", "একটি নিউক্লিয়াসযুক্ত ও অনৈচ্ছিক", "শাখাযুক্ত ও ইন্টারক্যালেটেড ডিস্কযুক্ত", "মাকু আকৃতির ও অনৈচ্ছিক"]},
-        {"q": "চিত্রে 'C' চিহ্নিত পেশি টিস্যুটির বৈশিষ্ট্য কোনটি?", "opts": ["মাকু আকৃতির ও অনৈচ্ছিক", "একাধিক নিউক্লিয়াসযুক্ত ও ঐচ্ছিক", "শাখাযুক্ত ও ইন্টারক্যালেটেড ডিস্কযুক্ত", "রেখাযুক্ত ও ঐচ্ছিক"]}]},
-    {"dtype": "cell_cycle", "kw": ("কোষচক্র", "ইন্টারফেজ", "কোষ চক্র"), "qs": [
-        {"q": "চিত্রে 'S' দশায় প্রধানত কী ঘটে?", "opts": ["DNA-এর প্রতিলিপি তৈরি হয়", "কোষপ্রাচীর তৈরি হয়", "সাইটোকাইনেসিস সম্পন্ন হয়", "ক্রোমোজোম বিষুবীয় তলে সজ্জিত হয়"]}]},
-]
-
-
-def _inject_bio_diagram_questions(existing_qs, batch_qs, subject_name):
-    """জীববিজ্ঞান প্রশ্নপত্রে চিত্রভিত্তিক প্রশ্ন না থাকলে, ব্যাচের প্রাসঙ্গিক প্রশ্নকে (কীওয়ার্ড মিলিয়ে)
-    নির্ভুল লেবেলসহ প্রিসেট-চিত্রের প্রশ্ন দিয়ে প্রতিস্থাপন করে। (প্রশ্নসংখ্যা অপরিবর্তিত থাকে)।
-    ফেরত: (নতুন ব্যাচ, প্রতিস্থাপিত সংখ্যা)"""
-    subj = unicodedata.normalize("NFC", subject_name or "").lower()
-    if not any(k in subj for k in ("জীববিজ্ঞান", "biology")):
-        return batch_qs, 0
-
-    def _has_diag(q):
-        return bool(str(q.get("diagram_type") or "").strip() or str(q.get("stimulus_diagram_code") or "").strip())
-
-    allq = list(existing_qs) + list(batch_qs)
-    total = len(allq)
-    target = 3 if total >= 20 else (2 if total >= 8 else 1)
-    need = target - sum(1 for q in allq if _has_diag(q))
-    if need <= 0:
-        return batch_qs, 0
-
-    used = {str(q.get("diagram_type") or "").strip().lower() for q in allq if _has_diag(q)}
-    out = list(batch_qs)
-    stim_idx = {
-        i for i, q in enumerate(out)
-        if q.get("stimulus_title") or q.get("stimulus_text") or q.get("stimulus_table") or _has_diag(q)
-    }
-    protected = stim_idx | {i + 1 for i in stim_idx}
-
-    cands = []
-    for entry in _BIO_DIAGRAM_BANK:
-        if entry["dtype"] in used:
-            continue
-        for i, q in enumerate(out):
-            if i in protected or q.get("roman_statements"):
-                continue
-            txt = unicodedata.normalize("NFC", str(q.get('question_text', '')))
-            hits = sum(1 for k in entry["kw"] if k in txt)
-            if hits:
-                cands.append((hits, entry, i))
-    cands.sort(key=lambda t: -t[0])
-
-    done_idx, done_dt, replaced = set(), set(), 0
-    for hits, entry, i in cands:
-        if replaced >= need:
-            break
-        if i in done_idx or entry["dtype"] in done_dt:
-            continue
-        pick = entry["qs"][(len(existing_qs) + i) % len(entry["qs"])]
-        out[i] = {
-            "q_no": out[i].get("q_no", ""),
-            "stimulus_title": "",
-            "stimulus_text": "",
-            "stimulus_table": None,
-            "stimulus_diagram_code": "",
-            "diagram_type": entry["dtype"],
-            "question_text": pick["q"],
-            "roman_statements": [],
-            "roman_prompt": "",
-            "options": list(pick["opts"]),
-            "correct_option": "ক",
-            "explanation": "",
-        }
-        done_idx.add(i)
-        done_dt.add(entry["dtype"])
-        replaced += 1
-    return out, replaced
 
 
 # --- এজেন্টের ২০টি কাস্টম টুল ---
@@ -3588,38 +2552,27 @@ def create_board_exam_paper(
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
-        qt_check = norm_q["question_text"]
-        # NFC-এ 'ড়' = ড + ় (দুটি কোড-পয়েন্ট), তাই [ড়ড়] দিয়ে 'পড়ে' মেলে না; এখানে উভয় রূপ ধরা হয়েছে।
-        # question_text 'নিচের উদ্দীপকটি পড়ে…' দিয়ে শুরু হলেই (পরে উদ্দীপকের লেখা থাকলেও) অসম্পূর্ণ ধরা হবে।
-        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প(?:\u09DC|\u09A1\u09BC)ে", qt_check))
-        if not qt_check or is_fake_q or not opts_ok:
+        if not norm_q["question_text"] or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
     missing_stim_qs = []
     missing_diag_qs = []
-    seen_stim = any(
-        bool(x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code") or x.get("diagram_type"))
-        for x in state["questions"][-4:]
-    )
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         qt = norm_q["question_text"]
         stx = norm_q["stimulus_text"]
-        has_diag_spec = bool(norm_q["stimulus_diagram_code"] or norm_q.get("diagram_type"))
-        has_stim = bool(stx or norm_q["stimulus_table"] or has_diag_spec)
-        if has_stim:
-            seen_stim = True
-        if ("উদ্দীপক" in qt) and not has_stim and not seen_stim:
+        has_stim = bool(stx or norm_q["stimulus_table"] or norm_q["stimulus_diagram_code"])
+        if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
             missing_stim_qs.append(to_bn_num(q_serial))
-        if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not has_diag_spec:
+        if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not norm_q["stimulus_diagram_code"]:
             missing_diag_qs.append(to_bn_num(q_serial))
 
     missing_roman_qs = []
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         opts_str = " ".join(str(x) for x in norm_q["options"])
-        if ("i ও ii" in opts_str or "i, ii ও iii" in opts_str) and not norm_q["roman_statements"]:
+        if re.search(r"\bi{1,3}\b\s*(?:ও|,)", opts_str) and len(norm_q["roman_statements"]) < 3:
             missing_roman_qs.append(to_bn_num(q_serial))
 
     if missing_roman_qs:
@@ -3630,11 +2583,13 @@ def create_board_exam_paper(
             "প্রতিটি বহুপদী প্রশ্নে অবশ্যই 'roman_statements': ['i. ...', 'ii. ...', 'iii. ...'] দিয়ে আবার কল করো।"
         )
 
-    # চিত্রের কথা উল্লেখ থাকলে কিন্তু কোড না দিলে পুরো ফাইল বাতিল না করে (যাতে ডাউনলোড বাটন না হারায়) কেবল নোট রাখা
-    diag_warning_note = ""
     if missing_diag_qs:
         d_list = ", ".join(missing_diag_qs[:6])
-        diag_warning_note = f" (নোট: প্রশ্ন নং {d_list}-এ চিত্রের কোড ছিল না)"
+        return (
+            f"ত্রুটি: প্রশ্ন নং ({d_list})-এ চিত্র/তীরচিত্র/ভেনচিত্র/লেখচিত্রের কথা উল্লেখ থাকলেও "
+            "'stimulus_diagram_code'-এ Python matplotlib কোড দেওয়া হয়নি। "
+            "প্রতিটি চিত্রযুক্ত প্রশ্নে অবশ্যই 'stimulus_diagram_code'-এ নির্ভুল matplotlib কোড দিয়ে আবার কল করো।"
+        )
 
     if incomplete_qs or missing_stim_qs:
         err_parts = []
@@ -3654,21 +2609,25 @@ def create_board_exam_paper(
             "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
 
-    normalized_batch, auto_diag_added = _inject_bio_diagram_questions(
-        state["questions"], normalized_batch, state["subject_name"]
-    )
     state["questions"].extend(normalized_batch)
-    # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
-    state["full_marks"] = to_bn_num(len(state["questions"]))
+    if full_marks and str(full_marks).strip():
+        state["full_marks"] = str(full_marks).strip()
+    else:
+        state["full_marks"] = to_bn_num(len(state["questions"]))
 
-    # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
-    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
-
-    roman_count = sum(1 for x in state["questions"] if x.get("roman_statements"))
-    stim_count = sum(
-        1 for x in state["questions"]
-        if x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code")
-    )
+    diag_chapters_kw = ("সেট", "ফাংশন", "ভেক্টর", "জ্যামিতি", "ত্রিকোণমিতি", "স্থানাঙ্ক", "পরিমিতি", "বর্তনী", "তরঙ্গ", "আলোক", "গতি", "বল", "পরমাণু", "পরিসংখ্যান", "অর্থনীতি", "চাহিদা", "জোগান", "উপযোগ")
+    _diag_subjects = ("গণিত", "পদার্থ", "অর্থনীতি", "পরিসংখ্যান", "জ্যামিতি", "ত্রিকোণমিতি", "Math", "Physics", "Economics")
+    subj_and_qs = f"{subject_name} " + " ".join(x.get("question_text", "") for x in state["questions"][:10])
+    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip())
+    _needs_diagram = any(s in str(subject_name) for s in _diag_subjects) and any(k in subj_and_qs for k in diag_chapters_kw)
+    if len(state["questions"]) >= 15 and _needs_diagram and diag_count < 4 and not st.session_state.get("_skip_diagram_check"):
+        # Roll back this batch so Gemini adds at least 4 diagram questions and retries cleanly
+        state["questions"] = state["questions"][: start_idx - 1]
+        return (
+            f"ত্রুটি: এই অধ্যায়ে চিত্র/লেখচিত্র থাকা সত্ত্বেও বর্তমানে মাত্র {to_bn_num(diag_count)}টি চিত্রযুক্ত প্রশ্ন দেওয়া হয়েছে। "
+            "কমপক্ষে ৪টি প্রশ্নে (যেমন ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র) অবশ্যই "
+            "'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দিয়ে আবার কল করো।"
+        )
 
     total_now = _render_board_docx_from_state(clean_name, state)
 
@@ -3682,10 +2641,7 @@ def create_board_exam_paper(
     )
     return (
         f"'{clean_name}' ফাইলে {to_bn_num(len(normalized_batch))}টি প্রশ্ন {action_word} "
-        f"{to_bn_num(total_now)}টি প্রশ্ন সম্পন্ন হয়েছে ({to_bn_num(num_cols)} কলাম, "
-        f"চিত্র: {to_bn_num(diag_count)}টি, বহুপদী: {to_bn_num(roman_count)}টি, "
-        f"উদ্দীপকসহ প্রশ্নগুচ্ছ: {to_bn_num(stim_count)}টি, OMR ও উত্তরমালাসহ)।{diag_warning_note}"
-        + (f" (স্বয়ংক্রিয়ভাবে {to_bn_num(auto_diag_added)}টি চিত্রভিত্তিক প্রশ্ন যুক্ত হয়েছে)" if auto_diag_added else "")
+        f"{to_bn_num(total_now)}টি প্রশ্ন সম্পন্ন হয়েছে ({to_bn_num(num_cols)} কলাম, OMR ও উত্তরমালাসহ)।"
     )
 
 
@@ -4020,45 +2976,6 @@ def batch_evaluate_omr_sheets(
     return "\n".join(md_lines)
 
 
-def load_book_from_drive(drive_url: str, book_title: str = "") -> str:
-    """Google Drive শেয়ার লিংক বা PDF URL থেকে সরাসরি বই লোড ও ইনডেক্স করে এবং লাইব্রেরিতে যুক্ত করে।"""
-    pdf_bytes, status = _download_pdf_from_url(drive_url)
-    if not pdf_bytes:
-        return f"ড্রাইভ থেকে বই লোড ব্যর্থ হয়েছে: {status}"
-
-    clean_title = (book_title or "").strip() or "Drive_Book.pdf"
-    if not clean_title.lower().endswith(".pdf"):
-        display_name = clean_title + ".pdf"
-    else:
-        display_name = clean_title
-
-    doc_entry = process_pdf_bytes(pdf_bytes, display_name, st.session_state.client)
-    existing = [
-        d
-        for d in st.session_state.get("uploaded_docs_list", [])
-        if d.get("name") != display_name
-    ]
-    existing.append(doc_entry)
-    st.session_state.uploaded_docs_list = existing
-
-    # লাইব্রেরিতেও সেভ রাখা
-    lib_key = clean_title.removesuffix(".pdf").strip() or display_name
-    books = load_drive_books()
-    books[lib_key] = drive_url.strip()
-    try:
-        save_drive_books(books)
-    except Exception:
-        pass
-
-    ch_cnt = len(doc_entry.get("chapters") or [])
-    log_tool(f"☁️ ড্রাইভ PDF লোডার: '{display_name}' ({doc_entry['mode']})")
-    return (
-        f"Google Drive থেকে '{display_name}' সফলভাবে লোড ও ইনডেক্স হয়েছে "
-        f"({doc_entry['mode']}, মোট {ch_cnt}টি অধ্যায় শনাক্ত)। "
-        "এখন read_pdf_chapter বা read_pdf_pages দিয়ে যেকোনো অধ্যায় পড়ে প্রশ্নপত্র তৈরি করতে পারো।"
-    )
-
-
 def list_pdf_chapters(filename: str = "") -> str:
     """আপলোড করা ২০০–৩০০ পৃষ্ঠার PDF বইয়ের সব অধ্যায়ের নাম ও পৃষ্ঠা নম্বরের তালিকা দেখায়।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -4086,6 +3003,15 @@ def list_pdf_chapters(filename: str = "") -> str:
     return "\n".join(lines)
 
 
+_BN_VOWEL_SIGNS = "\u09BE\u09BF\u09C0\u09C1\u09C2\u09C3\u09C7\u09C8\u09CB\u09CC\u09D7"
+
+
+def _loose_bn(s: str) -> str:
+    """বানানের ছোটখাটো ভিন্নতা (প্রত্যুপকার/প্রত্যুপোকার) উপেক্ষা করতে স্বরচিহ্ন ও স্পেস বাদ দেয়।"""
+    s = unicodedata.normalize("NFC", s or "").lower()
+    return "".join(ch for ch in s if ch not in _BN_VOWEL_SIGNS and not ch.isspace())
+
+
 def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
     """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
     pdf_doc = _find_pdf_doc(filename)
@@ -4110,6 +3036,14 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
         for ch in chapters:
             ctitle = unicodedata.normalize("NFC", ch.get("title", "")).lower()
             if ctitle and (query_clean.lower() in ctitle or ctitle in query_clean.lower()):
+                target_ch = ch
+                break
+
+    if target_ch is None and chapters:
+        q_loose = _loose_bn(query_clean)
+        for ch in chapters:
+            c_loose = _loose_bn(ch.get("title", ""))
+            if len(c_loose) >= 3 and q_loose and (c_loose in q_loose or q_loose in c_loose):
                 target_ch = ch
                 break
 
@@ -4832,6 +3766,536 @@ def search_live_web(query: str) -> str:
                 time.sleep(2)
             else:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
+# --- StudyRoom প্রশ্নব্যাংক API (পড়া ও আপলোড) ---
+
+def _studyroom_request(method: str, path: str, params: dict = None, payload: dict = None) -> str:
+    base = (get_secret("STUDYROOM_API_BASE") or "").rstrip("/")
+    token = get_secret("STUDYROOM_AGENT_TOKEN")
+    if not base or not token:
+        return "StudyRoom API সেটআপ অসম্পূর্ণ: Secrets-এ STUDYROOM_API_BASE ও STUDYROOM_AGENT_TOKEN দিন।"
+    url = f"{base}/{path.lstrip('/')}"
+    if params:
+        clean = {k: v for k, v in params.items() if v not in (None, "", 0)}
+        if clean:
+            url += "?" + urllib.parse.urlencode(clean)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {
+        "X-Agent-Token": token,
+        "Accept": "application/json",
+        "User-Agent": "StudyRoomAgent/1.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            return resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return f"StudyRoom API ত্রুটি ({e.code}): {e.read().decode('utf-8', errors='ignore')}"
+    except Exception as e:
+        return f"StudyRoom API সংযোগে সমস্যা: {e}"
+
+
+def _strip_html(s) -> str:
+    s = re.sub(r"<[^>]+>", " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def fetch_studyroom_data(
+    resource: str = "questions",
+    bank_name: str = "",
+    topic_name: str = "",
+    topic_id: int = 0,
+    keyword: str = "",
+    limit: int = 20,
+    page: int = 1,
+) -> str:
+    """StudyRoom প্রশ্নব্যাংক থেকে ব্যাংকের তালিকা (resource='banks'), টপিক (resource='topics') বা
+    বিদ্যমান বহুনির্বাচনি প্রশ্ন (resource='questions') পড়ে আনে।"""
+    res = resource if resource in ("banks", "topics", "questions") else "questions"
+    params = {
+        "resource": res,
+        "bank_name": bank_name,
+        "topic_name": topic_name,
+        "topic_id": int(topic_id or 0),
+        "keyword": keyword,
+        "limit": max(1, min(int(limit or 20), 50)),
+        "page": max(1, int(page or 1)),
+    }
+    raw = _studyroom_request("GET", "fetch", params=params)
+    log_tool(f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: '{res}' তথ্য আনা হয়েছে")
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return raw[:3000]
+    if res != "questions" or not isinstance(obj.get("data"), list):
+        return json.dumps(obj, ensure_ascii=False)[:8000]
+    lines = []
+    for q in obj["data"]:
+        lines.append(
+            f"[id {q.get('id')} | topic {q.get('topic_id')}] {_strip_html(q.get('question_text'))}\n"
+            f"  ক) {_strip_html(q.get('option_a'))}  খ) {_strip_html(q.get('option_b'))}  "
+            f"গ) {_strip_html(q.get('option_c'))}  ঘ) {_strip_html(q.get('option_d'))}\n"
+            f"  সঠিক: {q.get('correct_option')} | কাঠিন্য: {q.get('difficulty')}"
+        )
+    return (f"মোট {len(lines)}টি প্রশ্ন (পৃষ্ঠা {page}):\n" + "\n".join(lines))[:8000]
+
+
+def _studyroom_questions_from_state(state: dict):
+    """সর্বশেষ তৈরি প্রশ্নপত্র থেকে StudyRoom API-র ফরম্যাটে প্রশ্ন বানায়; চিত্রযুক্ত প্রশ্ন বাদ দেয়।"""
+    bn_to_en = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
+    out, skipped = [], 0
+    for q in state.get("questions", []):
+        if str(q.get("stimulus_diagram_code") or "").strip():
+            skipped += 1
+            continue
+        parts = []
+        if q.get("stimulus_title"):
+            parts.append(str(q["stimulus_title"]).strip())
+        if q.get("stimulus_text"):
+            parts.append(str(q["stimulus_text"]).strip())
+        tbl = q.get("stimulus_table")
+        if isinstance(tbl, list):
+            for row in tbl:
+                if isinstance(row, (list, tuple)):
+                    parts.append(" | ".join(str(c) for c in row))
+        parts.append(str(q.get("question_text") or "").strip())
+        for r in q.get("roman_statements") or []:
+            parts.append(str(r).strip())
+        if q.get("roman_statements"):
+            parts.append(str(q.get("roman_prompt") or "নিচের কোনটি সঠিক?").strip())
+        opts = [str(o or "").strip()[:255] for o in (q.get("options") or ["", "", "", ""])]
+        opts += [""] * (4 - len(opts))
+        out.append({
+            "question_text": "\n".join(x for x in parts if x),
+            "option_a": opts[0], "option_b": opts[1], "option_c": opts[2], "option_d": opts[3],
+            "correct_option": bn_to_en.get(q.get("correct_option"), "A"),
+            "explanation": str(q.get("explanation") or "").strip(),
+        })
+    return out, skipped
+
+
+def upload_to_studyroom(
+    bank_name: str,
+    topic_id: int = 0,
+    topic_name: str = "",
+    create_test_paper: bool = True,
+    test_title: str = "",
+    duration_minutes: int = 30,
+    negative_mark_per_wrong: float = 0.0,
+    filename: str = "",
+) -> str:
+    """সর্বশেষ তৈরি (বা filename দিয়ে নির্দিষ্ট) প্রশ্নপত্রের প্রশ্নগুলো StudyRoom প্রশ্নব্যাংকে আপলোড করে।
+    শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললে চালাবে। আগে fetch_studyroom_data(resource='topics')
+    দিয়ে can_upload=true টপিকের topic_id নিশ্চিত করবে।"""
+    name = filename or st.session_state.get("latest_docx") or ""
+    state = st.session_state.get("active_exam_papers", {}).get(name)
+    if not state:
+        return "আপলোডের জন্য কোনো তৈরি প্রশ্নপত্র পাওয়া যায়নি। আগে প্রশ্নপত্র তৈরি করুন।"
+    if not topic_id and not topic_name:
+        return "ত্রুটি: topic_id (বা সম্পূর্ণ topic path) প্রয়োজন। আগে resource='topics' দিয়ে টপিক খুঁজুন।"
+    questions, skipped = _studyroom_questions_from_state(state)
+    if not questions:
+        return "আপলোডযোগ্য কোনো প্রশ্ন নেই।"
+    payload = {"bank_name": bank_name, "questions": questions[:200]}
+    if topic_id:
+        payload["topic_id"] = int(topic_id)
+    else:
+        payload["topic_name"] = topic_name
+    if create_test_paper:
+        payload["create_test_paper"] = True
+        payload["test_title"] = test_title or str(state.get("subject_name") or "মডেল টেস্ট")
+        payload["duration_minutes"] = int(duration_minutes or 30)
+        if negative_mark_per_wrong:
+            payload["negative_mark_per_wrong"] = float(negative_mark_per_wrong)
+    raw = _studyroom_request("POST", "upload", payload=payload)
+    log_tool(f"📤 StudyRoom আপলোড টুল: '{name}' থেকে {len(payload['questions'])}টি প্রশ্ন পাঠানো হয়েছে")
+    note = f"\n(চিত্রযুক্ত {skipped}টি প্রশ্ন আপলোড হয়নি, কারণ API-তে ছবি পাঠানো যায় না।)" if skipped else ""
+    return raw[:3000] + note + "\nমনে রাখবে: অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।"
+
+
+# --- বইভিত্তিক ও যাচাইকৃত প্রশ্ন তৈরি (বইয়ের বাইরের প্রশ্ন ও ভুল উত্তর ঠেকাতে) ---
+
+_BN_KEYS = ["ক", "খ", "গ", "ঘ"]
+_GROUND_BAD_WORDS = ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি", "উদ্দীপক", "ছকটি", "সারণি")
+
+
+def _norm_for_match(s) -> str:
+    """বানান/স্পেসের ছোটখাটো পার্থক্য উপেক্ষা করে মেলানোর জন্য টেক্সট স্বাভাবিক করে।"""
+    s = unicodedata.normalize("NFC", str(s or "")).lower()
+    s = s.replace("\u09CB", "\u09C7\u09BE").replace("\u09CC", "\u09C7\u09D7")
+    return re.sub(r"[\s\u200b\u200c\u200d\ufeff\u00a0।,;:!?\"'“”‘’()\[\]{}\-–—.…]+", "", s)
+
+
+def _evidence_in_text(evidence: str, source_norm: str, thr: float = 0.8) -> bool:
+    """মডেলের দেওয়া প্রমাণ-অংশ সত্যিই বইয়ের লেখায় আছে কি না যাচাই করে।"""
+    import difflib
+
+    ev = _norm_for_match(evidence)
+    if len(ev) < 15 or not source_norm:
+        return False
+    if ev in source_norm:
+        return True
+    sm = difflib.SequenceMatcher(None, source_norm, ev, autojunk=False)
+    m = sm.find_longest_match(0, len(source_norm), 0, len(ev))
+    return (m.size / len(ev)) >= thr
+
+
+def _norm_answer(x) -> str:
+    m = re.search(r"[কখগঘ]|[A-Da-d]", str(x or "").strip())
+    if not m:
+        return ""
+    ch = m.group()
+    return {"A": "ক", "B": "খ", "C": "গ", "D": "ঘ"}.get(ch.upper(), ch)
+
+
+def _parse_json_list(text: str) -> list:
+    t = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.MULTILINE).strip()
+    try:
+        obj = json.loads(t)
+    except Exception:
+        a, b = t.find("["), t.rfind("]")
+        if a == -1 or b <= a:
+            return []
+        try:
+            obj = json.loads(t[a : b + 1])
+        except Exception:
+            return []
+    if isinstance(obj, dict):
+        obj = obj.get("questions") or obj.get("answers") or []
+    return obj if isinstance(obj, list) else []
+
+
+def _gemini_json(prompt: str, model: str, temperature: float) -> list:
+    last = None
+    for _ in range(2):
+        try:
+            res = st.session_state.client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=temperature, response_mime_type="application/json"
+                ),
+            )
+            return _parse_json_list(res.text or "")
+        except (errors.ServerError, errors.ClientError) as e:
+            last = e
+            time.sleep(2)
+    raise last
+
+
+def _clean_candidate(c):
+    """মডেলের একটি প্রশ্ন কাঠামোগতভাবে ঠিক থাকলে প্রমিত রূপে ফেরত দেয়, নইলে None।"""
+    if not isinstance(c, dict):
+        return None
+    qt = str(c.get("question_text") or "").strip()
+    opts = c.get("options")
+    if isinstance(opts, list):
+        opts = dict(zip(_BN_KEYS, opts))
+    if isinstance(opts, dict) and not all(k in opts for k in _BN_KEYS) and all(k in opts for k in "ABCD"):
+        opts = {bk: opts[k] for bk, k in zip(_BN_KEYS, "ABCD")}
+    if not qt or not isinstance(opts, dict):
+        return None
+    vals = [str(opts.get(k) or "").strip() for k in _BN_KEYS]
+    if not all(vals) or len({_norm_for_match(v) for v in vals}) < 4:
+        return None
+    ans = _norm_answer(c.get("correct_option"))
+    ev = str(c.get("evidence") or "").strip()
+    if ans not in _BN_KEYS or not ev:
+        return None
+    if any(w in qt for w in _GROUND_BAD_WORDS):
+        return None
+    romans = [str(x).strip() for x in (c.get("roman_statements") or []) if str(x).strip()]
+    is_roman_opts = bool(re.search(r"\bi{1,3}\b\s*(?:ও|,)", " ".join(vals)))
+    if (romans and len(romans) != 3) or (is_roman_opts != bool(romans)):
+        return None
+    try:
+        page = int(c.get("page"))
+    except Exception:
+        page = 0
+    return {
+        "question_text": qt,
+        "roman_statements": romans,
+        "roman_prompt": str(c.get("roman_prompt") or "নিচের কোনটি সঠিক?").strip() if romans else "",
+        "options": dict(zip(_BN_KEYS, vals)),
+        "correct_option": ans,
+        "explanation": str(c.get("explanation") or "").strip(),
+        "evidence": ev,
+        "page": page,
+    }
+
+
+def _gen_prompt(source: str, label: str, n: int, roman_n: int, avoid: list) -> str:
+    avoid_txt = "\n".join(f"- {a}" for a in avoid[-30:]) or "(নেই)"
+    if roman_n:
+        roman_rule = (
+            f"৫. এর মধ্যে কমপক্ষে {roman_n}টি বহুপদী সমাপ্তিসূচক প্রশ্ন হবে: 'roman_statements'-এ "
+            "[\"i. ...\", \"ii. ...\", \"iii. ...\"] তিনটি বিবৃতি (সবই SOURCE-ভিত্তিক), "
+            "'roman_prompt': \"নিচের কোনটি সঠিক?\", এবং options হবে ক: \"i ও ii\", খ: \"i ও iii\", "
+            "গ: \"ii ও iii\", ঘ: \"i, ii ও iii\"। বাকি প্রশ্নে 'roman_statements' খালি তালিকা।"
+        )
+    else:
+        roman_rule = "৫. সবগুলো সাধারণ প্রশ্ন হবে; 'roman_statements' খালি তালিকা ([]) থাকবে।"
+    return (
+        f"তুমি বাংলাদেশের একজন অভিজ্ঞ পরীক্ষক। নিচের SOURCE হলো পাঠ্যবইয়ের \"{label}\" অংশ। "
+        f"শুধু এই SOURCE থেকে {n}টি বহুনির্বাচনি প্রশ্ন তৈরি করো।\n\n"
+        "কঠোর নিয়ম:\n"
+        "১. প্রতিটি প্রশ্নের সঠিক উত্তর SOURCE-এ স্পষ্টভাবে লেখা থাকতে হবে। SOURCE-এ নেই এমন তথ্য, "
+        "সাধারণ জ্ঞান বা নিজের স্মৃতি থেকে কোনো প্রশ্ন করবে না।\n"
+        "২. 'evidence' ফিল্ডে SOURCE থেকে সঠিক উত্তরের প্রমাণ হিসেবে ৮–৪০ শব্দের একটি অংশ হুবহু কপি করবে। "
+        "নিজের ভাষায় বদলাবে না, শব্দ যোগ বা বাদ দেবে না।\n"
+        "৩. সঠিক উত্তর ঠিক একটিই হবে; বাকি তিনটি অপশন SOURCE অনুযায়ী স্পষ্টভাবে ভুল কিন্তু বিশ্বাসযোগ্য হবে। "
+        "'উপরের সবগুলো' বা 'কোনোটিই নয়' ধরনের অপশন দেবে না।\n"
+        "৪. চিত্র, ছক, সারণি বা 'উদ্দীপক' দরকার হয় এমন প্রশ্ন করবে না।\n"
+        f"{roman_rule}\n"
+        f"৬. নিচের প্রশ্নগুলো আগেই হয়েছে, এগুলোর পুনরাবৃত্তি করবে না:\n{avoid_txt}\n"
+        "৭. গাণিতিক সূত্র থাকলে $...$ এর ভেতরে LaTeX লিখবে।\n\n"
+        "শুধু JSON তালিকা ফেরত দেবে, অন্য কোনো লেখা নয়। প্রতিটি উপাদানের গঠন:\n"
+        "{\"question_text\": \"...\", \"roman_statements\": [], \"roman_prompt\": \"\", "
+        "\"options\": {\"ক\": \"...\", \"খ\": \"...\", \"গ\": \"...\", \"ঘ\": \"...\"}, "
+        "\"correct_option\": \"খ\", \"explanation\": \"এক বাক্যে কেন এটি সঠিক\", "
+        "\"evidence\": \"SOURCE থেকে হুবহু কপি\", \"page\": 12}\n\n"
+        f"SOURCE:\n\"\"\"\n{source}\n\"\"\"\n"
+    )
+
+
+def _solve_prompt(source: str, items: list) -> str:
+    blocks = []
+    for i, q in enumerate(items, 1):
+        lines = [f"প্রশ্ন {i}: {q['question_text']}"]
+        lines += q["roman_statements"]
+        if q["roman_statements"]:
+            lines.append(q.get("roman_prompt") or "নিচের কোনটি সঠিক?")
+        lines += [f"{k}) {q['options'][k]}" for k in _BN_KEYS]
+        blocks.append("\n".join(lines))
+    return (
+        "তুমি একজন মনোযোগী শিক্ষার্থী। শুধু নিচের SOURCE পড়ে প্রতিটি প্রশ্নের উত্তর দাও। "
+        "নিজের পূর্বজ্ঞান ব্যবহার করবে না। SOURCE থেকে নিশ্চিতভাবে উত্তর বের করা না গেলে, "
+        "একাধিক অপশন সঠিক মনে হলে বা কোনোটিই সঠিক না হলে উত্তর \"না\" লিখবে।\n"
+        "শুধু JSON তালিকা ফেরত দেবে, যেমন: [{\"n\": 1, \"answer\": \"খ\"}, {\"n\": 2, \"answer\": \"না\"}]\n\n"
+        f"SOURCE:\n\"\"\"\n{source}\n\"\"\"\n\n" + "\n\n".join(blocks)
+    )
+
+
+def _shuffle_options(q: dict) -> dict:
+    """সঠিক উত্তরের অবস্থান ক-খ-গ-ঘ-তে সমানভাবে ছড়াতে অপশন এলোমেলো করে (বহুপদী বাদে)।"""
+    if q["roman_statements"]:
+        return q
+    import random
+
+    vals = [q["options"][k] for k in _BN_KEYS]
+    correct_text = q["options"][q["correct_option"]]
+    random.shuffle(vals)
+    q["options"] = dict(zip(_BN_KEYS, vals))
+    q["correct_option"] = _BN_KEYS[vals.index(correct_text)]
+    return q
+
+
+def _load_chapter_text(part: str, filename: str) -> str:
+    """একটি অধ্যায়ের নাম বা পৃষ্ঠা-পরিসর (যেমন '৪৫-৬০') থেকে বইয়ের লেখা আনে; না পেলে ফাঁকা স্ট্রিং।"""
+    part = part.strip()
+    en = unicodedata.normalize("NFC", part).translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    m = re.fullmatch(r"\D{0,12}(\d+)\s*[-–—]\s*(\d+)\D{0,6}", en)
+    if m:
+        txt = read_pdf_pages(int(m.group(1)), int(m.group(2)), filename)
+        return txt if "--- পৃষ্ঠা" in txt or "OCR ---" in txt else ""
+    txt = read_pdf_chapter(part, filename)
+    return txt if txt.startswith("=== নির্বাচিত অধ্যায়") else ""
+
+
+def create_grounded_board_paper(
+    filename: str,
+    school_name: str,
+    subject_name: str,
+    chapters: str,
+    question_count: int = 30,
+    subject_code: str = "১১০",
+    duration: str = "৩০ মিনিট",
+    full_marks: str = "",
+    columns: int = 2,
+    book_filename: str = "",
+    include_omr_footer: bool = True,
+    include_answer_key: bool = True,
+) -> str:
+    """আপলোড করা বই (PDF) থেকে যাচাইকৃত বহুনির্বাচনি প্রশ্নের Word (.docx) প্রশ্নপত্র বানায়।
+    প্রতিটি প্রশ্নের সঠিক উত্তরের প্রমাণ বইয়ের লেখার সাথে মিলিয়ে এবং আলাদা করে উত্তর যাচাই করে তবেই
+    রাখা হয়, তাই বইয়ের বাইরের প্রশ্ন বা ভুল উত্তর বাদ পড়ে। বই আপলোড করা থাকলে এবং ব্যবহারকারী সেই বই/অধ্যায়
+    থেকে প্রশ্নপত্র চাইলে সবসময় এই টুল ব্যবহার করবে; নিজে প্রশ্ন লিখে create_board_exam_paper-এ দেবে না।
+    chapters-এ একাধিক অংশ '|' দিয়ে আলাদা করবে (যেমন 'প্রত্যুপকার|ফুলের বিবাহ'); পৃষ্ঠা দিয়ে চাইলে '৪৫-৬০'।
+    question_count পুরো সংখ্যা একবারেই দেবে (সর্বোচ্চ ১০০), ব্যাচে ভাগ করবে না।
+    """
+    if not _find_pdf_doc(book_filename):
+        return "বর্তমানে কোনো PDF বই আপলোড করা নেই। আগে চ্যাট বারের '+' বাটন থেকে বইয়ের PDF আপলোড করুন।"
+
+    total = max(1, min(int(question_count or 30), 100))
+    parts = [p.strip() for p in re.split(r"[|;\n]+", chapters or "") if p.strip()]
+    if len(parts) == 1:
+        alt = [p.strip() for p in re.split(r"\s+ও\s+|\s+এবং\s+|\s*,\s*", parts[0]) if len(p.strip()) >= 3]
+        if len(alt) >= 2:
+            parts = alt
+    if not parts:
+        return "chapters খালি। অধ্যায়ের নাম বা পৃষ্ঠা-পরিসর (যেমন '৪৫-৬০') দিন।"
+
+    sources, missing = [], []
+    for part in parts:
+        txt = _load_chapter_text(part, book_filename)
+        (sources if txt else missing).append((part, txt) if txt else part)
+    if not sources:
+        return (
+            "এই অংশগুলো বইয়ে খুঁজে পাওয়া যায়নি: " + ", ".join(missing)
+            + "। 'list_pdf_chapters' দিয়ে সূচি দেখে সঠিক নাম বা পৃষ্ঠা-পরিসর দিন।"
+        )
+
+    base, rem = divmod(total, len(sources))
+    needs = [base + (1 if i < rem else 0) for i in range(len(sources))]
+    gen_model = get_secret("GEN_MODEL") or "gemini-3.5-flash-lite"
+    ver_model = get_secret("VERIFY_MODEL") or gen_model
+    stats = {"generated": 0, "bad": 0, "no_evidence": 0, "wrong_key": 0}
+    accepted = []
+
+    for (label, src_text), need in zip(sources, needs):
+        if need <= 0:
+            continue
+        src_norm = _norm_for_match(src_text)
+        got, avoid, seen = [], [], set()
+        for _round in range(3):
+            remaining = need - len(got)
+            if remaining <= 0:
+                break
+            ask = min(25, remaining + max(2, -(-remaining // 2)))
+            roman_n = max(1, remaining // 6) if remaining >= 6 else 0
+            try:
+                cands = _gemini_json(_gen_prompt(src_text, label, ask, roman_n, avoid), gen_model, 0.3)
+            except Exception as e:
+                return f"প্রশ্ন তৈরির সময় Gemini ত্রুটি: {e}"
+            stats["generated"] += len(cands)
+            valid = []
+            for c in cands:
+                q = _clean_candidate(c)
+                if not q:
+                    stats["bad"] += 1
+                    continue
+                key = _norm_for_match(q["question_text"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                avoid.append(q["question_text"][:80])
+                if not _evidence_in_text(q["evidence"], src_norm):
+                    stats["no_evidence"] += 1
+                    continue
+                valid.append(q)
+            if not valid:
+                continue
+            try:
+                answers = _gemini_json(_solve_prompt(src_text, valid), ver_model, 0.0)
+            except Exception as e:
+                return f"উত্তর যাচাইয়ের সময় Gemini ত্রুটি: {e}"
+            amap = {}
+            for a in answers:
+                try:
+                    amap[int(a.get("n"))] = _norm_answer(a.get("answer"))
+                except Exception:
+                    pass
+            for i, q in enumerate(valid, 1):
+                if amap.get(i) == q["correct_option"]:
+                    got.append(q)
+                else:
+                    stats["wrong_key"] += 1
+        accepted += [(label, q) for q in got[:need]]
+
+    if not accepted:
+        return (
+            "যাচাইয়ে কোনো প্রশ্ন টেকেনি, তাই প্রশ্নপত্র তৈরি হয়নি। বইয়ের ওই অংশের লেখা পড়া গেছে কি না দেখুন "
+            "(স্ক্যান করা PDF হলে পৃষ্ঠা-পরিসর দিয়ে চেষ্টা করুন) অথবা পরে আবার চেষ্টা করুন।"
+        )
+
+    final_qs = []
+    for label, q in accepted:
+        q = _shuffle_options(dict(q))
+        pg = f" [পৃ. {q['page']}]" if q["page"] else ""
+        final_qs.append({
+            "question_text": q["question_text"],
+            "roman_statements": q["roman_statements"],
+            "roman_prompt": q["roman_prompt"],
+            "options": q["options"],
+            "correct_option": q["correct_option"],
+            "explanation": (q["explanation"] + pg).strip(),
+        })
+
+    st.session_state["_skip_diagram_check"] = True
+    try:
+        paper_msg = create_board_exam_paper(
+            filename=filename,
+            school_name=school_name,
+            subject_name=subject_name,
+            questions_json=json.dumps(final_qs, ensure_ascii=False),
+            subject_code=subject_code,
+            duration=duration,
+            full_marks=full_marks or to_bn_num(len(final_qs)),
+            columns=columns,
+            include_omr_footer=include_omr_footer,
+            include_answer_key=include_answer_key,
+            append_mode=False,
+        )
+    finally:
+        st.session_state.pop("_skip_diagram_check", None)
+    if str(paper_msg).startswith("ত্রুটি") or str(paper_msg).startswith("questions_json"):
+        return paper_msg
+
+    clean_name = st.session_state.get("latest_docx") or filename
+    st.session_state.get("active_exam_papers", {}).get(clean_name, {})["grounded"] = True
+
+    review_note = ""
+    try:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Review"
+        ws.append(["#", "অংশ", "পৃষ্ঠা", "প্রশ্ন", "ক", "খ", "গ", "ঘ", "সঠিক", "বইয়ের প্রমাণ-অংশ"])
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for n, ((label, q0), fq) in enumerate(zip(accepted, final_qs), 1):
+            stm = "\n".join(fq["roman_statements"])
+            ws.append([
+                n, label, q0["page"] or "",
+                fq["question_text"] + (("\n" + stm) if stm else ""),
+                fq["options"]["ক"], fq["options"]["খ"], fq["options"]["গ"], fq["options"]["ঘ"],
+                fq["correct_option"], q0["evidence"],
+            ])
+        for col, w in zip("ABCDEFGHIJ", (5, 22, 8, 60, 24, 24, 24, 24, 8, 70)):
+            ws.column_dimensions[col].width = w
+        for row in ws.iter_rows(min_row=2):
+            for c in row:
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+        review_name = re.sub(r"\.docx$", "", clean_name) + "_review.xlsx"
+        wb.save(review_name)
+        st.session_state["latest_xlsx"] = review_name
+        if "current_xlsx" in st.session_state and review_name not in st.session_state.current_xlsx:
+            st.session_state.current_xlsx.append(review_name)
+        review_note = f" প্রতিটি প্রশ্নের জন্য বইয়ের প্রমাণ-অংশ ও পৃষ্ঠা '{review_name}' ফাইলে আছে।"
+    except Exception:
+        pass
+
+    log_tool(
+        f"✅ যাচাইকৃত প্রশ্ন টুল: {len(final_qs)}টি প্রশ্ন টিকেছে "
+        f"(বইয়ের প্রমাণ না মেলায় {stats['no_evidence']}টি ও উত্তর না মেলায় {stats['wrong_key']}টি বাদ)"
+    )
+    notes = []
+    if len(final_qs) < total:
+        notes.append(
+            f"অনুরোধ ছিল {total}টি, যাচাইয়ে টিকেছে {len(final_qs)}টি। সংখ্যা মেলাতে বানানো প্রশ্ন যোগ করা হয়নি; "
+            "আরও অধ্যায়/পৃষ্ঠা দিয়ে বাকি প্রশ্ন তৈরি করা যাবে।"
+        )
+    if missing:
+        notes.append("বইয়ে খুঁজে পাওয়া যায়নি: " + ", ".join(missing) + "।")
+    if any(len(t) >= 21500 for _, t in sources):
+        notes.append("দীর্ঘ অধ্যায়ের শুরুর অংশ (প্রায় ২২,০০০ অক্ষর) থেকে প্রশ্ন নেওয়া হয়েছে।")
+    return (
+        f"{paper_msg}\nযাচাই: AI মোট {stats['generated']}টি প্রশ্ন বানিয়েছিল; বইয়ের লেখার সাথে প্রমাণ না মেলায় "
+        f"{stats['no_evidence']}টি, গঠন ত্রুটিতে {stats['bad']}টি এবং স্বাধীন উত্তর-যাচাইয়ে উত্তর না মেলায় "
+        f"{stats['wrong_key']}টি বাদ দেওয়া হয়েছে।{review_note} " + " ".join(notes)
+    )
+
+
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -4846,38 +4310,25 @@ agent_instruction = """
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
-  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **কমপক্ষে ৩টি** দেবে; ব্যবহারকারী নির্দিষ্ট বা সর্বনিম্ন সংখ্যা (যেমন \"কমপক্ষে ৫টি\") বলে দিলে সেটাই চূড়ান্ত—তার চেয়ে কম দেবে না। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
-  ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
-     - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
-     - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
-     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (ব্যবহারকারী বেশি চাইলে তা-ই মানবে; যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
-  ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
-     - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
-       * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
-       * পদার্থবিজ্ঞান: `"vt_graph"` (বেগ-সময়), `"st_graph"` (সরণ-সময়), `"circuit_series"` (শ্রেণি বর্তনী), `"circuit_parallel"` (সমান্তরাল বর্তনী), `"wave"` (তরঙ্গ), `"convex_lens"` (উত্তল লেন্স)
-       * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
-       * পরিসংখ্যান: `"histogram"`, `"ogive"`
-       * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
-       * জীববিজ্ঞান: `"mitochondria"`, `"chloroplast"`, `"nucleus"`, `"plant_cell"`, `"animal_cell"`, `"mitosis_metaphase"`, `"mitosis_anaphase"`, `"cell_cycle"`, `"neuron"`, `"stomata"`, `"muscle_types"` (কঙ্কাল-হৃৎ-অরেখ পেশি)
-      - জীববিজ্ঞানের প্রিসেট চিত্রে A/B/C/D চিহ্নের অর্থ নিচের মতো; চিত্রভিত্তিক প্রশ্ন বানালে অবশ্যই এই মিল রাখবে: mitochondria: A=বহিঃপর্দা, B=ক্রিস্টি, C=ম্যাট্রিক্স, D=অক্সিজোম | chloroplast: A=দ্বিস্তর ঝিল্লি, B=গ্রানা, C=স্ট্রোমা ল্যামেলা, D=স্ট্রোমা | nucleus: A=নিউক্লীয় ঝিল্লি, B=নিউক্লিওলাস, C=ক্রোমাটিন তন্তু, D=নিউক্লিওপ্লাজম | plant_cell: A=কোষপ্রাচীর, B=কোষগহ্বর, C=নিউক্লিয়াস, D=ক্লোরোপ্লাস্ট | animal_cell: A=কোষঝিল্লি, B=নিউক্লিয়াস, C=সেন্ট্রিওল, D=মাইটোকন্ড্রিয়া | neuron: A=কোষদেহ, B=ডেনড্রাইট, C=অ্যাক্সন, D=মায়েলিন সিথ | stomata: A=রক্ষীকোষ, B=পত্ররন্ধ্র, C=ক্লোরোপ্লাস্ট | muscle_types: A=কঙ্কাল (রেখ) পেশি, B=হৃৎপেশি, C=অরেখ পেশি।
-      - জীববিজ্ঞান প্রশ্নপত্রে (বিশেষত কোষ ও টিস্যু অধ্যায়ে) অবশ্যই কমপক্ষে ২টি (২০+ প্রশ্নে ৩টি) চিত্রভিত্তিক প্রশ্ন দেবে, যেমন "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?"। এসব প্রশ্নে 'diagram_type' দিতে ভুলবে না। না দিলে সিস্টেম নিজে থেকে প্রাসঙ্গিক প্রিসেট চিত্রের প্রশ্ন বসিয়ে দেবে।
-     - বিশেষ কোনো কাস্টম চিত্র লাগলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দিতে পারো।
-     - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
-     - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
+  ৪) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
+     - প্রশ্ন সংখ্যা ১৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ১৫-এর বেশি (যেমন ৩০, ৫০, ১০০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে সর্বোচ্চ ১৫টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+  ৫) চিত্রযুক্ত প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
+     - যে অধ্যায়ে চিত্র বা লেখচিত্র রয়েছে (যেমন: উচ্চতর গণিতের সেট ও ফাংশনে ভেনচিত্র, তীরচিত্র/Arrow Mapping ও ফাংশন লেখচিত্র; জ্যামিতি ও পরিমিতির ত্রিভুজ/বৃত্ত/ঘনবস্তু; পদার্থবিজ্ঞানের বর্তনী/তরঙ্গ/লেন্স/লেখচিত্র; রসায়নের পরমাণু মডেল/শক্তি লেখচিত্র; পরিসংখ্যানের আয়তলেখ/বহুভুজ/অজিভ রেখা; অর্থনীতির DD'/SS', PPC, TU/MU), সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে (চিত্রে কেবল ইংরেজি অক্ষর ও সংখ্যা লিখবে) এবং প্রশ্নের শুরুতে 'নিচের চিত্রটি লক্ষ কর:' লিখবে।
+     - তবে যদি নির্বাচিত অধ্যায়ে কোনো চিত্র/লেখচিত্র না থাকে (যেমন কেবল সংখ্যা পদ্ধতি বা আবৃত্ত দশমিক), তবে কোনো চিত্র দেবে না।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
+  ৬) বহুপদী সমাপ্তিসূচক প্রশ্নের নিয়ম (অত্যন্ত গুরুত্বপূর্ণ): প্রতি ৩০টি প্রশ্নের সেটে কমপক্ষে ৫টি (প্রতি ১৫টির ব্যাচে কমপক্ষে ২–৩টি) প্রশ্ন বহুপদী সমাপ্তিসূচক হবে। এই প্রশ্নের JSON-এ অবশ্যই থাকবে: "question_text": প্রশ্নের মূল বাক্য (যেমন 'নিচের তথ্যগুলো লক্ষ কর:'), "roman_statements": ["i. প্রথম বিবৃতি", "ii. দ্বিতীয় বিবৃতি", "iii. তৃতীয় বিবৃতি"], "roman_prompt": "নিচের কোনটি সঠিক?", এবং "options": {"ক": "i ও ii", "খ": "i ও iii", "গ": "ii ও iii", "ঘ": "i, ii ও iii"}। রোমান সংখ্যা i, ii, iii-ই ব্যবহার করবে, কখনোই ১, ২, ৩ নয়। বিবৃতিগুলো stimulus_text বা stimulus_table-এ না দিয়ে শুধু 'roman_statements'-এ দেবে। প্রতিটি বিবৃতি পাঠ্যাংশ থেকে হবে; কোনোটি সত্য ও কোনোটি মিথ্যা বিবৃতি রাখলে সঠিক উত্তর অবশ্যই মিলিয়ে দেবে।
 - বড় বইয়ের (PDF) ক্ষেত্রে:
-  ০) ব্যবহারকারী চ্যাটে কোনো Google Drive লিংক দিলে প্রথমে 'load_book_from_drive' চালিয়ে বইটি লোড ও ইনডেক্স করে নেবে।
   ১) "প্রথম অধ্যায়", "দ্বিতীয় অধ্যায়" বা অধ্যায়ের নাম বললে 'read_pdf_chapter' চালাবে।
   ২) সূচিপত্র দেখতে চাইলে 'list_pdf_chapters' এবং নির্দিষ্ট পৃষ্ঠা বললে 'read_pdf_pages' চালাবে।
   ৩) Excel ফাইল বানাতে বললে 'export_to_excel' চালাবে (১০০+ প্রশ্ন হলে ব্যাচে append_mode=True ব্যবহার করবে)।
+  ৪) ব্যবহারকারী একাধিক অধ্যায়/গল্প/কবিতার নাম দিলে (যেমন 'ক ও খ') প্রশ্ন তৈরির আগে প্রতিটির জন্য আলাদাভাবে 'read_pdf_chapter' (না পেলে 'search_pdf_topic') চালিয়ে সবগুলোর পাঠ্যাংশ পড়বে। বানান কিছুটা আলাদা হলেও (যেমন প্রত্যুপকার/প্রত্যুপোকার) সেটি বাদ দেবে না। প্রশ্নগুলো সব অংশ থেকে প্রায় সমানভাবে নেবে।
+  ৫) বাংলা সাহিত্য বা অন্য পাঠ্যবইয়ের প্রশ্ন কেবল পড়া পাঠ্যাংশ থেকে করবে; লেখকের জীবনী বা সাধারণ জ্ঞানের প্রশ্ন দিয়ে সংখ্যা পূরণ করবে না। ব্যবহারকারী ঠিক যতটি প্রশ্ন চেয়েছেন ততটিই তৈরি করবে।
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
+- বই (PDF) আপলোড করা থাকলে এবং ব্যবহারকারী সেই বই বা অধ্যায় থেকে প্রশ্নপত্র চাইলে সবসময় 'create_grounded_board_paper' টুল একবারেই চালাবে (chapters-এ একাধিক অংশ '|' দিয়ে আলাদা, যেমন 'প্রত্যুপকার|ফুলের বিবাহ'; question_count-এ পুরো সংখ্যা; ব্যাচ করবে না)। নিজে প্রশ্ন লিখে 'create_board_exam_paper'-এ দেবে না, কারণ তাতে বইয়ের বাইরের প্রশ্ন ও ভুল উত্তর হয়। টুল যাচাই করে যতগুলো প্রশ্ন রাখে ততগুলোই দেবে; কম হলে বানিয়ে সংখ্যা পূরণ করবে না, ব্যবহারকারীকে টুলের ফলাফল ও বাদ পড়া প্রশ্নের হিসাব জানাবে। 'create_board_exam_paper' শুধু বই ছাড়া প্রশ্ন বা চিত্রভিত্তিক (গণিত/বিজ্ঞান) প্রশ্নের জন্য।
+- StudyRoom প্রশ্নব্যাংক (API): ব্যাংকের তালিকা, টপিক বা বিদ্যমান প্রশ্ন দেখতে 'fetch_studyroom_data' (resource=banks/topics/questions) চালাবে। আপলোডের আগে অবশ্যই resource=topics দিয়ে সঠিক টপিক খুঁজে can_upload=true টপিকের topic_id নিশ্চিত করবে (টপিক নিজে বানাবে না বা অনুমান করবে না)। 'upload_to_studyroom' শুধু ব্যবহারকারী স্পষ্টভাবে আপলোড করতে বললেই চালাবে; এটি সর্বশেষ তৈরি প্রশ্নপত্র থেকেই প্রশ্ন নেয়, তাই প্রশ্ন আবার লিখবে না। আপলোডের পর জানাবে যে অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক চালু হবে না।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
-- এককসহ রাশি (যেমন ২০ m/s², ১০ N, ৫০০ g, ৩৬ km/h) লিখতে সরল ইউনিকোড ব্যবহার করবে (m/s, m/s², kg, N, J, W, °C)। '\\text{...}' কখনোই '$' ছাড়া লিখবে না; LaTeX দরকার হলে পুরো রাশি '$20\\text{ m/s}^{2}$' আকারে '$'-এর ভেতরে দেবে।
-- 'question_text'-এ কখনোই উদ্দীপকের লেখা বা 'নিচের উদ্দীপকটি পড়ে…' লিখবে না; ওগুলো কেবল 'stimulus_title' ও 'stimulus_text'-এ যাবে। উদ্দীপকের প্রতিটি প্রশ্নে 'question_text'-এ আসল প্রশ্নবাক্য (যেমন \"বস্তুটির ত্বরণ কত?\") অবশ্যই থাকবে।
-- গাণিতিক প্রশ্নে সমাধানের জন্য প্রয়োজনীয় সব রাশি (ভর, বল, সময়, বেগ ইত্যাদি) প্রশ্নেই দেবে। 'correct_option' দেওয়ার আগে উত্তর ধাপে ধাপে নিজে কষে নেবে এবং কষা মানটি যে অপশনে আছে ঠিক সেটিই দেবে। একাধিক অপশন সঠিক হতে পারে—এমন প্রশ্ন বা অপশন রাখবে না।
-- পদার্থবিজ্ঞানের গতি অধ্যায়ে বেগ-সময় বা সরণ-সময় লেখচিত্র থাকলে সংশ্লিষ্ট প্রিসেট ('vt_graph' / 'st_graph') ব্যবহার করে চিত্রভিত্তিক প্রশ্ন দেবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
@@ -4891,123 +4342,40 @@ if not api_key:
 if "client" not in st.session_state:
     st.session_state.client = genai.Client(api_key=api_key)
 
-def _get_agent_chat_config():
-    return types.GenerateContentConfig(
-        system_instruction=agent_instruction,
-        tools=[
-            create_board_exam_paper,
-            batch_evaluate_omr_sheets,
-            load_book_from_drive,
-            read_pdf_chapter,
-            list_pdf_chapters,
-            read_pdf_pages,
-            search_pdf_topic,
-            export_to_excel,
-            read_uploaded_document,
-            save_whatsapp_contact,
-            prepare_whatsapp_action,
-            play_youtube_song,
-            read_aloud,
-            draft_and_send_email,
-            build_website,
-            search_academic_articles,
-            save_study_note,
-            search_study_notes,
-            calculate_mcq_score,
-            generate_diagram,
-            export_to_word,
-            search_live_web,
-        ],
-        temperature=0.2,
-    )
-
-
-def _create_agent_chat(model_name: str, history=None):
-    kwargs = {"model": model_name, "config": _get_agent_chat_config()}
-    if history:
-        kwargs["history"] = history
-    return st.session_state.client.chats.create(**kwargs)
-
-
-def _sanitize_history(history):
-    """মডেল বদলানোর সময় function_call/function_response/thought-signature বাদ দিয়ে শুধু টেক্সট অংশ রাখে (400 INVALID_ARGUMENT এড়াতে)।"""
-    if not history:
-        return None
-    clean = []
-    for content in history:
-        try:
-            parts = []
-            for part in (getattr(content, "parts", None) or []):
-                txt = getattr(part, "text", None)
-                if txt and not getattr(part, "thought", False):
-                    parts.append(types.Part(text=txt))
-            if parts:
-                clean.append(types.Content(role=content.role, parts=parts))
-        except Exception:
-            continue
-    # হিস্ট্রি user দিয়ে শুরু ও model দিয়ে শেষ না হলে খালি রাখা নিরাপদ
-    if clean and (clean[0].role != "user" or clean[-1].role != "model"):
-        return None
-    return clean or None
-
-
-def _is_fallbackable_client_error(err_s: str) -> bool:
-    return any(k in err_s for k in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT"))
-
-
-def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429/404/400 ত্রুটি এলে পরিষ্কার হিস্ট্রি রেখে ব্যাকআপ মডেলে সুইচ করে।"""
-    cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
-    ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
-    last_err = None
-    last_reason = ""
-
-    for m_idx, m_name in enumerate(ordered_models):
-        if m_idx > 0:
-            try:
-                old_hist = st.session_state.chat.get_history()
-            except Exception:
-                old_hist = None
-            old_hist = _sanitize_history(old_hist)
-            try:
-                st.session_state.chat = _create_agent_chat(m_name, history=old_hist)
-                st.session_state["active_model_name"] = m_name
-                log_tool(f"🔄 অটো-ফলব্যাক ({last_reason or 'ত্রুটি'}): `{m_name}` মডেলে সুইচ করা হয়েছে")
-            except Exception as ce:
-                last_err = ce
-                continue
-
-        for attempt in range(1, 3):
-            try:
-                return st.session_state.chat.send_message(payload)
-            except errors.ServerError as e:
-                last_err = e
-                last_reason = "সার্ভার ব্যস্ত 503"
-                if attempt < 2:
-                    time.sleep(1.5)
-            except errors.ClientError as e:
-                last_err = e
-                err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
-                    last_reason = "কোটা 429"
-                elif "404" in err_s or "NOT_FOUND" in err_s:
-                    last_reason = "মডেল পাওয়া যায়নি 404"
-                elif "400" in err_s or "INVALID_ARGUMENT" in err_s:
-                    last_reason = "অনুরোধ অগ্রহণযোগ্য 400"
-                if _is_fallbackable_client_error(err_s):
-                    break
-                raise
-
-    if last_err:
-        raise last_err
-    raise RuntimeError("All models failed.")
-
-
-if "active_model_name" not in st.session_state:
-    st.session_state["active_model_name"] = FALLBACK_MODELS[0]
-
 if "chat" not in st.session_state:
-    st.session_state.chat = _create_agent_chat(st.session_state["active_model_name"])
+    st.session_state.chat = st.session_state.client.chats.create(
+        model="gemini-3.5-flash-lite",
+        config=types.GenerateContentConfig(
+            system_instruction=agent_instruction,
+            tools=[
+                create_board_exam_paper,
+                create_grounded_board_paper,
+                batch_evaluate_omr_sheets,
+                read_pdf_chapter,
+                list_pdf_chapters,
+                read_pdf_pages,
+                search_pdf_topic,
+                export_to_excel,
+                read_uploaded_document,
+                save_whatsapp_contact,
+                prepare_whatsapp_action,
+                play_youtube_song,
+                read_aloud,
+                draft_and_send_email,
+                build_website,
+                search_academic_articles,
+                save_study_note,
+                search_study_notes,
+                calculate_mcq_score,
+                generate_diagram,
+                export_to_word,
+                search_live_web,
+                fetch_studyroom_data,
+                upload_to_studyroom,
+            ],
+            temperature=0.2,
+        ),
+    )
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -5105,21 +4473,16 @@ def handle_direct_read_aloud(display_user_text: str):
         )
 
 
-def _extract_requested_q_count(req_text: str) -> int | None:
-    """ব্যবহারকারীর প্রম্পট থেকে কাঙ্ক্ষিত মোট প্রশ্ন সংখ্যা (যেমন ২৫, ৩০, ৫০) বের করে।"""
-    norm = unicodedata.normalize("NFC", req_text or "").translate(_BN_DIGITS_MAP)
-    patterns = [
-        r"ঠিক\s*(\d+)\s*টি\s*প্রশ্ন",
-        r"full_marks\s*=\s*['\"](\d+)['\"]",
-        r"পূর্ণমান\s*[:—\-]\s*\[?(\d+)\]?",
-        r"(\d+)\s*টি\s*(?:সম্পূর্ণ\s*নতুন\s*)?(?:মানসম্মত\s*)?(?:বহুনির্বাচনি\s*)?প্রশ্ন",
-    ]
-    for pat in patterns:
-        m = re.search(pat, norm)
-        if m:
-            val = int(m.group(1))
-            if 5 <= val <= 250:
-                return val
+def _guess_target_questions(text: str):
+    """ব্যবহারকারীর লেখা থেকে কতটি প্রশ্ন চাওয়া হয়েছে তা বের করে (যেমন '৩০টি বহুনির্বাচনি প্রশ্ন')।"""
+    t = unicodedata.normalize("NFC", str(text or "")).translate(
+        str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    )
+    m = re.search(r"(\d{1,3})\s*টি\s*(?:\S+\s+){0,2}?(?:প্রশ্ন|MCQ|বহুনির্বাচনি)", t)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 300:
+            return n
     return None
 
 
@@ -5172,86 +4535,93 @@ def run_agent_turn(payload, display_user_text: str):
             for kw in ("প্রশ্ন", "MCQ", "বহুনির্বাচনি", "কলাম", "create_board_exam_paper", "প্রশ্নপত্র")
         )
 
-        with st.spinner("কাজ চলছে..."):
+        with st.spinner("দয়া করে অপেক্ষা করুন, আপনার কাজ করা হচ্ছে..."):
             reply = ""
             send_succeeded = False
-            try:
-                response = _send_chat_with_fallback(final_payload)
-                reply = response.text or ""
-                send_succeeded = True
-            except errors.ServerError:
-                reply = (
-                    "⚠️ সবগুলো সার্ভার (প্রাথমিক ও ব্যাকআপ) সাময়িকভাবে ব্যস্ত আছে (503)। "
-                    "কয়েক সেকেন্ড পর বা **'🔄 নতুন সেশন শুরু করুন'** চেপে আবার চেষ্টা করুন।"
-                )
-            except errors.ClientError as e:
-                err_str = str(e)
-                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-                    reply = (
-                        "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
-                        "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
-                    )
-                else:
-                    import traceback
-                    print(traceback.format_exc())  # Streamlit Cloud logs-এ দেখা যাবে
-                    reply = (
-                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
-                        "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
-                        "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
-                        + f"\n\n```\nমডেল: {st.session_state.get('active_model_name')}\n{err_str[:800]}\n```"
-                    )
+            for attempt in range(1, 5):
+                try:
+                    response = st.session_state.chat.send_message(final_payload)
+                    reply = response.text or ""
+                    send_succeeded = True
+                    break
+                except errors.ServerError:
+                    if attempt < 4:
+                        time.sleep(2 * attempt)
+                    else:
+                        reply = (
+                            "⚠️ সার্ভার সাময়িকভাবে ব্যস্ত আছে (503)। "
+                            "একবারেই পুরো বই না পড়ে ১৫টি করে প্রশ্ন চাইলে বা কয়েক সেকেন্ড পর আবার চেষ্টা করলে দ্রুত কাজ হবে।"
+                        )
+                except errors.ClientError as e:
+                    err_str = str(e)
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        if attempt < 2:
+                            time.sleep(3)
+                            continue
+                        reply = (
+                            "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
+                            "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
+                        )
+                    else:
+                        reply = (
+                            "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
+                            "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
+                            "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                        )
+                    break
 
-            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
-            if send_succeeded and wants_board_paper and not st.session_state.current_docx:
-                for batch_no, mode_flag in ((1, False), (2, True)):
-                    if batch_no == 2 and not st.session_state.current_docx:
-                        break
-                    batch_cmd = (
-                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন (জীববিজ্ঞান হলে প্রাসঙ্গিক প্রিসেট diagram_type-সহ চিত্রভিত্তিক প্রশ্নও রাখো) "
-                        f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
+            if send_succeeded and wants_board_paper:
+                def _done_count():
+                    name = st.session_state.get("latest_docx")
+                    store = st.session_state.get("active_exam_papers", {})
+                    return len(store.get(name, {}).get("questions", [])) if name else 0
+
+                def _is_grounded():
+                    name = st.session_state.get("latest_docx")
+                    return bool(st.session_state.get("active_exam_papers", {}).get(name, {}).get("grounded"))
+
+                target = st.session_state.pop("target_q_total", None) or _guess_target_questions(user_req_str)
+
+                # ধাপ ১: টুল একবারও না চললে প্রথম ব্যাচ জোর করে চালানো
+                if not st.session_state.current_docx:
+                    try:
+                        r = st.session_state.chat.send_message(
+                            (
+                                "এখনই 'create_grounded_board_paper' টুল কল করো (chapters ও question_count ব্যবহারকারীর অনুরোধ অনুযায়ী)। শুধু টুল কল করবে।"
+                                if _find_pdf_doc("")
+                                else "এখনই 'create_board_exam_paper' টুল কল করে প্রথম ১৫টি বহুনির্বাচনি প্রশ্ন "
+                                "append_mode=False দিয়ে তৈরি করো। শুধু টুল কল করবে।"
+                            )
+                        )
+                        if r and r.text:
+                            reply = r.text
+                    except (errors.ServerError, errors.ClientError) as e:
+                        reply = f"⚠️ প্রথম ব্যাচে সমস্যা: {e}"
+
+                # ধাপ ২: লক্ষ্যমাত্রা পূরণ না হওয়া পর্যন্ত ১৫টি করে যোগ করা
+                tries = 0
+                while target and 0 < _done_count() < target and tries < 8 and not _is_grounded():
+                    tries += 1
+                    have = _done_count()
+                    n = min(15, target - have)
+                    fname = st.session_state.get("latest_docx")
+                    cmd = (
+                        f"'create_board_exam_paper' টুল কল করো: filename='{fname}', append_mode=True। "
+                        f"এ পর্যন্ত {have}টি প্রশ্ন হয়েছে; এবার প্রশ্ন নং {have+1} থেকে {have+n} পর্যন্ত "
+                        f"নতুন {n}টি প্রশ্ন যোগ করো (আগের প্রশ্ন পুনরাবৃত্তি করবে না)। "
+                        f"প্রশ্নগুলো ব্যবহারকারীর নির্বাচিত সবগুলো অধ্যায়/গল্প থেকে সমানভাবে নেবে এবং শুধু বইয়ের পাঠ্যাংশ থেকে করবে। "
+                        f"কোনো অধ্যায় এখনো পড়া না হলে আগে read_pdf_chapter বা search_pdf_topic চালিয়ে সেটি পড়ে নাও।"
                     )
                     try:
                         time.sleep(1.0)
-                        b_resp = _send_chat_with_fallback(batch_cmd)
-                        if b_resp and b_resp.text:
-                            reply = b_resp.text
-                    except (errors.ServerError, errors.ClientError):
-                        time.sleep(2)
+                        b = st.session_state.chat.send_message(cmd)
+                        if b and b.text:
+                            reply = b.text
+                    except (errors.ServerError, errors.ClientError) as e:
+                        reply = f"⚠️ {have}টি প্রশ্ন তৈরি হয়েছে, পরের ব্যাচে সমস্যা: {e}"
                         break
-
-            # অটো-ব্যাচ কমপ্লিশন লুপ: ১ম ব্যাচে ১৩/১৫টি প্রশ্ন দিয়ে থেমে গেলে বাকি প্রশ্ন স্বয়ংক্রিয়ভাবে append_mode=True দিয়ে পূর্ণ করা
-            if send_succeeded and wants_board_paper and st.session_state.current_docx:
-                target_q_count = _extract_requested_q_count(user_req_str)
-                if target_q_count:
-                    latest_doc_name = st.session_state.current_docx[-1]
-                    papers_store = st.session_state.get("active_exam_papers", {})
-                    for _cont_try in range(4):
-                        st_obj = papers_store.get(latest_doc_name)
-                        if not st_obj:
-                            break
-                        cur_cnt = len(st_obj.get("questions") or [])
-                        if cur_cnt >= target_q_count:
-                            break
-                        remaining = target_q_count - cur_cnt
-                        next_batch = min(remaining, 20)
-                        cont_cmd = (
-                            f"বর্তমানে '{latest_doc_name}' ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, "
-                            f"কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
-                            f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
-                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগেরগুলোর পুনরাবৃত্তি না করে, "
-                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো।"
-                        )
-                        try:
-                            time.sleep(1.0)
-                            c_resp = _send_chat_with_fallback(cont_cmd)
-                            if c_resp and c_resp.text:
-                                reply = c_resp.text
-                        except (errors.ServerError, errors.ClientError):
-                            time.sleep(2)
-                            break
-                        new_cnt = len((papers_store.get(latest_doc_name) or {}).get("questions") or [])
-                        if new_cnt <= cur_cnt:
-                            break
+                    if _done_count() == have:  # কোনো অগ্রগতি নেই, লুপ থামাও
+                        break
 
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
@@ -5350,154 +4720,134 @@ def run_agent_turn(payload, display_user_text: str):
 
 
 # --- বাম পাশের সাইডবার ---
+# --- সাইডবার: StudyRoom প্রশ্নব্যাংক থেকে সরাসরি প্রশ্ন আনার সহায়ক ফাংশন ---
+
+def _sr_call(params: dict):
+    """StudyRoom /fetch কল করে (rows, error) ফেরত দেয়।"""
+    raw = _studyroom_request("GET", "fetch", params=params)
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return None, raw[:400]
+    if obj.get("status") != "success":
+        return None, str(obj.get("message") or raw[:400])
+    return (obj.get("data") or []), ""
+
+
+def _sr_call_bank(params: dict, bank_title: str):
+    """ব্যাংকের নাম হুবহু না মিললে বন্ধনীর আগের অংশ দিয়ে আবার চেষ্টা করে।"""
+    rows, err = _sr_call({**params, "bank_name": bank_title})
+    short = bank_title.split("(")[0].strip()
+    if rows is None and short and short != bank_title:
+        rows, err = _sr_call({**params, "bank_name": short})
+    return rows, err
+
+
+def _sr_clean(s) -> str:
+    s = re.sub(r"<img[^>]*>", " [চিত্র] ", str(s or ""), flags=re.IGNORECASE)
+    return _strip_html(s)
+
+
+def _sr_stim_text(s) -> str:
+    if not s:
+        return ""
+    if isinstance(s, dict):
+        s = (
+            s.get("text") or s.get("body") or s.get("content")
+            or " ".join(str(v) for v in s.values() if isinstance(v, (str, int)))
+        )
+    return _sr_clean(s)
+
+
+def _sr_format_questions(rows) -> str:
+    """আনা প্রশ্নগুলো পড়ার উপযোগী মার্কডাউনে সাজায়।"""
+    bn = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+    out = []
+    for n, q in enumerate(rows, 1):
+        stim = _sr_stim_text(q.get("stimulus"))
+        head = f"**{str(n).translate(bn)}.** "
+        if stim:
+            head += f"_(উদ্দীপক: {stim})_ "
+        body = head + _sr_clean(q.get("question_text"))
+        opts = (
+            f"ক) {_sr_clean(q.get('option_a'))}　খ) {_sr_clean(q.get('option_b'))}　"
+            f"গ) {_sr_clean(q.get('option_c'))}　ঘ) {_sr_clean(q.get('option_d'))}"
+        )
+        corr = {"A": "ক", "B": "খ", "C": "গ", "D": "ঘ"}.get(str(q.get("correct_option") or "").upper(), "?")
+        tail = f"✅ সঠিক উত্তর: **{corr}**"
+        exp = _sr_clean(q.get("explanation"))
+        if exp:
+            tail += f" — {exp}"
+        out.append(f"{body}\n\n{opts}\n\n{tail}")
+    return "\n\n---\n\n".join(out)
+
+
+def _sr_questions_xlsx(rows) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Questions"
+    ws.append(["#", "ID", "Topic ID", "Question", "A", "B", "C", "D", "Correct", "Explanation", "Difficulty"])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for n, q in enumerate(rows, 1):
+        question = _sr_clean(q.get("question_text"))
+        stim = _sr_stim_text(q.get("stimulus"))
+        if stim:
+            question = f"[উদ্দীপক] {stim}\n{question}"
+        ws.append([
+            n, q.get("id"), q.get("topic_id"), question,
+            _sr_clean(q.get("option_a")), _sr_clean(q.get("option_b")),
+            _sr_clean(q.get("option_c")), _sr_clean(q.get("option_d")),
+            str(q.get("correct_option") or "").upper(), _sr_clean(q.get("explanation")),
+            q.get("difficulty") or "",
+        ])
+    for col, w in zip("ABCDEFGHIJK", (5, 9, 9, 60, 25, 25, 25, 25, 9, 40, 11)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
 with st.sidebar:
-    # আপলোড করা ফাইল থেকে অধ্যায় তালিকা আগেই প্রস্তুত রাখা
+    st.markdown('<div class="sr-sb-title">🔊 ভয়েস রিডার সেটিংস</div>', unsafe_allow_html=True)
+    voice_choice = st.selectbox(
+        "পড়ে শোনানোর কণ্ঠস্বর",
+        options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
+        format_func=lambda v: (
+            "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
+        ),
+    )
+    st.session_state["selected_voice"] = voice_choice
+    st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
+
+    st.divider()
+    st.markdown('<div class="sr-sb-title">📎 আপলোড করা বই ও ফাইল</div>', unsafe_allow_html=True)
     active_docs = st.session_state.get("uploaded_docs_list", [])
     detected_pdf_chapters = []
-    for d_item in active_docs:
-        ch_list = d_item.get("chapters") or []
-        if ch_list:
-            detected_pdf_chapters = ch_list
-
-    # ১. নতুন সেশন শুরু করুন
-    if st.button("🔄 নতুন সেশন শুরু করুন", type="primary", use_container_width=True):
-        st.session_state.messages = []
-        st.session_state.uploaded_docs_list = []
-        reset_keys = [
-            "chat",
-            "active_model_name",
-            "latest_image",
-            "latest_website",
-            "latest_xlsx",
-            "latest_docx",
-            "pending_sidebar_prompt",
-            "active_exam_papers",
-            "active_excel_sheets",
-        ]
-        for key in reset_keys:
-            st.session_state.pop(key, None)
-        st.rerun()
-
-    # ২. লিংক আপলোড (Google Drive বই লাইব্রেরি)
-    with st.expander("🔗 লিংক আপলোড", expanded=False):
-        saved_books = load_drive_books()
-        if saved_books:
-            book_names = list(saved_books.keys())
-            sel_book = st.selectbox(
-                "সংরক্ষিত বই বাছাই করুন",
-                options=book_names,
-                key="sb_drive_book_select",
-            )
-            c_load, c_del = st.columns([2, 1])
-            if c_load.button("📥 লোড", type="primary", use_container_width=True, key="sb_drive_load_btn"):
-                target_url = saved_books[sel_book]
-                with st.spinner(f"ড্রাইভ থেকে '{sel_book}' ডাউনলোড ও ইনডেক্স হচ্ছে..."):
-                    pdf_bytes, st_msg = _download_pdf_from_url(target_url)
-                if pdf_bytes:
-                    fname = sel_book if sel_book.lower().endswith(".pdf") else f"{sel_book}.pdf"
-                    doc_entry = process_pdf_bytes(pdf_bytes, fname, st.session_state.client)
-                    existing = [
-                        d for d in st.session_state.uploaded_docs_list if d.get("name") != fname
-                    ]
-                    existing.append(doc_entry)
-                    st.session_state.uploaded_docs_list = existing
-                    st.success(f"✅ '{sel_book}' লোড হয়েছে ({doc_entry['mode']})")
-                    st.rerun()
-                else:
-                    st.error(st_msg)
-            if c_del.button("🗑️ মুছুন", use_container_width=True, key="sb_drive_del_btn"):
-                saved_books.pop(sel_book, None)
-                save_drive_books(saved_books)
-                st.rerun()
-
-        with st.form("gdrive_add_book_form"):
-            gd_title = st.text_input(
-                "বইয়ের নাম",
-                value="",
-                placeholder="যেমন: রসায়ন ৯ম-১০ম",
-            )
-            gd_url = st.text_input(
-                "Google Drive শেয়ার লিংক",
-                value="",
-                placeholder="https://drive.google.com/file/d/.../view",
-            )
-            gd_save = st.checkbox("স্থায়ীভাবে সেভ রাখুন", value=True)
-            gd_submit = st.form_submit_button(
-                "🔗 লিংক থেকে লোড করুন",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if gd_submit:
-            clean_u = gd_url.strip()
-            clean_t = gd_title.strip() or "Drive_Book"
-            if not clean_u:
-                st.warning("অনুগ্রহ করে Google Drive লিংক পেস্ট করুন।")
-            else:
-                with st.spinner(f"ড্রাইভ থেকে '{clean_t}' ডাউনলোড ও ইনডেক্স হচ্ছে..."):
-                    pdf_bytes, st_msg = _download_pdf_from_url(clean_u)
-                if pdf_bytes:
-                    fname = clean_t if clean_t.lower().endswith(".pdf") else f"{clean_t}.pdf"
-                    doc_entry = process_pdf_bytes(pdf_bytes, fname, st.session_state.client)
-                    existing = [
-                        d for d in st.session_state.uploaded_docs_list if d.get("name") != fname
-                    ]
-                    existing.append(doc_entry)
-                    st.session_state.uploaded_docs_list = existing
-                    if gd_save:
-                        books_now = load_drive_books()
-                        books_now[clean_t.removesuffix(".pdf").strip()] = clean_u
-                        save_drive_books(books_now)
-                    st.success(f"✅ '{clean_t}' লোড হয়েছে ({doc_entry['mode']})")
-                    st.rerun()
-                else:
-                    st.error(st_msg)
-
-    # ৩. StudyRoom প্রশ্নব্যাংক
-    with st.expander("📚 StudyRoom প্রশ্নব্যাংক", expanded=False):
-        with st.form("studyroom_qbank_form"):
-            qb_class = st.selectbox(
-                "শ্রেণি / স্তর",
-                options=["নবম-দশম (SSC)", "একাদশ-দ্বাদশ (HSC)", "বিশ্ববিদ্যালয় ভর্তি", "বিসিএস ও চাকরি"],
-            )
-            qb_subject = st.text_input(
-                "বিষয়",
-                value="",
-                placeholder="যেমন: রসায়ন, উচ্চতর গণিত, অর্থনীতি",
-            )
-            qb_chapter = st.text_input(
-                "অধ্যায় / টপিক",
-                value="",
-                placeholder="যেমন: ২য় অধ্যায় (পদার্থের অবস্থা)",
-            )
-            qb_count = st.number_input(
-                "প্রশ্ন সংখ্যা",
-                min_value=5,
-                max_value=100,
-                value=25,
-                step=5,
-            )
-            qb_submit = st.form_submit_button(
-                "🔎 প্রশ্নব্যাংক থেকে তৈরি করুন",
-                type="primary",
-                use_container_width=True,
-            )
-        if qb_submit:
-            q_s = qb_subject.strip() or "সাধারণ বিষয়"
-            q_c = qb_chapter.strip() or "নির্বাচিত অধ্যায়"
-            q_n = int(qb_count)
-            qb_prompt = (
-                f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
-                f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
-                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন, কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন রাখবে; অধ্যায়ে চিত্র, রেখাচিত্র বা গ্রাফ থাকলে অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে প্রিসেট `diagram_type` দেবে, আর না থাকলে চিত্র দেবে না)। "
-                f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
-            )
-            qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
-            st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
+    if active_docs:
+        for d_item in active_docs:
+            st.success(f"{d_item['name']} ({d_item['mode']})")
+            ch_list = d_item.get("chapters") or []
+            if ch_list:
+                detected_pdf_chapters = ch_list
+                with st.expander(f"**📑 অধ্যায় সূচি ({len(ch_list)}টি)**"):
+                    for c in ch_list:
+                        ct = f": {c['title']}" if c.get("title") else ""
+                        st.caption(
+                            f"• **{c['label']}**{ct} (পৃ. {c['start_page']}–{c['end_page']})"
+                        )
+        if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
+            st.session_state.uploaded_docs_list = []
             st.rerun()
+    else:
+        st.caption("নিচের '+' বাটনে PDF বই, নমুনা প্রশ্নপত্রের ছবি বা Word যুক্ত করুন।")
 
-    # ৪. ১-ক্লিক প্রশ্নপত্র তৈরি
-    with st.expander("📝 ১-ক্লিক প্রশ্নপত্র তৈরি", expanded=False):
+    # --- ১-ক্লিক "বই থেকে বোর্ড প্রশ্নপত্র" জেনারেটর প্যানেল ---
+    st.divider()
+    with st.expander("**📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি**", expanded=True):
         with st.form("one_click_board_paper_form"):
             sb_school = st.text_input(
                 "প্রতিষ্ঠানের নাম",
@@ -5590,13 +4940,17 @@ with st.sidebar:
             )
 
             batch_clause = (
-                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
-                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (১৫-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
+                f"সর্বোচ্চ ১৫টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
                 f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
-                if q_total_int > 30
+                if q_total_int > 15
                 else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
             )
 
+            _use_grounded = bool(_find_pdf_doc("")) and not any(
+                k in final_subject for k in ("গণিত", "পদার্থ", "রসায়ন", "জ্যামিতি", "Math", "Physics")
+            )
+            _chapters_arg = re.sub(r"\s+ও\s+|\s+এবং\s+|\s*[,;]\s*", "|", target_part)
             auto_prompt = (
                 f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, "
                 f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{q_total_int}টি ({q_bn}টি)** "
@@ -5609,25 +4963,136 @@ with st.sidebar:
                 f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
                 f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
                 f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) এবং **কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (stimulus_title ও stimulus_text/stimulus_table/diagram_type-সহ) রাখবে। "
-                f"যদি নির্বাচিত অধ্যায়ে চিত্র/রেখাচিত্র/গ্রাফ থাকে, তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** প্রিসেট `diagram_type` (যেমন heating_curve, cooling_curve, particle_states, bohr_atom, vt_graph, circuit_series, venn, arrow_mapping, demand_supply, ppc ইত্যাদি) ব্যবহার করবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) ও উদ্দীপক ছক/সারণি রাখবে। বহুপদী প্রশ্নে অবশ্যই 'roman_statements' (i., ii., iii.) ও 'roman_prompt' ফিল্ড দেবে এবং অপশনে ১, ২, ৩ নয়, i, ii, iii লিখবে; কমপক্ষে ৫টি প্রশ্ন বহুপদী হবে। "
+                f"যদি নির্বাচিত অধ্যায়ে চিত্র/ভেনচিত্র/তীরচিত্র/লেখচিত্র থাকে (যেমন সেট ও ফাংশনের ভেনচিত্র, তীরচিত্র বা গ্রাফ, জ্যামিতি, অর্থনীতির রেখাচিত্র, পদার্থবিজ্ঞানের বর্তনী/লেখচিত্র), "
+                f"তবে **অবশ্যই কমপক্ষে ৪টি প্রশ্নে** 'stimulus_diagram_code'-এ নির্ভুল Python matplotlib কোড দেবে; আর অধ্যায়ে চিত্র না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
                 f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
                 f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
                 f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
             )
+            if _use_grounded:
+                auto_prompt = (
+                    f"আপলোড করা বইয়ের নির্বাচিত অংশ থেকে `create_grounded_board_paper` টুলটি একবারই কল করে "
+                    f"{q_total_int}টি ({q_bn}টি) বহুনির্বাচনি প্রশ্নের একটি Word (.docx) প্রশ্নপত্র বানাও।\n"
+                    f"প্যারামিটার: filename='StudyRoom_Question_Paper', school_name='{final_school}', "
+                    f"subject_name='{final_subject}', chapters='{_chapters_arg}', question_count={q_total_int}, "
+                    f"subject_code='{final_code}', duration='{final_duration}', full_marks='{q_bn}', columns={int(sb_cols)}।\n"
+                    f"নিজে কোনো প্রশ্ন লিখবে না এবং ব্যাচ করবে না। টুল যা ফেরত দেয় (টিকে যাওয়া প্রশ্নের সংখ্যা ও বাদ পড়া প্রশ্নের হিসাব) তা ব্যবহারকারীকে জানাবে।"
+                )
             short_badge = (
                 f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
+            st.session_state["target_q_total"] = q_total_int
             st.session_state["pending_sidebar_prompt"] = (
                 auto_prompt,
                 short_badge,
             )
             st.rerun()
 
-    # ৫. OMR মূল্যায়ন
-    with st.expander("📊 OMR মূল্যায়ন", expanded=False):
+    # --- StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনার প্যানেল ---
+    st.divider()
+    with st.expander("**🗄️ StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনুন**", expanded=False):
+        if st.button("🔄 ব্যাংক তালিকা লোড করুন", key="sr_load_banks", use_container_width=True):
+            _rows, _err = _sr_call({"resource": "banks", "limit": 50})
+            if _rows is None:
+                st.error(_err)
+            else:
+                st.session_state["sr_banks"] = _rows
+                st.session_state.pop("sr_topics", None)
+                st.session_state.pop("sr_questions", None)
+
+        _banks = st.session_state.get("sr_banks") or []
+        if _banks:
+            _bank_titles = [str(b.get("title", "")) for b in _banks]
+            _sel_bank = st.selectbox("ব্যাংক", _bank_titles, key="sr_bank_sel")
+            _topic_q = st.text_input("টপিকের নাম (আংশিক)", key="sr_topic_q", placeholder="যেমন: অর্থনীতি")
+            if st.button("🔎 টপিক খুঁজুন", key="sr_find_topics", use_container_width=True):
+                _rows, _err = _sr_call_bank(
+                    {"resource": "topics", "topic_name": _topic_q, "limit": 50}, _sel_bank
+                )
+                if _rows is None:
+                    st.error(_err)
+                elif not _rows:
+                    st.warning("কোনো টপিক পাওয়া যায়নি।")
+                else:
+                    st.session_state["sr_topics"] = _rows
+                    st.session_state.pop("sr_questions", None)
+
+            _topics = st.session_state.get("sr_topics") or []
+            if _topics:
+                _labels = [f"{t.get('path') or t.get('title')} (#{t.get('id')})" for t in _topics]
+                _sel_label = st.selectbox("টপিক", _labels, key="sr_topic_sel")
+                _sel_topic = _topics[_labels.index(_sel_label)] if _sel_label in _labels else _topics[0]
+                _kw = st.text_input("কীওয়ার্ড (ঐচ্ছিক)", key="sr_kw")
+                _c1, _c2 = st.columns(2)
+                _lim = _c1.number_input("প্রশ্ন সংখ্যা", min_value=1, max_value=50, value=20, key="sr_limit")
+                _pg = _c2.number_input("পৃষ্ঠা", min_value=1, max_value=999, value=1, key="sr_page")
+                if st.button("📥 প্রশ্ন আনুন", key="sr_fetch_q", type="primary", use_container_width=True):
+                    _rows, _err = _sr_call_bank(
+                        {
+                            "resource": "questions",
+                            "topic_id": _sel_topic.get("id"),
+                            "keyword": _kw,
+                            "limit": int(_lim),
+                            "page": int(_pg),
+                        },
+                        _sel_bank,
+                    )
+                    if _rows is None:
+                        st.error(_err)
+                    elif not _rows:
+                        st.warning("এই টপিকে কোনো প্রশ্ন পাওয়া যায়নি।")
+                    else:
+                        st.session_state["sr_questions"] = _rows
+                        st.session_state["sr_questions_label"] = (
+                            f"{_sel_bank} › {_sel_topic.get('path') or _sel_topic.get('title')}"
+                        )
+
+        _qs = st.session_state.get("sr_questions") or []
+        if _qs:
+            _qlabel = st.session_state.get("sr_questions_label", "StudyRoom")
+            st.success(f"{len(_qs)}টি প্রশ্ন আনা হয়েছে")
+            st.download_button(
+                "📊 Excel ডাউনলোড করুন",
+                data=_sr_questions_xlsx(_qs),
+                file_name="StudyRoom_Questions.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="sr_dl_xlsx",
+            )
+            if st.button("💬 চ্যাটে দেখান", key="sr_show_chat", use_container_width=True):
+                st.session_state.messages.append(
+                    {"role": "user", "content": f"🗄️ StudyRoom প্রশ্নব্যাংক: {_qlabel} ({len(_qs)}টি প্রশ্ন)"}
+                )
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": _sr_format_questions(_qs),
+                        "tools": [f"🗄️ StudyRoom প্রশ্নব্যাংক টুল: {len(_qs)}টি প্রশ্ন আনা হয়েছে"],
+                    }
+                )
+                st.rerun()
+            _task = st.text_input(
+                "এই প্রশ্নগুলো দিয়ে এজেন্টকে কী করাবেন?",
+                key="sr_task",
+                placeholder="যেমন: এগুলোর ধাঁচে ১০টি নতুন প্রশ্ন বানাও",
+            )
+            if st.button("🤖 এজেন্টকে পাঠান", key="sr_send_agent", use_container_width=True):
+                if _task.strip():
+                    st.session_state["pending_sidebar_prompt"] = (
+                        f"{_task.strip()}\n\nStudyRoom প্রশ্নব্যাংক থেকে আনা প্রশ্ন ({_qlabel}):\n"
+                        f"{_sr_format_questions(_qs)[:9000]}",
+                        f"🗄️ StudyRoom প্রশ্নব্যাংকের {len(_qs)}টি প্রশ্ন নিয়ে: {_task.strip()}",
+                    )
+                    st.rerun()
+                else:
+                    st.warning("আগে লিখুন এজেন্টকে কী করাতে চান।")
+
+    # --- ১-ক্লিক "ব্যাচ OMR খাতা মূল্যায়ন" প্যানেল (২০–৪০+ শিক্ষার্থী) ---
+    st.divider()
+    with st.expander("**OMR মূল্যায়ন**", expanded=False):
         with st.form("batch_omr_eval_form"):
             omr_exam_title = st.text_input(
                 "পরীক্ষার শিরোনাম",
@@ -5665,50 +5130,23 @@ with st.sidebar:
             st.session_state["pending_sidebar_prompt"] = (omr_prompt, omr_badge)
             st.rerun()
 
-    # ৬. হোয়াটসঅ্যাপ কন্টাক্টস
-    with st.expander("📱 হোয়াটসঅ্যাপ কন্টাক্টস", expanded=False):
-        saved_contacts = load_contacts()
-        if saved_contacts:
-            for cname, cphone in saved_contacts.items():
-                st.write(f"• **{cname}**: `+{cphone}`")
-        else:
-            st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
+    st.divider()
+    st.markdown('<div class="sr-sb-title">📱 হোয়াটসঅ্যাপ কন্টাক্টস</div>', unsafe_allow_html=True)
+    saved_contacts = load_contacts()
+    if saved_contacts:
+        for cname, cphone in saved_contacts.items():
+            st.write(f"• **{cname}**: `+{cphone}`")
+    else:
+        st.caption("এখনো কোনো নম্বর সেভ করা হয়নি।")
 
-    # ৭. এজেন্টের স্থায়ী মেমোরি
-    with st.expander("🧠 এজেন্টের স্থায়ী মেমোরি", expanded=False):
+    st.divider()
+    with st.expander("**🧠 এজেন্টের স্থায়ী মেমোরি**", expanded=False):
         for k, v in load_notes().items():
             st.markdown(f"**📌 {k}:** {v}")
 
-    # ৮. ভয়েস রিডার সেটিংস
-    with st.expander("🔊 ভয়েস রিডার সেটিংস", expanded=False):
-        voice_choice = st.selectbox(
-            "পড়ে শোনানোর কণ্ঠস্বর",
-            options=["bn-BD-NabanitaNeural", "bn-BD-PradeepNeural"],
-            format_func=lambda v: (
-                "নারী কণ্ঠ (নবনিতা)" if "Nabanita" in v else "পুরুষ কণ্ঠ (প্রদীপ)"
-            ),
-        )
-        st.session_state["selected_voice"] = voice_choice
-        st.caption("টিপস: 'যা লেখা হয়েছে তা পড়' বললেই কেবল পড়ে শোনাবে।")
-
-    # লোড করা বই/ফাইল থাকলে কেবল তখনই কমপ্যাক্ট ড্রপডাউনে দেখাবে
-    if active_docs:
-        with st.expander(f"📎 লোডকৃত বই ও ফাইল ({to_bn_num(len(active_docs))})", expanded=False):
-            for d_item in active_docs:
-                st.caption(f"✅ **{d_item['name']}** ({d_item['mode']})")
-                ch_list = d_item.get("chapters") or []
-                if ch_list:
-                    for c in ch_list:
-                        ct = f": {c['title']}" if c.get("title") else ""
-                        st.caption(
-                            f"• {c['label']}{ct} (পৃ. {c['start_page']}–{c['end_page']})"
-                        )
-            if st.button("🗑️ আপলোড তালিকা মুছুন", use_container_width=True):
-                st.session_state.uploaded_docs_list = []
-                st.rerun()
-
     latest_xlsx = st.session_state.get("latest_xlsx")
     if latest_xlsx and os.path.exists(latest_xlsx):
+        st.divider()
         xlsx_mime_sb = (
             "application/vnd.openxmlformats-officedocument"
             ".spreadsheetml.sheet"
@@ -5725,6 +5163,7 @@ with st.sidebar:
 
     latest_docx = st.session_state.get("latest_docx")
     if latest_docx and os.path.exists(latest_docx):
+        st.divider()
         docx_mime = (
             "application/vnd.openxmlformats-officedocument"
             ".wordprocessingml.document"
@@ -5739,10 +5178,28 @@ with st.sidebar:
                 use_container_width=True,
             )
 
+    st.divider()
+    if st.button("🔄 নতুন সেশন শুরু করুন", use_container_width=True):
+        st.session_state.messages = []
+        st.session_state.uploaded_docs_list = []
+        reset_keys = [
+            "chat",
+            "latest_image",
+            "latest_website",
+            "latest_xlsx",
+            "latest_docx",
+            "pending_sidebar_prompt",
+            "active_exam_papers",
+            "active_excel_sheets",
+        ]
+        for key in reset_keys:
+            st.session_state.pop(key, None)
+        st.rerun()
+
 # --- মূল চ্যাট ইন্টারফেস ---
 st.title("🤖 StudyRoom Agentic AI")
 st.caption(
-    "ভয়েস কমান্ড • ১-ক্লিক প্রশ্নপত্র (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
+    "ভয়েস কমান্ড • ১-ক্লিক বোর্ড প্রশ্নপত্র (.docx) • অধ্যায়ভিত্তিক PDF রিডার • "
     "Excel • WhatsApp"
 )
 
@@ -5855,7 +5312,7 @@ if submission:
             joined = "\n".join(f"• {x}" for x in newly_loaded)
             info_msg = (
                 f"📎 নিচের ফাইলগুলো লোড হয়েছে:\n{joined}\n\n"
-                "এখন বাম পাশের সাইডবারের **'📝 ১-ক্লিক প্রশ্নপত্র তৈরি'** ফরমে "
+                "এখন বাম পাশের সাইডবারের **'📝 ১-ক্লিক বোর্ড প্রশ্নপত্র তৈরি'** ফরমে "
                 "অধ্যায় ও প্রতিষ্ঠানের নাম দিয়ে বাটনে ক্লিক করুন, অথবা নিচে লিখে/বলে নির্দেশ দিন।"
             )
             st.session_state.messages.append(
