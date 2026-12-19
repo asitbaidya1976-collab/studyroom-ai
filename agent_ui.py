@@ -607,7 +607,7 @@ def _extract_toc_from_scanned_pdf(
     try:
         reader = PdfReader(io.BytesIO(raw_bytes))
         writer = PdfWriter()
-        scan_limit = min(10, total_pages)
+        scan_limit = min(14, total_pages)
         for idx in range(scan_limit):
             writer.add_page(reader.pages[idx])
         buf = io.BytesIO()
@@ -615,17 +615,19 @@ def _extract_toc_from_scanned_pdf(
         toc_bytes = buf.getvalue()
 
         prompt = (
-            "এই বইয়ের শুরুর পৃষ্ঠাগুলো থেকে সূচিপত্র (Table of Contents) খুঁজে বের করো। "
-            "প্রতিটি অধ্যায়ের ক্রম নম্বর (chapter_num: 1, 2, 3...), অধ্যায়ের শিরোনাম (title) "
-            "এবং PDF-এ অধ্যায়টি যে পৃষ্ঠা থেকে শুরু হয়েছে তার আনুমানিক পৃষ্ঠা নম্বর (start_page) "
+            f"এই PDF অংশে বইয়ের প্রথম ১ থেকে {scan_limit} নং PDF পৃষ্ঠা দেওয়া আছে। "
+            "১) প্রথমে দেখো বইয়ের প্রচ্ছদ, ভূমিকা ও সূচিপত্র বাদ দিয়ে 'প্রথম অধ্যায়' প্রকৃতপক্ষে কত নম্বর PDF পৃষ্ঠা থেকে শুরু হয়েছে "
+            "(যেমন সূচিপত্রে বইয়ের পৃষ্ঠা ১ লেখা থাকলেও PDF-এ সেটি ৯ বা ১০ নং পৃষ্ঠায় হতে পারে)। "
+            "২) প্রতিটি অধ্যায়ের ক্রম নম্বর (chapter_num: 1, 2, 3...), অধ্যায়ের শিরোনাম (title) "
+            "এবং PDF-এর প্রকৃত পৃষ্ঠা নম্বর (start_page = বইয়ের পৃষ্ঠা + অফসেট) "
             "নিচের JSON ফরম্যাটে রিটার্ন করো (অন্য কোনো লেখা লিখবে না): "
-            '[{"chapter_num": 1, "title": "অধ্যায়ের নাম", "start_page": 1}]'
+            '[{"chapter_num": 1, "title": "অধ্যায়ের নাম", "start_page": 9}]'
         )
         part = types.Part.from_bytes(
             data=toc_bytes, mime_type="application/pdf"
         )
-        res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+        res = _generate_content_with_fallback(
+            client,
             contents=[part, prompt],
             config=types.GenerateContentConfig(temperature=0.1),
         )
@@ -1104,7 +1106,14 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\s+([ািীুূৃেৈোৌংঃঁ্])", r"\1", t)
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
-    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো")
+    t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
+    # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
+    if "\\" in t or "$" in t:
+        for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
+            t = re.sub(rf"(?<!\\)(?<![A-Za-z]){g_sym}(?![A-Za-z])", rf"\\{g_sym}", t)
+    # অসম্পূর্ণ বা বিজোড় '$' চিহ্ন থাকলে তা পরিষ্কার করা যাতে ভাঙা সূত্র না দেখায়
+    if t.count("$") % 2 == 1 and "$$" not in t:
+        t = t.replace("$", "")
     # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
     t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
@@ -3083,6 +3092,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
     temp_diagrams = []
     answer_records = []
+    prev_stim_sig = ""
 
     for idx, q in enumerate(q_list, start=1):
         q_no = to_bn_num(idx)
@@ -3099,6 +3109,19 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         expl = q.get("explanation", "")
 
         answer_records.append((q_no, corr, expl))
+
+        # পরপর দুটি প্রশ্নে হুবহু একই উদ্দীপক (যেমন ২১ ও ২২ নং) থাকলে ২য় বার প্রিন্ট না করা
+        cur_stim_sig = (
+            (stim_text or "").strip()
+            + "|"
+            + (json.dumps(stim_table, ensure_ascii=False) if stim_table else "")
+        ).strip("|")
+        if cur_stim_sig and cur_stim_sig == prev_stim_sig:
+            stim_title = ""
+            stim_text = ""
+            stim_table = None
+        elif cur_stim_sig:
+            prev_stim_sig = cur_stim_sig
 
         if stim_title:
             pst = doc.add_paragraph()
@@ -3400,6 +3423,15 @@ def create_board_exam_paper(
     start_idx = len(state["questions"]) + 1
     normalized_batch = []
     incomplete_qs = []
+    english_only_qs = []
+    is_english_subject = any(
+        kw in (state["subject_name"] or "").lower()
+        for kw in ("english", "ইংরেজি", "grammar")
+    )
+    existing_q_norms = {
+        re.sub(r"\s+", "", (x.get("question_text") or "")).lower()
+        for x in state["questions"]
+    }
     for offset, item in enumerate(q_raw):
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
@@ -3408,7 +3440,26 @@ def create_board_exam_paper(
         is_fake_q = ("নিচের উদ্দীপকটি" in qt_check and "উত্তর দাও" in qt_check)
         if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
+        # বাংলা মাধ্যমের বিষয়ে পুরো প্রশ্ন ইংরেজিতে এলে তা শনাক্ত করা
+        if not is_english_subject and qt_check:
+            has_bn = bool(re.search(r"[\u0980-\u09FF]", qt_check))
+            en_letters = len(re.findall(r"[A-Za-z]", qt_check))
+            if not has_bn and en_letters >= 18:
+                english_only_qs.append(to_bn_num(q_serial))
+        # হুবহু একই প্রশ্ন পুনরাবৃত্তি এড়ানো
+        q_sig = re.sub(r"\s+", "", qt_check).lower()
+        if q_sig and q_sig in existing_q_norms:
+            continue
+        if q_sig:
+            existing_q_norms.add(q_sig)
         normalized_batch.append(norm_q)
+
+    if english_only_qs:
+        e_list = ", ".join(english_only_qs[:6])
+        return (
+            f"ত্রুটি: প্রশ্ন নং ({e_list}) ইংরেজিতে লেখা হয়েছে, কিন্তু বিষয়টি বাংলা মাধ্যমের ({state['subject_name']})। "
+            "সবগুলো প্রশ্ন ও অপশন অবশ্যই বিশুদ্ধ বাংলায় লিখে আবার `create_board_exam_paper` কল করো।"
+        )
 
     missing_stim_qs = []
     missing_diag_qs = []
@@ -3978,29 +4029,35 @@ def read_pdf_pages(
     if scanned_indices and raw_bytes:
         try:
             reader = PdfReader(io.BytesIO(raw_bytes))
-            writer = PdfWriter()
-            for p_num in scanned_indices:
-                writer.add_page(reader.pages[p_num - 1])
-            buf = io.BytesIO()
-            writer.write(buf)
-            sliced_bytes = buf.getvalue()
+            # একবারে ২৫ পৃষ্ঠা পাঠালে OCR ভেঙে যায়; তাই ৫ পৃষ্ঠা করে ছোট ব্যাচে নির্ভুল OCR করা
+            for c_start in range(0, len(scanned_indices), 5):
+                chunk_pages = scanned_indices[c_start : c_start + 5]
+                writer = PdfWriter()
+                for p_num in chunk_pages:
+                    writer.add_page(reader.pages[p_num - 1])
+                buf = io.BytesIO()
+                writer.write(buf)
+                sliced_bytes = buf.getvalue()
 
-            page_labels = ", ".join(str(x) for x in scanned_indices)
-            ocr_prompt = (
-                f"এই PDF অংশে মূল বইয়ের পৃষ্ঠা নম্বর ({page_labels}) রয়েছে। "
-                "প্রতিটি পৃষ্ঠার সব লেখা, শিরোনাম, সংখ্যা ও টেবিলের তথ্য "
-                "ক্রমানুসারে নির্ভুলভাবে টেক্সট আকারে বের করে দাও।"
-            )
-            ocr_out, _ = _vision_ocr_bytes(
-                sliced_bytes,
-                "application/pdf",
-                st.session_state.client,
-                ocr_prompt,
-            )
-            if ocr_out:
-                extracted_blocks.append(
-                    f"--- স্ক্যানড পৃষ্ঠা ({page_labels}) OCR ---\n{ocr_out}"
+                page_labels = ", ".join(str(x) for x in chunk_pages)
+                ocr_prompt = (
+                    f"এই PDF অংশে মূল বইয়ের পৃষ্ঠা নম্বর ({page_labels}) রয়েছে। "
+                    "প্রতিটি পৃষ্ঠার সব বাংলা লেখা, অধ্যায়ের শিরোনাম, সূত্র, সংখ্যা ও টেবিলের তথ্য "
+                    "একটিও না বানিয়ে হুবহু টেক্সট আকারে বের করে দাও।"
                 )
+                ocr_out, _ = _vision_ocr_bytes(
+                    sliced_bytes,
+                    "application/pdf",
+                    st.session_state.client,
+                    ocr_prompt,
+                )
+                if ocr_out:
+                    extracted_blocks.append(
+                        f"--- স্ক্যানড পৃষ্ঠা ({page_labels}) OCR ---\n{ocr_out}"
+                    )
+                    # পরবর্তী দ্রুত রিডের জন্য প্রথম পৃষ্ঠায় ক্যাশ রাখা
+                    if chunk_pages and (chunk_pages[0] - 1) < len(pages_list):
+                        pages_list[chunk_pages[0] - 1] = ocr_out
         except Exception as e:
             extracted_blocks.append(
                 f"[পৃষ্ঠা {scanned_indices} OCR ত্রুটি: {str(e)}]"
@@ -4643,6 +4700,7 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
+- বাংলা মাধ্যমের যেকোনো বিষয়ে (যেমন পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, গণিত, অর্থনীতি) **সব প্রশ্ন ও অপশন অবশ্যই ১০০% বাংলায়** লিখবে—কখনোই কোনো ব্যাচ ইংরেজিতে লিখবে না। গাণিতিক মানের সাথে অবশ্যই সঠিক একক (যেমন N, kg, m/s, m/s², Pa, J) উল্লেখ করবে এবং কেবল পঠিত অধ্যায় থেকেই প্রশ্ন বানাবে (অন্য অধ্যায়ের প্রশ্ন কখনোই মেশাবে না)।
 - কোনো Word (.docx) বা Excel (.xlsx) প্রশ্নপত্র বা ফাইল তৈরি হয়েছে বলে কখনোই মিথ্যা দাবি করবে না: প্রকৃতপক্ষে 'create_board_exam_paper' বা 'export_to_excel' টুল কল করে সফল হলে তবেই ফাইল তৈরির কথা বলবে, এবং ডাউনলোড বাটন দেখানোর কোনো সীমাবদ্ধতা নেই।
 - মডেল প্রশ্নপত্র বা টেস্ট পেপার Word (.docx) ফাইলে তৈরির নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
   ১) Word ফাইলে কখনোই <html>, <div>, <table>, <style> বা কোনো HTML ট্যাগ লিখবে না।
