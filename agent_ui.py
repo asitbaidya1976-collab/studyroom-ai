@@ -244,7 +244,7 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]  # gemini-2.5-* এখন 404 দিচ্ছে (বন্ধ/অনুপলব্ধ)
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
 load_dotenv()
 
 
@@ -266,8 +266,8 @@ def _generate_content_with_fallback(client, contents, config=None):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
-                    break  # পরের ব্যাকআপ মডেলে যাও
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
+                    break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
                 raise
     if last_err:
         raise last_err
@@ -1074,8 +1074,8 @@ def _set_section_columns(section, num_cols: int = 3, sep: bool = True, space_twi
 
 
 def _configure_compact_margins(section, margin_in: float = 0.45):
-    section.page_width = Inches(8.27)
-    section.page_height = Inches(11.69)
+    section.page_width = Inches(8.5)
+    section.page_height = Inches(11.0)
     section.top_margin = Inches(margin_in)
     section.bottom_margin = Inches(margin_in)
     section.left_margin = Inches(margin_in)
@@ -1091,8 +1091,6 @@ def _recover_latex_escapes(text: str) -> str:
     t = t.replace("\x08eta", "\\beta")
     t = re.sub(r"\t(imes|heta|riangle|ext|au)", r"\\t\1", t)
     t = re.sub(r"\r(ight|ho)", r"\\r\1", t)
-    # '\text$N$' / '\text$ N $' জাতীয় ভাঙা লেখা -> '\text{N}'
-    t = re.sub(r"\\text\s*\$([^$\n]*)\$", r"\\text{\1}", t)
     return t
 
 
@@ -1724,23 +1722,15 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
                 result.append((False, seg))
             continue
 
-        # '১০ \\text{ ms}^{-1}'-এর মতো '$' ছাড়া লেখা একক বাংলা অঙ্কের কারণে সাধারণ লেখা ধরা পড়ত;
-        # তাই আগে \\text{...}(^{...}) অংশগুলো আলাদা করে গণিত হিসেবে চিহ্নিত করা হয়
-        for sub in re.split(r"((?:\\text\{[^}]*\}(?:\^\{[^}]*\}|\^-?\d)?)+)", seg):
-            if not sub:
-                continue
-            if sub.startswith("\\text{"):
-                result.append((True, sub))
-                continue
-            pos = 0
-            for m in plain_math_re.finditer(sub):
-                if m.start() > pos:
-                    result.append((False, sub[pos : m.start()]))
-                math_cand = m.group(0).strip()
-                result.append((True, _plain_math_to_latex(math_cand)))
-                pos = m.end()
-            if pos < len(sub):
-                result.append((False, sub[pos:]))
+        pos = 0
+        for m in plain_math_re.finditer(seg):
+            if m.start() > pos:
+                result.append((False, seg[pos : m.start()]))
+            math_cand = m.group(0).strip()
+            result.append((True, _plain_math_to_latex(math_cand)))
+            pos = m.end()
+        if pos < len(seg):
+            result.append((False, seg[pos:]))
 
     return result
 
@@ -2197,7 +2187,7 @@ def _is_preset_relevant(dtype: str, subject_name: str, combined_text: str) -> bo
 
     bio_presets = (
         "mitochondria", "chloroplast", "nucleus", "plant_cell", "animal_cell",
-        "mitosis_metaphase", "mitosis_anaphase", "cell_cycle", "neuron", "stomata", "muscle_types",
+        "mitosis_metaphase", "mitosis_anaphase", "cell_cycle", "neuron", "stomata",
     )
 
     # জীববিজ্ঞানে কেবল জীববিজ্ঞানের প্রিসেট চিত্রই অনুমোদিত
@@ -2801,31 +2791,6 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_xlim(-2.0, 2.0)
             ax.set_ylim(-1.35, 1.55)
 
-        elif dtype == "muscle_types":
-            # কঙ্কাল/রেখ পেশি (A), হৃৎপেশি (B), অরেখ পেশি (C)
-            ax.add_patch(patches.Rectangle((-1.9, 1.25), 3.8, 0.8, facecolor="#FECACA", edgecolor="#7F1D1D", lw=1.3))
-            for xs in np.arange(-1.7, 1.85, 0.22):
-                ax.plot([xs, xs], [1.25, 2.05], color="#B91C1C", lw=0.6)
-            for xn in [-1.3, -0.4, 0.5, 1.4]:
-                ax.add_patch(patches.Ellipse((xn, 1.33), 0.22, 0.11, facecolor="#4C1D95"))
-            ax.add_patch(patches.Rectangle((-1.9, -0.35), 1.85, 0.7, facecolor="#FBCFE8", edgecolor="#831843", lw=1.3))
-            ax.add_patch(patches.Rectangle((0.05, -0.35), 1.85, 0.7, facecolor="#FBCFE8", edgecolor="#831843", lw=1.3))
-            ax.plot([0.9, 1.45], [0.35, 0.8], color="#831843", lw=5.5, solid_capstyle="round")
-            ax.plot([0.9, 1.45], [0.35, 0.8], color="#FBCFE8", lw=3.8, solid_capstyle="round")
-            for xs in list(np.arange(-1.75, -0.1, 0.22)) + list(np.arange(0.2, 1.85, 0.22)):
-                ax.plot([xs, xs], [-0.3, 0.3], color="#BE185D", lw=0.5)
-            ax.add_patch(patches.Rectangle((-0.05, -0.35), 0.1, 0.7, facecolor="#111827"))
-            for xn in [-1.0, 1.0]:
-                ax.add_patch(patches.Ellipse((xn, 0.0), 0.3, 0.2, facecolor="#4C1D95"))
-            for cx, cy in [(-1.15, -1.55), (0.05, -1.55), (1.2, -1.55), (-0.6, -2.15), (0.65, -2.15)]:
-                ax.add_patch(patches.Ellipse((cx, cy), 1.35, 0.46, facecolor="#BBF7D0", edgecolor="#166534", lw=1.1))
-                ax.add_patch(patches.Ellipse((cx, cy), 0.3, 0.17, facecolor="#4C1D95"))
-            ax.text(-2.4, 1.55, "A", fontsize=8.5, fontweight="bold", va="center")
-            ax.text(-2.4, 0.0, "B", fontsize=8.5, fontweight="bold", va="center")
-            ax.text(-2.4, -1.85, "C", fontsize=8.5, fontweight="bold", va="center")
-            ax.set_xlim(-2.7, 2.1)
-            ax.set_ylim(-2.6, 2.3)
-
         else:
             plt.close("all")
             return False
@@ -3012,98 +2977,6 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     }
 
 
-def _fix_table_grid(table, widths_in):
-    """টেবিলের gridCol, tblW ও প্রতিটি ঘরের প্রস্থ একই মাপে বসায়, যাতে fixed-layout টেবিল কলামের বাইরে উপচে না পড়ে।"""
-    tw = [max(200, int(round(w * 1440))) for w in widths_in]
-    tbl = table._tbl
-    for gc, w in zip(tbl.tblGrid.findall(qn("w:gridCol")), tw):
-        gc.set(qn("w:w"), str(w))
-    tblW = tbl.tblPr.find(qn("w:tblW"))
-    if tblW is None:
-        tblW = OxmlElement("w:tblW")
-        tbl.tblPr.insert(1, tblW)
-    tblW.set(qn("w:w"), str(sum(tw)))
-    tblW.set(qn("w:type"), "dxa")
-    for row in table.rows:
-        for c_i, cell in enumerate(row.cells):
-            if c_i < len(widths_in):
-                cell.width = Inches(widths_in[c_i])
-
-
-def _is_shufflable_q(q: dict) -> bool:
-    """অপশনের ক্রম বদলানো নিরাপদ কি না (বহুপদী, 'সবগুলো', সংখ্যাভিত্তিক অপশনে ক্রম অক্ষুণ্ণ থাকবে)।"""
-    if q.get("roman_statements"):
-        return False
-    opts = [str(o).strip() for o in (q.get("options") or [])]
-    if len(opts) != 4 or not all(opts):
-        return False
-    joined = " ".join(opts)
-    if re.search(r"সবগুলো|উপরের|কোনোটিই|কোনটিই নয়|None of|All of", joined):
-        return False
-    if re.search(r"(?:^|\s)(?:i|ii|iii|iv)(?:\s|,|$)", joined):
-        return False
-    if re.search(r"[কখগঘ]\s*ও\s*[কখগঘ]", joined):
-        return False
-    if all(re.fullmatch(r"[0-9০-৯\.\,\-\+\s/%°a-zA-Z=]{1,12}", o) for o in opts):
-        return False
-    return True
-
-
-def _balance_answer_positions(questions):
-    """সঠিক উত্তর (ক/খ/গ/ঘ) চারটি অপশনে মোটামুটি সমানভাবে ছড়িয়ে দেয় এবং ৩টির বেশি টানা একই উত্তর এড়ায়।
-    মূল তালিকা অপরিবর্তিত রেখে নতুন তালিকা ফেরত দেয়; একই প্রশ্নসেটে ফল সবসময় একই হয়।"""
-    import random
-    import zlib
-    letters = ["ক", "খ", "গ", "ঘ"]
-    qs = []
-    for q in questions:
-        nq = dict(q)
-        nq["options"] = list(q.get("options") or [])
-        qs.append(nq)
-    idxs = [i for i, q in enumerate(qs) if _is_shufflable_q(q)]
-    if len(idxs) < 4:
-        return qs
-    idx_set = set(idxs)
-    counts = {l: 0 for l in letters}
-    for i, q in enumerate(qs):
-        if i not in idx_set and q.get("correct_option") in counts:
-            counts[q["correct_option"]] += 1
-    seed = zlib.crc32("|".join(str(q.get("question_text", "")) for q in qs).encode("utf-8"))
-    rng = random.Random(seed)
-    assign = []
-    for _ in idxs:
-        m = min(counts.values())
-        pick = rng.choice([l for l in letters if counts[l] == m])
-        counts[pick] += 1
-        assign.append(pick)
-
-    def _max_run(seq):
-        best = run = 1
-        for a, b in zip(seq, seq[1:]):
-            run = run + 1 if a == b else 1
-            best = max(best, run)
-        return best
-
-    for _try in range(80):
-        rng.shuffle(assign)
-        seq, k = [], 0
-        for i, q in enumerate(qs):
-            if i in idx_set:
-                seq.append(assign[k])
-                k += 1
-            else:
-                seq.append(q.get("correct_option"))
-        if _max_run(seq) <= 2:
-            break
-    for i, tgt_letter in zip(idxs, assign):
-        q = qs[i]
-        cur_letter = q.get("correct_option") if q.get("correct_option") in letters else "ক"
-        c, t = letters.index(cur_letter), letters.index(tgt_letter)
-        q["options"][c], q["options"][t] = q["options"][t], q["options"][c]
-        q["correct_option"] = tgt_letter
-    return qs
-
-
 def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     """সঞ্চিত সব প্রশ্ন থেকে সম্পূর্ণ Word (.docx) প্রশ্নপত্র রেন্ডার করে।"""
     school_name = _fix_bangla_glitches(state["school_name"])
@@ -3114,29 +2987,28 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     num_cols = state["columns"]
     include_omr_footer = state["include_omr_footer"]
     include_answer_key = state["include_answer_key"]
-    q_list = _balance_answer_positions(state["questions"])
+    q_list = state["questions"]
 
-    page_w_in = 8.27
+    page_w_in = 8.5
     margin_in = 0.42 if num_cols > 1 else 0.45
     usable_w_in = page_w_in - (2.0 * margin_in)
     col_gap_in = (200.0 / 1440.0) if num_cols > 1 else 0.0
     single_col_w_in = (usable_w_in - ((num_cols - 1) * col_gap_in)) / max(1, num_cols)
-    fit_w = single_col_w_in - 0.05  # কলামের ভেতরে নিরাপদে বসার প্রস্থ
 
     if num_cols == 1:
         body_pt = 11.0
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(2.6)
     elif num_cols == 2:
         body_pt = 10.5
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(2.05)
     else:
         body_pt = 9.5
-        half_opt_w = Inches(fit_w / 2.0)
-        stim_tbl_total_w = fit_w
+        half_opt_w = Inches(single_col_w_in / 2.0)
+        stim_tbl_total_w = single_col_w_in
         img_w = Inches(1.6)
 
     doc = Document()
@@ -3155,9 +3027,10 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     hdr_tbl = doc.add_table(rows=2, cols=3)
     hdr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borderless(hdr_tbl)
-    _hdr_ws = [usable_w_in * 0.27 - 0.01, usable_w_in * 0.46 - 0.01, usable_w_in * 0.27 - 0.01]
-    hdr_tbl.autofit = False
-    _fix_table_grid(hdr_tbl, _hdr_ws)
+    col_widths = [Inches(2.1), Inches(3.4), Inches(2.1)]
+    for row in hdr_tbl.rows:
+        for idx, w in enumerate(col_widths):
+            row.cells[idx].width = w
 
     p_time = hdr_tbl.cell(0, 0).paragraphs[0]
     p_time.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -3184,9 +3057,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     notice_tbl = doc.add_table(rows=1, cols=1)
     notice_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     ncell = notice_tbl.cell(0, 0)
-    ncell.width = Inches(usable_w_in - 0.03)
-    notice_tbl.autofit = False
-    _fix_table_grid(notice_tbl, [usable_w_in - 0.03])
+    ncell.width = Inches(7.6)
     _set_cell_borders(ncell, color="222222", sz="6")
     _set_cell_shading(ncell, "F8FAFC")
     np = ncell.paragraphs[0]
@@ -3277,7 +3148,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                     cp.paragraph_format.line_spacing = 1.0
                     val_str = str(row_vals[c_i]) if c_i < len(row_vals) else ""
                     _add_styled_run(cp, val_str, size_pt=body_pt - 0.5, bold=(r_i == 0))
-            _fix_table_grid(st_tbl, [stim_tbl_total_w / max(1, c_cnt)] * c_cnt)
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
@@ -3321,21 +3191,13 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             )
 
         opt_labels = ["ক", "খ", "গ", "ঘ"]
-        opt_vals = [str(v) for v in opt_vals]
-        long_cut = 44 if num_cols == 1 else (24 if num_cols == 2 else 14)
-        vertical = max((len(v) for v in opt_vals), default=0) > long_cut
-        if vertical:
-            opt_tbl = doc.add_table(rows=4, cols=1)
-            grid_map = [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 0, 3)]
-            opt_col_ws = [fit_w]
-        else:
-            opt_tbl = doc.add_table(rows=2, cols=2)
-            grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
-            opt_col_ws = [fit_w / 2.0, fit_w / 2.0]
+        opt_tbl = doc.add_table(rows=2, cols=2)
         opt_tbl.autofit = False
         _set_table_borderless(opt_tbl)
+        grid_map = [(0, 0, 0), (0, 1, 1), (1, 0, 2), (1, 1, 3)]
         for r_i, c_i, o_idx in grid_map:
             cell = opt_tbl.cell(r_i, c_i)
+            cell.width = half_opt_w
             op = cell.paragraphs[0]
             op.paragraph_format.line_spacing = 1.0
             op.paragraph_format.space_before = Pt(0)
@@ -3343,15 +3205,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             _add_styled_run(op, f"({opt_labels[o_idx]}) ", size_pt=body_pt, bold=True)
             val_txt = opt_vals[o_idx] if o_idx < len(opt_vals) else ""
             _add_styled_run(op, val_txt, size_pt=body_pt)
-        _fix_table_grid(opt_tbl, opt_col_ws)
-        # প্রশ্ন ও অপশন একই কলামে একসঙ্গে রাখা (অপশন ভেঙে পরের কলামে না যাওয়ার জন্য)
-        for _ri, _row in enumerate(opt_tbl.rows):
-            _trPr = _row._tr.get_or_add_trPr()
-            _trPr.append(OxmlElement("w:cantSplit"))
-            if _ri < len(opt_tbl.rows) - 1:
-                for _c in _row.cells:
-                    for _pp in _c.paragraphs:
-                        _pp.paragraph_format.keep_with_next = True
 
     # --- ৩. নিচের OMR বৃত্ত সারি ---
     if include_omr_footer:
@@ -3363,27 +3216,24 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             p_omr_sp = doc.add_paragraph()
             p_omr_sp.paragraph_format.space_before = Pt(6)
 
-        omr_cols = 5
+        omr_cols = 10
         omr_rows = math.ceil(len(q_list) / omr_cols)
-        omr_total_w = usable_w_in - 0.05
         omr_tbl = doc.add_table(rows=omr_rows, cols=omr_cols)
         omr_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        omr_tbl.autofit = False
+        cell_w = Inches(7.6 / omr_cols)
         for r_i in range(omr_rows):
             for c_i in range(omr_cols):
                 q_idx = r_i * omr_cols + c_i
                 cell = omr_tbl.cell(r_i, c_i)
+                cell.width = cell_w
                 _set_cell_borders(cell, color="444444", sz="4")
                 p = cell.paragraphs[0]
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 p.paragraph_format.line_spacing = 1.0
-                p.paragraph_format.space_before = Pt(1)
-                p.paragraph_format.space_after = Pt(1)
                 if q_idx < len(q_list):
                     bn_i = to_bn_num(q_idx + 1)
-                    _add_styled_run(p, f"{bn_i} ", size_pt=7.5, bold=True)
-                    _add_styled_run(p, "○ক ○খ ○গ ○ঘ", size_pt=7.5)
-        _fix_table_grid(omr_tbl, [omr_total_w / omr_cols] * omr_cols)
+                    _add_styled_run(p, f"{bn_i} ", size_pt=7.2, bold=True)
+                    _add_styled_run(p, "ক খ গ ঘ", size_pt=6.8)
 
     # --- ৪. উত্তরমালা (Answer Key) ---
     if include_answer_key and answer_records:
@@ -3399,9 +3249,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         ans_rows = math.ceil(len(answer_records) / ans_cols)
         ans_tbl = doc.add_table(rows=ans_rows, cols=ans_cols)
         ans_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        aw_in = (8.27 - 1.0 - 0.05) / ans_cols
-        aw = Inches(aw_in)
-        ans_tbl.autofit = False
+        aw = Inches(7.5 / ans_cols)
         for r_i in range(ans_rows):
             for c_i in range(ans_cols):
                 idx = r_i * ans_cols + c_i
@@ -3413,7 +3261,6 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                 if idx < len(answer_records):
                     qn_s, co_s, _ = answer_records[idx]
                     _add_styled_run(p, f"{qn_s}. ({co_s})", size_pt=9.5, bold=True)
-        _fix_table_grid(ans_tbl, [aw_in] * ans_cols)
 
     doc.save(clean_name)
     for tmp_f in temp_diagrams:
@@ -3423,104 +3270,73 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     return len(q_list)
 
 
-_BIO_DIAGRAM_BANK = [
-    {"dtype": "mitochondria", "kw": ("মাইটোকন্ড্রিয়া", "ক্রিস্টি", "শক্তিঘর", "অক্সিজোম"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["ক্রিস্টি", "ম্যাট্রিক্স", "স্ট্রোমা", "গ্রানা"]},
-        {"q": "চিত্রে 'C' চিহ্নিত অংশটির নাম কী?", "opts": ["ম্যাট্রিক্স", "ক্রিস্টি", "থাইলাকয়েড", "স্ট্রোমা"]}]},
-    {"dtype": "chloroplast", "kw": ("ক্লোরোপ্লাস্ট", "গ্রানা", "স্ট্রোমা", "প্লাস্টিড", "থাইলাকয়েড"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["গ্রানা", "ক্রিস্টি", "ম্যাট্রিক্স", "স্ট্রোমা"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অংশটির নাম কী?", "opts": ["স্ট্রোমা", "গ্রানা", "ক্রিস্টি", "ম্যাট্রিক্স"]}]},
-    {"dtype": "nucleus", "kw": ("নিউক্লিয়াস", "নিউক্লিওলাস", "ক্রোমাটিন", "নিউক্লীয়"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["নিউক্লিওলাস", "ক্রোমাটিন তন্তু", "নিউক্লিওপ্লাজম", "নিউক্লীয় ঝিল্লি"]},
-        {"q": "চিত্রে 'C' চিহ্নিত অংশটির নাম কী?", "opts": ["ক্রোমাটিন তন্তু", "নিউক্লিওলাস", "নিউক্লিওপ্লাজম", "নিউক্লীয় ঝিল্লি"]}]},
-    {"dtype": "plant_cell", "kw": ("কোষপ্রাচীর", "কোষগহ্বর", "উদ্ভিদ কোষ", "উদ্ভিদকোষ", "ভ্যাকুওল"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["কোষগহ্বর", "সেন্ট্রিওল", "গলজি বস্তু", "লাইসোজোম"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অঙ্গাণুটির নাম কী?", "opts": ["ক্লোরোপ্লাস্ট", "মাইটোকন্ড্রিয়া", "লিউকোপ্লাস্ট", "রাইবোসোম"]}]},
-    {"dtype": "animal_cell", "kw": ("প্রাণিকোষ", "প্রাণীকোষ", "সেন্ট্রিওল", "লাইসোজোম", "প্রাণী কোষ"), "qs": [
-        {"q": "চিত্রে 'C' চিহ্নিত অঙ্গাণুর প্রধান কাজ কোনটি?", "opts": ["কোষ বিভাজনে স্পিন্ডল তন্তু সৃষ্টি", "প্রোটিন সংশ্লেষণ", "ATP উৎপাদন", "সালোকসংশ্লেষণের মাধ্যমে খাদ্য প্রস্তুত"]},
-        {"q": "চিত্রে 'D' চিহ্নিত অঙ্গাণুটির নাম কী?", "opts": ["মাইটোকন্ড্রিয়া", "লাইসোজোম", "গলজি বস্তু", "রাইবোসোম"]}]},
-    {"dtype": "neuron", "kw": ("নিউরন", "অ্যাক্সন", "ডেনড্রাইট", "স্নায়ু", "সিন্যাপ্স", "মায়েলিন"), "qs": [
-        {"q": "চিত্রে 'D' চিহ্নিত অংশটির নাম কী?", "opts": ["মায়েলিন সিথ", "ডেনড্রাইট", "অ্যাক্সন", "কোষদেহ"]},
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["ডেনড্রাইট", "অ্যাক্সন", "মায়েলিন সিথ", "সিন্যাপ্স"]}]},
-    {"dtype": "stomata", "kw": ("পত্ররন্ধ্র", "রক্ষীকোষ", "স্টোমা"), "qs": [
-        {"q": "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?", "opts": ["পত্ররন্ধ্র", "রক্ষীকোষ", "অধিচর্ম", "কিউটিকল"]},
-        {"q": "চিত্রে 'A' চিহ্নিত কোষটির নাম কী?", "opts": ["রক্ষীকোষ", "প্যারেনকাইমা কোষ", "কোলেনকাইমা কোষ", "জাইলেম ভেসেল"]}]},
-    {"dtype": "muscle_types", "kw": ("পেশি", "হৃৎপেশি", "ইন্টারক্যালেটেড", "কঙ্কাল"), "qs": [
-        {"q": "চিত্রে কোন টিস্যুতে ইন্টারক্যালেটেড ডিস্ক দেখা যায়?", "opts": ["B", "A", "C", "A ও C"]},
-        {"q": "চিত্রে 'A' চিহ্নিত পেশি টিস্যুটির বৈশিষ্ট্য কোনটি?", "opts": ["একাধিক নিউক্লিয়াসযুক্ত ও ঐচ্ছিক", "একটি নিউক্লিয়াসযুক্ত ও অনৈচ্ছিক", "শাখাযুক্ত ও ইন্টারক্যালেটেড ডিস্কযুক্ত", "মাকু আকৃতির ও অনৈচ্ছিক"]},
-        {"q": "চিত্রে 'C' চিহ্নিত পেশি টিস্যুটির বৈশিষ্ট্য কোনটি?", "opts": ["মাকু আকৃতির ও অনৈচ্ছিক", "একাধিক নিউক্লিয়াসযুক্ত ও ঐচ্ছিক", "শাখাযুক্ত ও ইন্টারক্যালেটেড ডিস্কযুক্ত", "রেখাযুক্ত ও ঐচ্ছিক"]}]},
-    {"dtype": "cell_cycle", "kw": ("কোষচক্র", "ইন্টারফেজ", "কোষ চক্র"), "qs": [
-        {"q": "চিত্রে 'S' দশায় প্রধানত কী ঘটে?", "opts": ["DNA-এর প্রতিলিপি তৈরি হয়", "কোষপ্রাচীর তৈরি হয়", "সাইটোকাইনেসিস সম্পন্ন হয়", "ক্রোমোজোম বিষুবীয় তলে সজ্জিত হয়"]}]},
-]
-
-
-def _inject_bio_diagram_questions(existing_qs, batch_qs, subject_name):
-    """জীববিজ্ঞান প্রশ্নপত্রে চিত্রভিত্তিক প্রশ্ন না থাকলে, ব্যাচের প্রাসঙ্গিক প্রশ্নকে (কীওয়ার্ড মিলিয়ে)
-    নির্ভুল লেবেলসহ প্রিসেট-চিত্রের প্রশ্ন দিয়ে প্রতিস্থাপন করে। (প্রশ্নসংখ্যা অপরিবর্তিত থাকে)।
-    ফেরত: (নতুন ব্যাচ, প্রতিস্থাপিত সংখ্যা)"""
-    subj = unicodedata.normalize("NFC", subject_name or "").lower()
-    if not any(k in subj for k in ("জীববিজ্ঞান", "biology")):
-        return batch_qs, 0
-
-    def _has_diag(q):
-        return bool(str(q.get("diagram_type") or "").strip() or str(q.get("stimulus_diagram_code") or "").strip())
-
-    allq = list(existing_qs) + list(batch_qs)
-    total = len(allq)
-    target = 3 if total >= 20 else (2 if total >= 8 else 1)
-    need = target - sum(1 for q in allq if _has_diag(q))
-    if need <= 0:
-        return batch_qs, 0
-
-    used = {str(q.get("diagram_type") or "").strip().lower() for q in allq if _has_diag(q)}
-    out = list(batch_qs)
-    stim_idx = {
-        i for i, q in enumerate(out)
-        if q.get("stimulus_title") or q.get("stimulus_text") or q.get("stimulus_table") or _has_diag(q)
-    }
-    protected = stim_idx | {i + 1 for i in stim_idx}
-
-    cands = []
-    for entry in _BIO_DIAGRAM_BANK:
-        if entry["dtype"] in used:
-            continue
-        for i, q in enumerate(out):
-            if i in protected or q.get("roman_statements"):
-                continue
-            txt = unicodedata.normalize("NFC", str(q.get('question_text', '')))
-            hits = sum(1 for k in entry["kw"] if k in txt)
-            if hits:
-                cands.append((hits, entry, i))
-    cands.sort(key=lambda t: -t[0])
-
-    done_idx, done_dt, replaced = set(), set(), 0
-    for hits, entry, i in cands:
-        if replaced >= need:
-            break
-        if i in done_idx or entry["dtype"] in done_dt:
-            continue
-        pick = entry["qs"][(len(existing_qs) + i) % len(entry["qs"])]
-        out[i] = {
-            "q_no": out[i].get("q_no", ""),
-            "stimulus_title": "",
-            "stimulus_text": "",
-            "stimulus_table": None,
-            "stimulus_diagram_code": "",
-            "diagram_type": entry["dtype"],
-            "question_text": pick["q"],
-            "roman_statements": [],
-            "roman_prompt": "",
-            "options": list(pick["opts"]),
-            "correct_option": "ক",
-            "explanation": "",
-        }
-        done_idx.add(i)
-        done_dt.add(entry["dtype"])
-        replaced += 1
-    return out, replaced
-
-
 # --- এজেন্টের ২০টি কাস্টম টুল ---
+
+def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) -> int:
+    """Word ফাইল সেভ করার আগে প্রতিটি প্রশ্নের ৪টি অপশন ও সঠিক উত্তর (correct_option)
+    পঠিত অধ্যায়ের টেক্সট এবং পাঠ্যবইয়ের তথ্যের সাথে মিলিয়ে (temperature=0.0) যাচাই ও সংশোধন করে।
+    """
+    if not questions_batch or "client" not in st.session_state:
+        return 0
+
+    chapter_ctx = (st.session_state.get("last_read_chapter_text") or "")[:14000]
+    compact_qs = []
+    for i, q in enumerate(questions_batch):
+        opts = q.get("options") or ["", "", "", ""]
+        compact_qs.append({
+            "idx": i,
+            "stimulus": (q.get("stimulus_text") or "")[:300],
+            "q": q.get("question_text") or "",
+            "romans": q.get("roman_statements") or [],
+            "ক": opts[0] if len(opts) > 0 else "",
+            "খ": opts[1] if len(opts) > 1 else "",
+            "গ": opts[2] if len(opts) > 2 else "",
+            "ঘ": opts[3] if len(opts) > 3 else "",
+            "given": q.get("correct_option") or "ক",
+        })
+
+    audit_prompt = (
+        f"তুমি একজন অভিজ্ঞ বোর্ড পরীক্ষক ({subject_name})। নিচে দেওয়া প্রতিটি বহুনির্বাচনি প্রশ্নের "
+        "সঠিক উত্তর (ক, খ, গ অথবা ঘ) অত্যন্ত সতর্কতার সাথে যাচাই করো। "
+        "যদি নিচে পঠিত অধ্যায়ের টেক্সট দেওয়া থাকে, তবে সেই টেক্সটকেই চূড়ান্ত প্রমাণ হিসেবে ধরবে। "
+        "বহুপদী (i, ii, iii) প্রশ্নের ক্ষেত্রে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করে তবেই সঠিক অপশন বাছাই করবে।\n\n"
+    )
+    if chapter_ctx:
+        audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
+    audit_prompt += (
+        "=== যাচাইয়ের জন্য প্রশ্ন তালিকা ===\n"
+        + json.dumps(compact_qs, ensure_ascii=False)
+        + "\n\nশুধুমাত্র একটি JSON অবজেক্ট রিটার্ন করো যেখানে key হলো প্রশ্নের `idx` (স্ট্রিং) এবং value হলো "
+        'সঠিক অপশন (\'ক\', \'খ\', \'গ\' বা \'ঘ\')। উদাহরণ: {"0": "খ", "1": "ক"}'
+    )
+
+    fixed_count = 0
+    try:
+        res = _generate_content_with_fallback(
+            st.session_state.client,
+            contents=audit_prompt,
+            config=types.GenerateContentConfig(temperature=0.0),
+        )
+        raw = (res.text or "").strip()
+        jm = re.search(r"\{.*\}", raw, re.DOTALL)
+        if jm:
+            verified_map = json.loads(jm.group(0))
+            en_to_bn = {"A": "ক", "a": "ক", "B": "খ", "b": "খ", "C": "গ", "c": "গ", "D": "ঘ", "d": "ঘ"}
+            for k_str, ans_val in verified_map.items():
+                try:
+                    idx_int = int(k_str)
+                except Exception:
+                    continue
+                if 0 <= idx_int < len(questions_batch):
+                    clean_ans = en_to_bn.get(str(ans_val).strip().strip("()."), str(ans_val).strip().strip("()."))
+                    if clean_ans in ("ক", "খ", "গ", "ঘ"):
+                        if questions_batch[idx_int].get("correct_option") != clean_ans:
+                            questions_batch[idx_int]["correct_option"] = clean_ans
+                            fixed_count += 1
+    except Exception:
+        pass
+    return fixed_count
+
 
 def create_board_exam_paper(
     filename: str,
@@ -3589,28 +3405,20 @@ def create_board_exam_paper(
         norm_q = _normalize_question_dict(item, q_serial)
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
         qt_check = norm_q["question_text"]
-        # NFC-এ 'ড়' = ড + ় (দুটি কোড-পয়েন্ট), তাই [ড়ড়] দিয়ে 'পড়ে' মেলে না; এখানে উভয় রূপ ধরা হয়েছে।
-        # question_text 'নিচের উদ্দীপকটি পড়ে…' দিয়ে শুরু হলেই (পরে উদ্দীপকের লেখা থাকলেও) অসম্পূর্ণ ধরা হবে।
-        is_fake_q = bool(re.match(r"^নিচের\s+উদ্দীপকটি\s+প(?:\u09DC|\u09A1\u09BC)ে", qt_check))
+        is_fake_q = ("নিচের উদ্দীপকটি" in qt_check and "উত্তর দাও" in qt_check)
         if not qt_check or is_fake_q or not opts_ok:
             incomplete_qs.append(to_bn_num(q_serial))
         normalized_batch.append(norm_q)
 
     missing_stim_qs = []
     missing_diag_qs = []
-    seen_stim = any(
-        bool(x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code") or x.get("diagram_type"))
-        for x in state["questions"][-4:]
-    )
     for offset, norm_q in enumerate(normalized_batch):
         q_serial = start_idx + offset
         qt = norm_q["question_text"]
         stx = norm_q["stimulus_text"]
         has_diag_spec = bool(norm_q["stimulus_diagram_code"] or norm_q.get("diagram_type"))
         has_stim = bool(stx or norm_q["stimulus_table"] or has_diag_spec)
-        if has_stim:
-            seen_stim = True
-        if ("উদ্দীপক" in qt) and not has_stim and not seen_stim:
+        if ("উদ্দীপক" in qt) and not has_stim and offset == 0:
             missing_stim_qs.append(to_bn_num(q_serial))
         if any(w in (qt + " " + stx) for w in ("তীরচিত্র", "ভেনচিত্র", "লেখচিত্র", "চিত্রে", "চিত্রটি")) and not has_diag_spec:
             missing_diag_qs.append(to_bn_num(q_serial))
@@ -3654,21 +3462,17 @@ def create_board_exam_paper(
             "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
 
-    normalized_batch, auto_diag_added = _inject_bio_diagram_questions(
-        state["questions"], normalized_batch, state["subject_name"]
-    )
+    # স্বয়ংক্রিয় উত্তরমালা যাচাই ও সংশোধন (Auto Answer-Key Auditor)
+    fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
+    if fixed_ans_cnt > 0:
+        log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(fixed_ans_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
+
     state["questions"].extend(normalized_batch)
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
     # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
     diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
-
-    roman_count = sum(1 for x in state["questions"] if x.get("roman_statements"))
-    stim_count = sum(
-        1 for x in state["questions"]
-        if x.get("stimulus_text") or x.get("stimulus_table") or x.get("stimulus_diagram_code")
-    )
 
     total_now = _render_board_docx_from_state(clean_name, state)
 
@@ -3683,9 +3487,7 @@ def create_board_exam_paper(
     return (
         f"'{clean_name}' ফাইলে {to_bn_num(len(normalized_batch))}টি প্রশ্ন {action_word} "
         f"{to_bn_num(total_now)}টি প্রশ্ন সম্পন্ন হয়েছে ({to_bn_num(num_cols)} কলাম, "
-        f"চিত্র: {to_bn_num(diag_count)}টি, বহুপদী: {to_bn_num(roman_count)}টি, "
-        f"উদ্দীপকসহ প্রশ্নগুচ্ছ: {to_bn_num(stim_count)}টি, OMR ও উত্তরমালাসহ)।{diag_warning_note}"
-        + (f" (স্বয়ংক্রিয়ভাবে {to_bn_num(auto_diag_added)}টি চিত্রভিত্তিক প্রশ্ন যুক্ত হয়েছে)" if auto_diag_added else "")
+        f"চিত্র: {to_bn_num(diag_count)}টি, OMR ও উত্তরমালাসহ)।{diag_warning_note}"
     )
 
 
@@ -4131,7 +3933,10 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 f"\n\n[নোট: অধ্যায়টি বড় হওয়ায় প্রথমে পৃষ্ঠা {s_page}–{s_page + 24} "
                 f"পড়া হয়েছে। বাকি অংশের জন্য read_pdf_pages({s_page + 25}, {e_page}) চালাও।]"
             )
-        return f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}"
+        final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}"
+        st.session_state["last_read_chapter_text"] = final_ch_out[:22000]
+        st.session_state["last_read_chapter_label"] = full_header
+        return final_ch_out
 
     return search_pdf_topic(keyword=query_clean, filename=filename)
 
@@ -4216,7 +4021,9 @@ def read_pdf_pages(
         f"ফাইল: {doc_name} | মোট পৃষ্ঠা: {total} | "
         f"পঠিত অংশ: পৃষ্ঠা {s_page} থেকে {e_page}\n\n"
     )
-    return (header + "\n\n".join(extracted_blocks))[:22000]
+    full_result = (header + "\n\n".join(extracted_blocks))[:22000]
+    st.session_state["last_read_chapter_text"] = full_result
+    return full_result
 
 
 def search_pdf_topic(keyword: str, filename: str = "") -> str:
@@ -4845,13 +4652,14 @@ agent_instruction = """
      - "question_text": "প্রশ্নের সম্পূর্ণ মূল বাক্যটি এখানে লিখবে (কখনোই ফাঁকা রাখবে না)"
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
+     - "source_quote": "পঠিত অধ্যায়ের ঠিক কোন বাক্য বা তথ্য থেকে প্রশ্নটি করা হয়েছে (সংক্ষেপে; এটি শুধু যাচাইয়ের জন্য, Word ফাইলে ছাপা হবে না)"
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
-  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **কমপক্ষে ৩টি** দেবে; ব্যবহারকারী নির্দিষ্ট বা সর্বনিম্ন সংখ্যা (যেমন \"কমপক্ষে ৫টি\") বলে দিলে সেটাই চূড়ান্ত—তার চেয়ে কম দেবে না। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
+  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **সর্বোচ্চ ৩ থেকে ৫টি** দেবে—এর বেশি নয়। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
   ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
-     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (ব্যবহারকারী বেশি চাইলে তা-ই মানবে; যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
+     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
      - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
@@ -4859,9 +4667,7 @@ agent_instruction = """
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
-       * জীববিজ্ঞান: `"mitochondria"`, `"chloroplast"`, `"nucleus"`, `"plant_cell"`, `"animal_cell"`, `"mitosis_metaphase"`, `"mitosis_anaphase"`, `"cell_cycle"`, `"neuron"`, `"stomata"`, `"muscle_types"` (কঙ্কাল-হৃৎ-অরেখ পেশি)
-      - জীববিজ্ঞানের প্রিসেট চিত্রে A/B/C/D চিহ্নের অর্থ নিচের মতো; চিত্রভিত্তিক প্রশ্ন বানালে অবশ্যই এই মিল রাখবে: mitochondria: A=বহিঃপর্দা, B=ক্রিস্টি, C=ম্যাট্রিক্স, D=অক্সিজোম | chloroplast: A=দ্বিস্তর ঝিল্লি, B=গ্রানা, C=স্ট্রোমা ল্যামেলা, D=স্ট্রোমা | nucleus: A=নিউক্লীয় ঝিল্লি, B=নিউক্লিওলাস, C=ক্রোমাটিন তন্তু, D=নিউক্লিওপ্লাজম | plant_cell: A=কোষপ্রাচীর, B=কোষগহ্বর, C=নিউক্লিয়াস, D=ক্লোরোপ্লাস্ট | animal_cell: A=কোষঝিল্লি, B=নিউক্লিয়াস, C=সেন্ট্রিওল, D=মাইটোকন্ড্রিয়া | neuron: A=কোষদেহ, B=ডেনড্রাইট, C=অ্যাক্সন, D=মায়েলিন সিথ | stomata: A=রক্ষীকোষ, B=পত্ররন্ধ্র, C=ক্লোরোপ্লাস্ট | muscle_types: A=কঙ্কাল (রেখ) পেশি, B=হৃৎপেশি, C=অরেখ পেশি।
-      - জীববিজ্ঞান প্রশ্নপত্রে (বিশেষত কোষ ও টিস্যু অধ্যায়ে) অবশ্যই কমপক্ষে ২টি (২০+ প্রশ্নে ৩টি) চিত্রভিত্তিক প্রশ্ন দেবে, যেমন "চিত্রে 'B' চিহ্নিত অংশটির নাম কী?"। এসব প্রশ্নে 'diagram_type' দিতে ভুলবে না। না দিলে সিস্টেম নিজে থেকে প্রাসঙ্গিক প্রিসেট চিত্রের প্রশ্ন বসিয়ে দেবে।
+       * জীববিজ্ঞান: `"mitochondria"`, `"chloroplast"`, `"nucleus"`, `"plant_cell"`, `"animal_cell"`, `"mitosis_metaphase"`, `"mitosis_anaphase"`, `"cell_cycle"`, `"neuron"`, `"stomata"`
      - বিশেষ কোনো কাস্টম চিত্র লাগলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দিতে পারো।
      - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
      - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
@@ -4874,10 +4680,6 @@ agent_instruction = """
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
-- এককসহ রাশি (যেমন ২০ m/s², ১০ N, ৫০০ g, ৩৬ km/h) লিখতে সরল ইউনিকোড ব্যবহার করবে (m/s, m/s², kg, N, J, W, °C)। '\\text{...}' কখনোই '$' ছাড়া লিখবে না; LaTeX দরকার হলে পুরো রাশি '$20\\text{ m/s}^{2}$' আকারে '$'-এর ভেতরে দেবে।
-- 'question_text'-এ কখনোই উদ্দীপকের লেখা বা 'নিচের উদ্দীপকটি পড়ে…' লিখবে না; ওগুলো কেবল 'stimulus_title' ও 'stimulus_text'-এ যাবে। উদ্দীপকের প্রতিটি প্রশ্নে 'question_text'-এ আসল প্রশ্নবাক্য (যেমন \"বস্তুটির ত্বরণ কত?\") অবশ্যই থাকবে।
-- গাণিতিক প্রশ্নে সমাধানের জন্য প্রয়োজনীয় সব রাশি (ভর, বল, সময়, বেগ ইত্যাদি) প্রশ্নেই দেবে। 'correct_option' দেওয়ার আগে উত্তর ধাপে ধাপে নিজে কষে নেবে এবং কষা মানটি যে অপশনে আছে ঠিক সেটিই দেবে। একাধিক অপশন সঠিক হতে পারে—এমন প্রশ্ন বা অপশন রাখবে না।
-- পদার্থবিজ্ঞানের গতি অধ্যায়ে বেগ-সময় বা সরণ-সময় লেখচিত্র থাকলে সংশ্লিষ্ট প্রিসেট ('vt_graph' / 'st_graph') ব্যবহার করে চিত্রভিত্তিক প্রশ্ন দেবে।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
@@ -4929,50 +4731,21 @@ def _create_agent_chat(model_name: str, history=None):
     return st.session_state.client.chats.create(**kwargs)
 
 
-def _sanitize_history(history):
-    """মডেল বদলানোর সময় function_call/function_response/thought-signature বাদ দিয়ে শুধু টেক্সট অংশ রাখে (400 INVALID_ARGUMENT এড়াতে)।"""
-    if not history:
-        return None
-    clean = []
-    for content in history:
-        try:
-            parts = []
-            for part in (getattr(content, "parts", None) or []):
-                txt = getattr(part, "text", None)
-                if txt and not getattr(part, "thought", False):
-                    parts.append(types.Part(text=txt))
-            if parts:
-                clean.append(types.Content(role=content.role, parts=parts))
-        except Exception:
-            continue
-    # হিস্ট্রি user দিয়ে শুরু ও model দিয়ে শেষ না হলে খালি রাখা নিরাপদ
-    if clean and (clean[0].role != "user" or clean[-1].role != "model"):
-        return None
-    return clean or None
-
-
-def _is_fallbackable_client_error(err_s: str) -> bool:
-    return any(k in err_s for k in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT"))
-
-
 def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429/404/400 ত্রুটি এলে পরিষ্কার হিস্ট্রি রেখে ব্যাকআপ মডেলে সুইচ করে।"""
+    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি অক্ষুণ্ণ রেখে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে সুইচ করে।"""
     cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
+    # বর্তমান মডেলকে সবার আগে রেখে বাকি ব্যাকআপ মডেলগুলোর তালিকা তৈরি
     ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
     last_err = None
-    last_reason = ""
 
     for m_idx, m_name in enumerate(ordered_models):
         if m_idx > 0:
+            # ভিন্ন মডেলের হিস্ট্রিতে thought_signature বা অসম্পূর্ণ টুল-কল থাকলে 400 ClientError হয়,
+            # তাই ব্যাকআপ মডেলে পরিষ্কার নতুন চ্যাট সেশন তৈরি করা
             try:
-                old_hist = st.session_state.chat.get_history()
-            except Exception:
-                old_hist = None
-            old_hist = _sanitize_history(old_hist)
-            try:
-                st.session_state.chat = _create_agent_chat(m_name, history=old_hist)
+                st.session_state.chat = _create_agent_chat(m_name, history=None)
                 st.session_state["active_model_name"] = m_name
-                log_tool(f"🔄 অটো-ফলব্যাক ({last_reason or 'ত্রুটি'}): `{m_name}` মডেলে সুইচ করা হয়েছে")
+                log_tool(f"🔄 অটো-ফলব্যাক: সার্ভার ব্যস্ত থাকায় `{m_name}` মডেলে সুইচ করা হয়েছে")
             except Exception as ce:
                 last_err = ce
                 continue
@@ -4982,20 +4755,13 @@ def _send_chat_with_fallback(payload):
                 return st.session_state.chat.send_message(payload)
             except errors.ServerError as e:
                 last_err = e
-                last_reason = "সার্ভার ব্যস্ত 503"
                 if attempt < 2:
                     time.sleep(1.5)
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
-                    last_reason = "কোটা 429"
-                elif "404" in err_s or "NOT_FOUND" in err_s:
-                    last_reason = "মডেল পাওয়া যায়নি 404"
-                elif "400" in err_s or "INVALID_ARGUMENT" in err_s:
-                    last_reason = "অনুরোধ অগ্রহণযোগ্য 400"
-                if _is_fallbackable_client_error(err_s):
-                    break
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
+                    break  # পরের ব্যাকআপ মডেলে যাও
                 raise
 
     if last_err:
@@ -5192,13 +4958,10 @@ def run_agent_turn(payload, display_user_text: str):
                         "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
                     )
                 else:
-                    import traceback
-                    print(traceback.format_exc())  # Streamlit Cloud logs-এ দেখা যাবে
                     reply = (
                         "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
                         "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
                         "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
-                        + f"\n\n```\nমডেল: {st.session_state.get('active_model_name')}\n{err_str[:800]}\n```"
                     )
 
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
@@ -5207,7 +4970,7 @@ def run_agent_turn(payload, display_user_text: str):
                     if batch_no == 2 and not st.session_state.current_docx:
                         break
                     batch_cmd = (
-                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন (জীববিজ্ঞান হলে প্রাসঙ্গিক প্রিসেট diagram_type-সহ চিত্রভিত্তিক প্রশ্নও রাখো) "
+                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন "
                         f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
                     )
                     try:
@@ -5234,12 +4997,23 @@ def run_agent_turn(payload, display_user_text: str):
                             break
                         remaining = target_q_count - cur_cnt
                         next_batch = min(remaining, 20)
+                        subj_hint = st_obj.get("subject_name", "")
+                        existing_qs_preview = "; ".join(
+                            (x.get("question_text") or "")[:45] for x in (st_obj.get("questions") or [])[:15]
+                        )
+                        cached_ch_txt = (st.session_state.get("last_read_chapter_text") or "")[:12000]
+                        ch_grounding = (
+                            f"\n\n=== নিচের পাঠ্যাংশ থেকেই কেবল নতুন প্রশ্ন বানাবে (বাইরের কোনো তথ্য নয়) ===\n{cached_ch_txt}"
+                            if cached_ch_txt
+                            else " প্রয়োজনে `read_pdf_chapter` দিয়ে অধ্যায়টি পড়ে নেবে।"
+                        )
                         cont_cmd = (
-                            f"বর্তমানে '{latest_doc_name}' ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, "
-                            f"কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
+                            f"বিষয়: {subj_hint} | ফাইল: '{latest_doc_name}'। "
+                            f"বর্তমানে এই ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
                             f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
-                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগেরগুলোর পুনরাবৃত্তি না করে, "
-                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো।"
+                            f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগের প্রশ্নগুলোর পুনরাবৃত্তি না করে, "
+                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো। "
+                            f"আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}{ch_grounding}"
                         )
                         try:
                             time.sleep(1.0)
@@ -5373,6 +5147,8 @@ with st.sidebar:
             "pending_sidebar_prompt",
             "active_exam_papers",
             "active_excel_sheets",
+            "last_read_chapter_text",
+            "last_read_chapter_label",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
