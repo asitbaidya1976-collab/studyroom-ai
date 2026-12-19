@@ -3295,6 +3295,118 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
 # --- এজেন্টের ২০টি কাস্টম টুল ---
 
+def _auto_attach_relevant_presets(
+    questions_batch: list[dict],
+    subject_name: str,
+    existing_questions: list[dict],
+    max_target: int = 3,
+) -> int:
+    """মডেল চিত্রযুক্ত প্রশ্ন দিতে ভুলে গেলে বিষয় ও প্রশ্নের মূল শব্দের সাথে শতভাগ মিলে যাওয়া
+    প্রিসেট `diagram_type` স্বয়ংক্রিয়ভাবে ২–৩টি প্রাসঙ্গিক প্রশ্নে যুক্ত করে (অপ্রাসঙ্গিক অধ্যায়ে নয়)।
+    """
+    subj = unicodedata.normalize("NFC", subject_name or "").lower()
+    if any(k in subj for k in ("বাংলা", "ইতিহাস", "পৌরনীতি", "সমাজ", "ইসলাম", "english", "ইংরেজি")):
+        return 0
+
+    all_so_far = list(existing_questions or []) + list(questions_batch or [])
+    used_types = set()
+    cur_diag_cnt = 0
+    for q in all_so_far:
+        dt = str(q.get("diagram_type") or "").strip().lower()
+        dc = str(q.get("stimulus_diagram_code") or "").strip()
+        if dt or dc:
+            cur_diag_cnt += 1
+            if dt:
+                used_types.add(dt)
+
+    if cur_diag_cnt >= max_target:
+        return 0
+
+    # বিষয়ভিত্তিক উচ্চ-নির্ভুলতা কী-ওয়ার্ড -> প্রিসেট ম্যাপ
+    subject_rules: list[tuple[str, tuple[str, ...]]] = []
+    if any(k in subj for k in ("জীববিজ্ঞান", "biology")):
+        subject_rules = [
+            ("mitochondria", ("মাইটোকন্ড্রিয়া", "মাইটোকন্ড্রিয়া", "ক্রিস্টি", "ক্রিষ্টি", "অক্সিজোম", "পাওয়ার হাউস", "পাওয়ার হাউস")),
+            ("chloroplast", ("ক্লোরোপ্লাস্ট", "গ্রানা", "থাইলাকয়েড", "থাইলাকয়েড", "স্ট্রোমা", "সালোকসংশ্লেষণ")),
+            ("nucleus", ("নিউক্লিয়াস", "নিউক্লিয়াস", "নিউক্লিওলাস", "ক্রোমাটিন", "নিউক্লীয় ঝিল্লি", "নিউক্লীয় ঝিল্লি")),
+            ("mitosis_metaphase", ("মেটাফেজ", "বিষুবীয়", "বিষুবীয়", "স্পিন্ডল যন্ত্র")),
+            ("mitosis_anaphase", ("অ্যানাফেজ", "এনাফেজ", "ক্রোমাটিড", "মেরুর দিকে")),
+            ("cell_cycle", ("কোষচক্র", "কোষ চক্র", "ইন্টারফেজ")),
+            ("plant_cell", ("উদ্ভিদকোষ", "উদ্ভিদ কোষ", "কোষপ্রাচীর", "কোষ প্রাচীর", "কোষগহ্বর")),
+            ("animal_cell", ("প্রাণিকোষ", "প্রাণী কোষ", "সেন্ট্রিওল")),
+            ("neuron", ("নিউরন", "অ্যাক্সন", "ডেনড্রাইট", "স্নায়ু", "স্নায়ু কোষ")),
+            ("stomata", ("পত্ররন্ধ্র", "রক্ষীকোষ")),
+        ]
+    elif any(k in subj for k in ("রসায়ন", "রসায়ন", "chemistry")):
+        subject_rules = [
+            ("heating_curve", ("তাপ প্রদান", "গলনাঙ্ক", "স্ফুটনাঙ্ক", "সুপ্ততাপ", "বরফ গলন")),
+            ("cooling_curve", ("শীতলীকরণ", "ঘনীভবন")),
+            ("particle_states", ("কঠিন, তরল", "পদার্থের অবস্থা", "আন্তঃকণা", "কণার গতিতত্ত্ব", "কঠিন পদার্থের কণা")),
+            ("bohr_atom", ("বোর", "শক্তিস্তর", "কক্ষপথ", "রাদারফোর্ড", "ইলেকট্রন বিন্যাস")),
+            ("activation_energy", ("তাপোৎপাদী", "তাপহারী", "সক্রিয়ণ শক্তি", "সক্রিয়ণ শক্তি")),
+        ]
+    elif any(k in subj for k in ("পদার্থ", "physics")):
+        subject_rules = [
+            ("vt_graph", ("বেগ-সময়", "বেগ-সময়", "সমত্বরণ", "মন্দন", "বেগ বৃদ্ধি")),
+            ("st_graph", ("সরণ-সময়", "সরণ-সময়", "সুষম বেগ")),
+            ("circuit_series", ("শ্রেণি বর্তনী", "শ্রেণি সমবায়", "তুল্য রোধ", "বর্তনী")),
+            ("circuit_parallel", ("সমান্তরাল বর্তনী", "সমান্তরাল সমবায়")),
+            ("wave", ("তরঙ্গ", "তরঙ্গদৈর্ঘ্য", "কম্পাঙ্ক", "বিস্তার")),
+            ("convex_lens", ("উত্তল লেন্স", "ফোকাস দূরত্ব", "বিবর্ধন", "দর্পণ")),
+        ]
+    elif any(k in subj for k in ("গণিত", "math")):
+        subject_rules = [
+            ("venn", ("ভেনচিত্র", "সার্বিক সেট", "ছেদ সেট", "সংযোগ সেট", "পূরক সেট")),
+            ("arrow_mapping", ("তীরচিত্র", "ডোমেন", "কো-ডোমেন", "এক-এক ফাংশন")),
+            ("right_triangle", ("সমকোণী ত্রিভুজ", "অতিভুজ")),
+            ("equilateral_triangle", ("সমবাহু ত্রিভুজ",)),
+            ("sector", ("বৃত্তকলা",)),
+            ("circle", ("বৃত্তের ক্ষেত্রফল", "বৃত্তের পরিধি", "বৃত্তের ব্যাসার্ধ")),
+            ("rectangle", ("আয়তক্ষেত্র", "আয়তক্ষেত্র")),
+            ("cylinder", ("সিলিন্ডার", "বেলন")),
+            ("cone", ("কোণক",)),
+            ("rhombus", ("রম্বস",)),
+        ]
+    elif any(k in subj for k in ("পরিসংখ্যান", "statistics")):
+        subject_rules = [
+            ("histogram", ("আয়তলেখ", "আয়তলেখ", "গণসংখ্যা বহুভুজ")),
+            ("ogive", ("অজিভ", "ক্রমযোজিত গণসংখ্যা")),
+        ]
+    elif any(k in subj for k in ("অর্থনীতি", "economics")):
+        subject_rules = [
+            ("demand_supply", ("ভারসাম্য দাম", "ভারসাম্য পরিমাণ", "চাহিদা ও জোগান")),
+            ("demand_curve", ("চাহিদা রেখা", "চাহিদা বিধি")),
+            ("supply_curve", ("জোগান রেখা", "যোগান রেখা", "জোগান বিধি")),
+            ("ppc", ("উৎপাদন সম্ভাবনা", "PPC")),
+            ("tu_mu", ("মোট উপযোগ", "প্রান্তিক উপযোগ", "ক্রমহ্রাসমান প্রান্তিক")),
+        ]
+
+    if not subject_rules:
+        return 0
+
+    added = 0
+    for q in questions_batch:
+        if cur_diag_cnt >= max_target:
+            break
+        if q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("stimulus_table"):
+            continue
+        q_combined = unicodedata.normalize(
+            "NFC",
+            f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
+        )
+        for preset_name, kws in subject_rules:
+            if preset_name in used_types:
+                continue
+            if any(kw in q_combined for kw in kws):
+                if _is_preset_relevant(preset_name, subject_name, q_combined):
+                    q["diagram_type"] = preset_name
+                    used_types.add(preset_name)
+                    cur_diag_cnt += 1
+                    added += 1
+                    break
+    return added
+
+
 def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) -> int:
     """Word ফাইল সেভ করার আগে প্রতিটি প্রশ্নের ৪টি অপশন ও সঠিক উত্তর (correct_option)
     পঠিত অধ্যায়ের টেক্সট এবং পাঠ্যবইয়ের তথ্যের সাথে মিলিয়ে (temperature=0.0) যাচাই ও সংশোধন করে।
@@ -3320,20 +3432,23 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
 
     audit_prompt = (
         f"তুমি একজন অভিজ্ঞ বোর্ড পরীক্ষক ({subject_name})। নিচে দেওয়া প্রতিটি বহুনির্বাচনি প্রশ্নের "
-        "সঠিক উত্তর (ক, খ, গ অথবা ঘ) অত্যন্ত সতর্কতার সাথে যাচাই করো। "
-        "যদি নিচে পঠিত অধ্যায়ের টেক্সট দেওয়া থাকে, তবে সেই টেক্সটকেই চূড়ান্ত প্রমাণ হিসেবে ধরবে। "
-        "বহুপদী (i, ii, iii) প্রশ্নের ক্ষেত্রে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করে তবেই সঠিক অপশন বাছাই করবে।\n\n"
+        "সঠিক উত্তর (ক, খ, গ অথবা ঘ) এবং পাঠ্যবইয়ের হুবহু পরিভাষা/মান অত্যন্ত সতর্কতার সাথে যাচাই করো। "
+        "১) নিচে পঠিত অধ্যায়ের পাঠ্যাংশ দেওয়া থাকলে সেটিকেই চূড়ান্ত প্রমাণ ধরবে। "
+        "২) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
+        "৩) কোনো অপশনে বইয়ের পরিভাষা ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা') অথবা সঠিক উত্তরের মান/একক ভুল থাকলে "
+        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
     audit_prompt += (
         "=== যাচাইয়ের জন্য প্রশ্ন তালিকা ===\n"
         + json.dumps(compact_qs, ensure_ascii=False)
-        + "\n\nশুধুমাত্র একটি JSON অবজেক্ট রিটার্ন করো যেখানে key হলো প্রশ্নের `idx` (স্ট্রিং) এবং value হলো "
-        'সঠিক অপশন (\'ক\', \'খ\', \'গ\' বা \'ঘ\')। উদাহরণ: {"0": "খ", "1": "ক"}'
+        + '\n\nশুধুমাত্র একটি JSON অবজেক্ট রিটার্ন করো: সাধারণত {"0": "খ", "1": "ক"}, '
+        'আর অপশন সংশোধন লাগলে {"2": {"ans": "ক", "fix_opts": {"ক": "সঠিক মান/পরিভাষা"}}}।'
     )
 
     fixed_count = 0
+    opt_idx_map = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
     try:
         res = _generate_content_with_fallback(
             st.session_state.client,
@@ -3345,13 +3460,24 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         if jm:
             verified_map = json.loads(jm.group(0))
             en_to_bn = {"A": "ক", "a": "ক", "B": "খ", "b": "খ", "C": "গ", "c": "গ", "D": "ঘ", "d": "ঘ"}
-            for k_str, ans_val in verified_map.items():
+            for k_str, entry_val in verified_map.items():
                 try:
                     idx_int = int(k_str)
                 except Exception:
                     continue
-                if 0 <= idx_int < len(questions_batch):
-                    clean_ans = en_to_bn.get(str(ans_val).strip().strip("()."), str(ans_val).strip().strip("()."))
+                if not (0 <= idx_int < len(questions_batch)):
+                    continue
+                ans_raw = entry_val.get("ans") if isinstance(entry_val, dict) else entry_val
+                if isinstance(entry_val, dict) and isinstance(entry_val.get("fix_opts"), dict):
+                    cur_opts = questions_batch[idx_int].get("options") or ["", "", "", ""]
+                    for ok_lbl, new_txt in entry_val["fix_opts"].items():
+                        o_i = opt_idx_map.get(str(ok_lbl).strip())
+                        if o_i is not None and str(new_txt).strip():
+                            cur_opts[o_i] = _fix_bangla_glitches(str(new_txt).strip())
+                            fixed_count += 1
+                    questions_batch[idx_int]["options"] = cur_opts
+                if ans_raw is not None:
+                    clean_ans = en_to_bn.get(str(ans_raw).strip().strip("()."), str(ans_raw).strip().strip("()."))
                     if clean_ans in ("ক", "খ", "গ", "ঘ"):
                         if questions_batch[idx_int].get("correct_option") != clean_ans:
                             questions_batch[idx_int]["correct_option"] = clean_ans
@@ -3512,6 +3638,13 @@ def create_board_exam_paper(
             "প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text', চারটি অ-ফাঁকা অপশন ('ক', 'খ', 'গ', 'ঘ') "
             "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
+
+    # প্রাসঙ্গিক চিত্রযুক্ত প্রশ্ন নিশ্চিতকরণ (কমপক্ষে ২–৩টি প্রাসঙ্গিক প্রিসেট চিত্র)
+    auto_diag_added = _auto_attach_relevant_presets(
+        normalized_batch, state["subject_name"], state["questions"], max_target=3
+    )
+    if auto_diag_added > 0:
+        log_tool(f"🖼️ স্মার্ট চিত্র সংযোজক: {to_bn_num(auto_diag_added)}টি প্রাসঙ্গিক প্রশ্নে স্বয়ংক্রিয়ভাবে চিত্র যুক্ত করা হয়েছে")
 
     # স্বয়ংক্রিয় উত্তরমালা যাচাই ও সংশোধন (Auto Answer-Key Auditor)
     fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
@@ -3984,7 +4117,18 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 f"\n\n[নোট: অধ্যায়টি বড় হওয়ায় প্রথমে পৃষ্ঠা {s_page}–{s_page + 24} "
                 f"পড়া হয়েছে। বাকি অংশের জন্য read_pdf_pages({s_page + 25}, {e_page}) চালাও।]"
             )
-        final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}"
+        # অধ্যায়-শিরোনাম যাচাই (Chapter-Mismatch Guard): স্ক্যানড PDF-এ পৃষ্ঠা অফসেট ভুল থাকলে সতর্ক করা
+        mismatch_warn = ""
+        title_words = [w for w in re.split(r"\s+", ch_title) if len(w) >= 3]
+        content_norm = unicodedata.normalize("NFC", content or "").lower()
+        if title_words and not any(w.lower() in content_norm for w in title_words):
+            mismatch_warn = (
+                f"\n\n[⚠️ অধ্যায়-মিল সতর্কতা: পঠিত পৃষ্ঠা ({s_page}–{e_page})-এ '{ch_title}' শিরোনামটি স্পষ্ট পাওয়া যায়নি। "
+                f"প্রচ্ছদ/সূচিপত্রের অফসেটের কারণে অধ্যায়টি কয়েক পৃষ্ঠা পরে থাকতে পারে—প্রশ্ন বানানোর আগে "
+                f"read_pdf_pages({min(e_page + 1, pdf_doc.get('total_pages', e_page))}, {min(e_page + 10, pdf_doc.get('total_pages', e_page))}) "
+                f"চালিয়ে সঠিক অধ্যায়টি নিশ্চিত হয়ে নেবে!]"
+            )
+        final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}{mismatch_warn}"
         st.session_state["last_read_chapter_text"] = final_ch_out[:22000]
         st.session_state["last_read_chapter_label"] = full_header
         return final_ch_out
@@ -4700,7 +4844,8 @@ agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
 - ব্যবহারকারী যা বলবেন বা লিখবেন, সরাসরি সে অনুযায়ী কাজ করবে ও উত্তর দেবে। ব্যবহারকারী কী বলেছেন তা পুনরাবৃত্তি করবে না।
-- বাংলা মাধ্যমের যেকোনো বিষয়ে (যেমন পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, গণিত, অর্থনীতি) **সব প্রশ্ন ও অপশন অবশ্যই ১০০% বাংলায়** লিখবে—কখনোই কোনো ব্যাচ ইংরেজিতে লিখবে না। গাণিতিক মানের সাথে অবশ্যই সঠিক একক (যেমন N, kg, m/s, m/s², Pa, J) উল্লেখ করবে এবং কেবল পঠিত অধ্যায় থেকেই প্রশ্ন বানাবে (অন্য অধ্যায়ের প্রশ্ন কখনোই মেশাবে না)।
+- বাংলা মাধ্যমের যেকোনো বিষয়ে (যেমন পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, গণিত, অর্থনীতি) **সব প্রশ্ন ও অপশন অবশ্যই ১০০% বাংলায়** লিখবে—কখনোই কোনো ব্যাচ ইংরেজিতে লিখবে না। গাণিতিক মানের সাথে অবশ্যই সঠিক একক (যেমন N, kg, m/s, m/s², Pa, J) উল্লেখ করবে।
+- **কঠোর Closed-Book (শুধু পঠিত পাঠ্যবই) নিয়ম:** পঠিত অধ্যায়ের টেক্সটে নেই এমন কোনো পরিভাষা, মডেল বা তথ্য (যেমন বইয়ে না থাকলে 'ফ্লুইড মোজাইক মডেল', 'পেপটিডোগ্লাইকান', 'আত্মঘাতী থলিকা', 'ক্রোমাটিন তন্তু'-র বদলে বইয়ের হুবহু 'ক্রোমাটিন জালিকা') বৈজ্ঞানিকভাবে সত্য হলেও প্রশ্ন বা অপশনে (distractor-এও) কখনোই ব্যবহার করবে না। সব প্রশ্ন ও পরিভাষা হুবহু পঠিত অধ্যায়ের ভেতর থেকেই হতে হবে।
 - কোনো Word (.docx) বা Excel (.xlsx) প্রশ্নপত্র বা ফাইল তৈরি হয়েছে বলে কখনোই মিথ্যা দাবি করবে না: প্রকৃতপক্ষে 'create_board_exam_paper' বা 'export_to_excel' টুল কল করে সফল হলে তবেই ফাইল তৈরির কথা বলবে, এবং ডাউনলোড বাটন দেখানোর কোনো সীমাবদ্ধতা নেই।
 - মডেল প্রশ্নপত্র বা টেস্ট পেপার Word (.docx) ফাইলে তৈরির নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
   ১) Word ফাইলে কখনোই <html>, <div>, <table>, <style> বা কোনো HTML ট্যাগ লিখবে না।
@@ -5065,12 +5210,21 @@ def run_agent_turn(payload, display_user_text: str):
                             if cached_ch_txt
                             else " প্রয়োজনে `read_pdf_chapter` দিয়ে অধ্যায়টি পড়ে নেবে।"
                         )
+                        cur_diag_cnt = sum(
+                            1 for x in (st_obj.get("questions") or [])
+                            if str(x.get("diagram_type") or "").strip() or str(x.get("stimulus_diagram_code") or "").strip()
+                        )
+                        diag_push = (
+                            f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—তাই এই ব্যাচে অবশ্যই ২–৩টি প্রাসঙ্গিক প্রিসেট `diagram_type` যুক্ত প্রশ্ন রাখবে।"
+                            if cur_diag_cnt < 2
+                            else ""
+                        )
                         cont_cmd = (
                             f"বিষয়: {subj_hint} | ফাইল: '{latest_doc_name}'। "
                             f"বর্তমানে এই ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
                             f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
                             f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগের প্রশ্নগুলোর পুনরাবৃত্তি না করে, "
-                            f"প্রাসঙ্গিক উদ্দীপক ও প্রিসেট `diagram_type`-সহ) `append_mode=True` দিয়ে যুক্ত করো। "
+                            f"বইয়ের হুবহু পরিভাষা ও প্রাসঙ্গিক উদ্দীপকসহ) `append_mode=True` দিয়ে যুক্ত করো।{diag_push} "
                             f"আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}{ch_grounding}"
                         )
                         try:
