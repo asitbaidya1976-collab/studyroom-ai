@@ -859,21 +859,60 @@ def _vision_ocr_bytes(
     return "", "OCR ব্যর্থ হয়েছে"
 
 
+_EN_COMMON_WORDS = {
+    "the", "and", "is", "of", "in", "to", "for", "with", "that", "are",
+    "from", "this", "chapter", "page", "figure", "table", "question", "answer",
+}
+
+
+def _is_readable_unicode_text(text: str) -> bool:
+    """PDF থেকে এক্সট্র্যাক্ট করা লেখা আসল ইউনিকোড বাংলা বা বৈধ ইংরেজি কি না যাচাই করে।
+    NCTB-এর বিজয় (Bijoy/ANSI) এনকোডেড ভাঙা টেক্সট (যেমন cÖ_g Aa¨vq, Lv`¨) শনাক্ত করে False দেয়,
+    যাতে সিস্টেম সরাসরি Gemini Vision OCR দিয়ে নির্ভুলভাবে অধ্যায়টি পড়ে নেয়।
+    """
+    t = unicodedata.normalize("NFC", (text or "").strip())
+    if len(t) < 25:
+        return False
+
+    bn_chars = len(re.findall(r"[\u0980-\u09FF]", t))
+    # বিজয়/ANSI ফন্টের সাধারণ ভাঙা চিহ্নসমূহ
+    garbled_chars = len(re.findall(r"[¡-ÿ†‡•…‰‹›™šœžŸ¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿À-ÖØ-öø-ÿ]", t))
+
+    if garbled_chars >= 4 and bn_chars < (garbled_chars * 2):
+        return False
+
+    if bn_chars >= 15:
+        return True
+
+    # ইংরেজি পাঠ্যবই হলে সাধারণ ইংরেজি শব্দ থাকবে
+    en_words = re.findall(r"\b[a-zA-Z]{2,}\b", t.lower())
+    common_hits = sum(1 for w in en_words if w in _EN_COMMON_WORDS)
+    if common_hits >= 3 and garbled_chars == 0:
+        return True
+
+    return False
+
+
 def process_pdf_bytes(file_bytes: bytes, name: str, client) -> dict:
     """PDF ফাইল বাইটস থেকে পৃষ্ঠা ও অধ্যায় সূচি ইনডেক্স করে (লোকাল আপলোড ও Google Drive উভয়ের জন্য)।"""
     reader = PdfReader(io.BytesIO(file_bytes))
     total_pages = len(reader.pages)
     pages_list = []
-    non_empty_chars = 0
+    readable_pages = 0
 
     for page in reader.pages:
         p_txt = unicodedata.normalize(
             "NFC", (page.extract_text() or "").strip()
         )
-        pages_list.append(p_txt)
-        non_empty_chars += len(p_txt)
+        if _is_readable_unicode_text(p_txt):
+            pages_list.append(p_txt)
+            readable_pages += 1
+        else:
+            # বিজয়/ভাঙা টেক্সট হলে খালি রাখা যাতে Vision OCR দিয়ে আসল বাংলা পড়া হয়
+            pages_list.append("")
 
-    if non_empty_chars >= 40:
+    min_readable = 1 if total_pages <= 3 else max(2, min(5, total_pages // 10))
+    if readable_pages >= min_readable:
         chapters = _detect_chapters_from_text_pages(pages_list)
         ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
         mode_label = f"টেক্সট PDF • {total_pages} পৃষ্ঠা{ch_info}"
@@ -893,7 +932,7 @@ def process_pdf_bytes(file_bytes: bytes, name: str, client) -> dict:
             file_bytes, total_pages, client
         )
         ch_info = f" • {len(chapters)}টি অধ্যায়" if chapters else ""
-        mode_label = f"স্ক্যানড PDF • {total_pages} পৃষ্ঠা{ch_info}"
+        mode_label = f"বিজয়/স্ক্যানড PDF (Vision OCR) • {total_pages} পৃষ্ঠা{ch_info}"
         full_or_preview = ""
 
     return {
@@ -3159,8 +3198,33 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
         return False
 
 
+def _has_pypdfium2() -> bool:
+    try:
+        import pypdfium2  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _get_pdf_page_pil_image(raw_bytes: bytes, page_num: int):
-    """PDF-এর নির্দিষ্ট পৃষ্ঠাকে (1-indexed) PIL Image হিসেবে বের করে (স্ক্যানড ও টেক্সট উভয় PDF-এর জন্য)।"""
+    """PDF-এর নির্দিষ্ট পৃষ্ঠাকে (1-indexed) PIL Image হিসেবে রেন্ডার করে।
+    ১ম অগ্রাধিকার: pypdfium2 (সম্পূর্ণ পৃষ্ঠা + লেবেল + ভেক্টর চিত্র নিখুঁতভাবে রেন্ডার করে)।
+    ২য় অগ্রাধিকার: pypdf page.images (স্ক্যানড PDF-এর ব্যাকআপ)।
+    """
+    try:
+        import pypdfium2 as pdfium
+        pdf_doc_r = pdfium.PdfDocument(raw_bytes)
+        if 1 <= page_num <= len(pdf_doc_r):
+            bmp = pdf_doc_r[page_num - 1].render(scale=2)
+            pil_out = bmp.to_pil().convert("RGB")
+            try:
+                pdf_doc_r.close()
+            except Exception:
+                pass
+            return pil_out
+    except Exception:
+        pass
+
     try:
         reader = PdfReader(io.BytesIO(raw_bytes))
         if page_num < 1 or page_num > len(reader.pages):
@@ -3179,15 +3243,6 @@ def _get_pdf_page_pil_image(raw_bytes: bytes, page_num: int):
                 continue
         if best_img is not None and best_area >= 40000:
             return best_img
-    except Exception:
-        pass
-    # pypdfium2 ইনস্টল থাকলে ভেক্টর/টেক্সট PDF পৃষ্ঠাও সরাসরি রেন্ডার করা
-    try:
-        import pypdfium2 as pdfium
-        pdf_doc_r = pdfium.PdfDocument(raw_bytes)
-        if 1 <= page_num <= len(pdf_doc_r):
-            bmp = pdf_doc_r[page_num - 1].render(scale=2)
-            return bmp.to_pil().convert("RGB")
     except Exception:
         pass
     return None
@@ -3332,37 +3387,38 @@ def _auto_attach_book_figures(
     extracted_paths: list[tuple[int, str]] = []
     seen_sigs: set[str] = set()
 
-    # ধাপ ১: আগে সরাসরি এমবেডেড ছবি (ডিজিটাল PDF) খোঁজা — দ্রুত এবং ১০০% আসল রেজোলিউশন
-    for p_no in range(s_p, min(e_p + 1, s_p + 25)):
-        if len(extracted_paths) >= needed:
-            break
-        emb_list = _extract_embedded_figures_from_page(raw_bytes, p_no)
-        for idx_e, (pil_im, sig) in enumerate(emb_list):
-            if sig in seen_sigs:
-                continue
-            seen_sigs.add(sig)
-            out_p = f"_book_auto_fig_{int(time.time() * 1000)}_{p_no}_{idx_e}.png"
-            try:
-                pil_im.save(out_p, format="PNG")
-                if os.path.exists(out_p):
-                    extracted_paths.append((p_no, out_p))
-            except Exception:
-                pass
-            if len(extracted_paths) >= needed:
-                break
-
-    # ধাপ ২: যদি স্ক্যানড PDF হয় (সরাসরি এমবেডেড চিত্র না মেলে), তবে অধ্যায়ের পৃষ্ঠাগুলো থেকে Vision ক্রপ করা
-    if not extracted_paths and "client" in st.session_state:
+    # ধাপ ১: pypdfium2 থাকলে পূর্ণ পৃষ্ঠা রেন্ডার করে Gemini Vision দিয়ে লেবেলসহ আসল চিত্র ক্রপ করা
+    if _has_pypdfium2() and "client" in st.session_state:
         span = max(1, e_p - s_p + 1)
-        step = max(1, span // min(needed + 2, span))
-        sample_pages = list(range(s_p, e_p + 1, step))[: (needed + 2)]
+        step = max(1, span // min(needed + 3, span))
+        sample_pages = list(range(s_p, e_p + 1, step))[: (needed + 3)]
         for p_no in sample_pages:
             if len(extracted_paths) >= needed:
                 break
             out_p = f"_book_crop_fig_{int(time.time() * 1000)}_{p_no}.png"
-            ok = _extract_book_figure_crop(p_no, "পাঠ্যবইয়ের মূল চিত্র বা ডায়াগ্রাম", out_p)
+            ok = _extract_book_figure_crop(p_no, "পাঠ্যবইয়ের মূল বৈজ্ঞানিক চিত্র বা ডায়াগ্রাম", out_p)
             if ok and os.path.exists(out_p):
                 extracted_paths.append((p_no, out_p))
+
+    # ধাপ ২: ব্যাকআপ হিসেবে সরাসরি এমবেডেড ছবি (ডিজিটাল PDF) খোঁজা
+    if len(extracted_paths) < needed:
+        for p_no in range(s_p, min(e_p + 1, s_p + 25)):
+            if len(extracted_paths) >= needed:
+                break
+            emb_list = _extract_embedded_figures_from_page(raw_bytes, p_no)
+            for idx_e, (pil_im, sig) in enumerate(emb_list):
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                out_p = f"_book_auto_fig_{int(time.time() * 1000)}_{p_no}_{idx_e}.png"
+                try:
+                    pil_im.save(out_p, format="PNG")
+                    if os.path.exists(out_p):
+                        extracted_paths.append((p_no, out_p))
+                except Exception:
+                    pass
+                if len(extracted_paths) >= needed:
+                    break
 
     if not extracted_paths:
         return 0
@@ -3775,8 +3831,8 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         # ৩য় অগ্রাধিকার: কাস্টম matplotlib কোড
         if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-        # ৪র্থ অগ্রাধিকার: প্রিসেট চিত্র (জিরো-ইমেজ গার্ড বা বই ছাড়া প্রশ্নের জন্য)
-        if not has_diag and diagram_type:
+        # ৪র্থ অগ্রাধিকার: প্রিসেট চিত্র (কেবল তখনই যখন কোনো PDF বই আপলোড করা নেই)
+        if not has_diag and diagram_type and (_find_pdf_doc() is None):
             has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
@@ -4379,14 +4435,20 @@ def create_board_exam_paper(
 
     total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
-    # জিরো-ইমেজ গার্ড: বিজ্ঞান/গণিত/অর্থনীতি/পরিসংখ্যান বিষয়ে ০টি চিত্র রেন্ডার হলে স্বয়ংক্রিয় প্রিসেট ব্যাকআপ যুক্ত করে পুনরায় রেন্ডার
+    # জিরো-ইমেজ গার্ড: PDF বই আপলোড করা থাকলে কখনোই বানানো প্রিসেট বসানো হবে না—বরং স্পষ্ট ডায়াগনস্টিক জানানো হবে
     if rendered_imgs == 0:
-        fallback_added = _auto_attach_relevant_presets(
-            state["questions"], state["subject_name"], [], max_target=3
-        )
-        if fallback_added > 0:
-            log_tool(f"🛡️ জিরো-ইমেজ গার্ড: বই থেকে ছবি ক্রপ না হওয়ায় {to_bn_num(fallback_added)}টি প্রাসঙ্গিক চিত্র যুক্ত করা হয়েছে")
-            total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
+        if _find_pdf_doc() is not None:
+            if not _has_pypdfium2():
+                log_tool("⚠️ বইয়ের চিত্র ক্রপ ব্যর্থ: আপনার GitHub রিপোজিটরির requirements.txt-এ `pypdfium2` ও `Pillow` যুক্ত নেই।")
+            else:
+                log_tool("⚠️ পঠিত PDF পৃষ্ঠাগুলোতে কোনো স্পষ্ট চিত্র পাওয়া যায়নি বা ক্রপ করা যায়নি (বানানো প্রিসেট চিত্র বন্ধ রাখা হয়েছে)।")
+        else:
+            fallback_added = _auto_attach_relevant_presets(
+                state["questions"], state["subject_name"], [], max_target=3
+            )
+            if fallback_added > 0:
+                log_tool(f"🛡️ জিরো-ইমেজ গার্ড: {to_bn_num(fallback_added)}টি প্রাসঙ্গিক প্রিসেট চিত্র যুক্ত করা হয়েছে")
+                total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
     diag_count = rendered_imgs
 
@@ -4910,7 +4972,7 @@ def read_pdf_pages(
 
     for p_num in range(s_page, e_page + 1):
         p_txt = pages_list[p_num - 1] if (p_num - 1) < len(pages_list) else ""
-        if len(p_txt.strip()) >= 20:
+        if _is_readable_unicode_text(p_txt):
             extracted_blocks.append(f"--- পৃষ্ঠা {p_num} ---\n{p_txt}")
         else:
             scanned_indices.append(p_num)
