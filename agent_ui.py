@@ -6,6 +6,7 @@ import inspect
 import io
 import json
 import math
+import hashlib
 import random
 from PIL import Image
 import os
@@ -3257,6 +3258,136 @@ def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> 
         return False
 
 
+def _extract_embedded_figures_from_page(raw_bytes: bytes, page_num: int) -> list:
+    """টেক্সট/ডিজিটাল PDF-এর একটি পৃষ্ঠা থেকে সরাসরি এমবেডেড ছবি (চিত্র/ডায়াগ্রাম) বের করে।
+    খুব ছোট আইকন (<90px) বা পুরো স্ক্যানড পৃষ্ঠা বাদ দেয়।
+    """
+    results = []
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        if page_num < 1 or page_num > len(reader.pages):
+            return results
+        page = reader.pages[page_num - 1]
+        raw_imgs = list(getattr(page, "images", []))
+        if not raw_imgs:
+            return results
+        pil_items = []
+        for im_obj in raw_imgs:
+            try:
+                pil_im = Image.open(io.BytesIO(im_obj.data)).convert("RGB")
+                w, h = pil_im.size
+                if w >= 90 and h >= 75:
+                    aspect = w / max(1.0, float(h))
+                    if 0.25 <= aspect <= 4.5:
+                        sig = hashlib.md5(im_obj.data[:2048]).hexdigest()[:12]
+                        pil_items.append((pil_im, w * h, sig))
+            except Exception:
+                continue
+        # যদি পৃষ্ঠায় মাত্র ১টি বিশাল স্ক্যানড ছবি থাকে (যেমন >900x1200 পুরো পৃষ্ঠা), তবে সেটি আলাদা চিত্র নয়—পুরো পৃষ্ঠা
+        if len(pil_items) == 1:
+            im0, area0, _ = pil_items[0]
+            if im0.height > im0.width * 1.15 and area0 >= 600000:
+                return []
+        for pil_im, _, sig in pil_items:
+            results.append((pil_im, sig))
+    except Exception:
+        pass
+    return results
+
+
+def _auto_attach_book_figures(
+    questions_batch: list[dict],
+    existing_questions: list[dict],
+    subject_name: str,
+    max_target: int = 3,
+) -> int:
+    """স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF অধ্যায়ের পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র
+    (সরাসরি এমবেডেড ইমেজ অথবা স্ক্যানড পৃষ্ঠা থেকে Vision ক্রপ) বের করে প্রাসঙ্গিক প্রশ্নে যুক্ত করে।
+    """
+    subj = unicodedata.normalize("NFC", subject_name or "").lower()
+    if any(k in subj for k in ("বাংলা", "ইতিহাস", "পৌরনীতি", "সমাজ", "ইসলাম", "english", "ইংরেজি")):
+        return 0
+
+    pdf_doc = _find_pdf_doc()
+    if not pdf_doc or not pdf_doc.get("raw_bytes"):
+        return 0
+
+    all_so_far = list(existing_questions or []) + list(questions_batch or [])
+    cur_fig_cnt = sum(
+        1 for q in all_so_far
+        if q.get("book_figure") or q.get("book_figure_path") or q.get("stimulus_diagram_code") or q.get("diagram_type")
+    )
+    if cur_fig_cnt >= max_target:
+        return 0
+
+    needed = max_target - cur_fig_cnt
+    page_range = st.session_state.get("last_read_pages_range")
+    total_p = pdf_doc.get("total_pages", 1)
+    if isinstance(page_range, (tuple, list)) and len(page_range) == 2:
+        s_p, e_p = max(1, int(page_range[0])), min(total_p, int(page_range[1]))
+    else:
+        s_p, e_p = 1, min(total_p, 15)
+
+    raw_bytes = pdf_doc["raw_bytes"]
+    extracted_paths: list[tuple[int, str]] = []
+    seen_sigs: set[str] = set()
+
+    # ধাপ ১: আগে সরাসরি এমবেডেড ছবি (ডিজিটাল PDF) খোঁজা — দ্রুত এবং ১০০% আসল রেজোলিউশন
+    for p_no in range(s_p, min(e_p + 1, s_p + 25)):
+        if len(extracted_paths) >= needed:
+            break
+        emb_list = _extract_embedded_figures_from_page(raw_bytes, p_no)
+        for idx_e, (pil_im, sig) in enumerate(emb_list):
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            out_p = f"_book_auto_fig_{int(time.time() * 1000)}_{p_no}_{idx_e}.png"
+            try:
+                pil_im.save(out_p, format="PNG")
+                if os.path.exists(out_p):
+                    extracted_paths.append((p_no, out_p))
+            except Exception:
+                pass
+            if len(extracted_paths) >= needed:
+                break
+
+    # ধাপ ২: যদি স্ক্যানড PDF হয় (সরাসরি এমবেডেড চিত্র না মেলে), তবে অধ্যায়ের পৃষ্ঠাগুলো থেকে Vision ক্রপ করা
+    if not extracted_paths and "client" in st.session_state:
+        span = max(1, e_p - s_p + 1)
+        step = max(1, span // min(needed + 2, span))
+        sample_pages = list(range(s_p, e_p + 1, step))[: (needed + 2)]
+        for p_no in sample_pages:
+            if len(extracted_paths) >= needed:
+                break
+            out_p = f"_book_crop_fig_{int(time.time() * 1000)}_{p_no}.png"
+            ok = _extract_book_figure_crop(p_no, "পাঠ্যবইয়ের মূল চিত্র বা ডায়াগ্রাম", out_p)
+            if ok and os.path.exists(out_p):
+                extracted_paths.append((p_no, out_p))
+
+    if not extracted_paths:
+        return 0
+
+    # প্রাপ্ত বইয়ের আসল চিত্রগুলো উপযুক্ত প্রশ্নে (যাদের টেবিল/চিত্র নেই) সংযুক্ত করা
+    candidates = [
+        q for q in questions_batch
+        if not q.get("book_figure") and not q.get("book_figure_path")
+        and not q.get("stimulus_diagram_code") and not q.get("diagram_type")
+        and not q.get("stimulus_table")
+    ]
+    # যেসব প্রশ্নে 'চিত্র' বা 'গঠন' বা 'উদ্দীপক' আছে তাদের অগ্রাধিকার দেওয়া
+    candidates.sort(
+        key=lambda q: 0 if any(k in (q.get("question_text") or "") for k in ("চিত্র", "গঠন", "অংশ", "ধাপ", "প্রক্রিয়া", "প্রক্রিয়া")) else 1
+    )
+
+    attached = 0
+    for (p_no, fig_path), q in zip(extracted_paths, candidates):
+        q["book_figure_path"] = fig_path
+        q["book_figure_page"] = p_no
+        attached += 1
+
+    return attached
+
+
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
     plt.close("all")
@@ -3542,6 +3673,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         p_sp.paragraph_format.space_before = Pt(4)
 
     temp_diagrams = []
+    rendered_img_count = 0
     answer_records = []
     prev_stim_sig = ""
 
@@ -3625,9 +3757,14 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
+        pre_extracted_path = q.get("book_figure_path")
         book_fig = q.get("book_figure")
-        # ১ম অগ্রাধিকার: আপলোড করা মূল পাঠ্যবইয়ের পৃষ্ঠা থেকে আসল চিত্র ক্রপ করে বসানো
-        if isinstance(book_fig, dict) and book_fig.get("page"):
+        # ১ম অগ্রাধিকার: স্বয়ংক্রিয়ভাবে এক্সট্র্যাক্ট করা বইয়ের আসল চিত্র
+        if pre_extracted_path and os.path.exists(pre_extracted_path):
+            diag_file = pre_extracted_path
+            has_diag = True
+        # ২য় অগ্রাধিকার: মডেল নির্দেশিত বইয়ের পৃষ্ঠা থেকে আসল চিত্র ক্রপ করে বসানো
+        if not has_diag and isinstance(book_fig, dict) and book_fig.get("page"):
             has_diag = _extract_book_figure_crop(
                 book_fig.get("page"),
                 book_fig.get("description") or q_text,
@@ -3635,16 +3772,18 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             )
             if has_diag:
                 log_tool(f"🖼️ বইয়ের আসল চিত্র ক্রপ: পৃষ্ঠা {to_bn_num(book_fig.get('page'))} ({book_fig.get('description') or 'চিত্র'})")
-        # ২য় অগ্রাধিকার: কাস্টম matplotlib কোড
+        # ৩য় অগ্রাধিকার: কাস্টম matplotlib কোড
         if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-        # ৩য় অগ্রাধিকার: প্রিসেট চিত্র (কেবল তখনই যদি বইয়ের চিত্র না থাকে)
+        # ৪র্থ অগ্রাধিকার: প্রিসেট চিত্র (জিরো-ইমেজ গার্ড বা বই ছাড়া প্রশ্নের জন্য)
         if not has_diag and diagram_type:
             has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
-            temp_diagrams.append(diag_file)
+            if diag_file != pre_extracted_path:
+                temp_diagrams.append(diag_file)
+            rendered_img_count += 1
             p_img = doc.add_paragraph()
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
@@ -3753,7 +3892,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         if os.path.exists(tmp_f):
             os.remove(tmp_f)
 
-    return len(q_list)
+    return len(q_list), rendered_img_count
 
 
 # --- এজেন্টের ২০টি কাস্টম টুল ---
@@ -3996,6 +4135,71 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
     return fixed_count
 
 
+_BN_STOPWORDS = {
+    "নিচের", "কোনটি", "কোন", "কয়টি", "কয়টি", "হয়", "হয়", "থাকে", "থেকে", "জন্য", "এবং",
+    "অথবা", "একটি", "হলো", "হল", "করে", "করা", "বলে", "বলা", "কী", "কেন", "কোথায়", "কোথায়",
+    "সঠিক", "উত্তর", "উদ্দীপক", "উদ্দীপকের", "প্রশ্নের", "দাও", "পড়ে", "পড়ে", "লক্ষ", "কর",
+    "ক্ষেত্রে", "প্রযোজ্য", "প্রধান", "সবচেয়ে", "সবচেয়ে", "বেশি", "কম", "কেবল", "নয়", "নয়",
+    "হিসেবে", "মাধ্যমে", "ভেতরে", "ওপর", "উপর", "সাথে", "মধ্যে", "দ্বারা", "প্রক্রিয়া", "প্রক্রিয়া",
+}
+
+
+def _extract_content_keywords(text: str) -> set[str]:
+    norm = unicodedata.normalize("NFC", text or "").lower()
+    tokens = re.findall(r"[\u0980-\u09FF]{3,}|[a-z]{3,}", norm)
+    return {t for t in tokens if t not in _BN_STOPWORDS}
+
+
+def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) -> str | None:
+    """অধ্যায়-যাচাই হার্ড-ব্লক:
+    ১) PDF বই আপলোড করা থাকলে বই না পড়েই (last_read_chapter_text ফাঁকা রেখে) প্রশ্ন বানালে ব্লক করবে।
+    ২) তৈরি করা প্রশ্নগুলোর মূল শব্দ পঠিত অধ্যায়ের টেক্সটের সাথে না মিললে (অন্য অধ্যায় থেকে এলে) ব্লক করবে।
+    """
+    pdf_doc = _find_pdf_doc()
+    if not pdf_doc:
+        return None
+
+    chapter_txt = (st.session_state.get("last_read_chapter_text") or "").strip()
+    chapter_lbl = st.session_state.get("last_read_chapter_label") or st.session_state.get("requested_chapter_target") or "নির্বাচিত অধ্যায়"
+
+    if len(chapter_txt) < 120:
+        return (
+            f"⛔ অধ্যায়-যাচাই হার্ড-ব্লক: আপলোড করা PDF বই ('{pdf_doc.get('name', '')}') থেকে '{chapter_lbl}' "
+            "এখনো পড়া হয়নি। নিজের মেমোরি থেকে প্রশ্ন বানানো সম্পূর্ণ নিষিদ্ধ! "
+            "আগে `read_pdf_chapter` অথবা `read_pdf_pages` কল করে সঠিক অধ্যায়টি পড়ো, তারপর `create_board_exam_paper` চালাও।"
+        )
+
+    chapter_kws = _extract_content_keywords(chapter_txt)
+    if len(chapter_kws) < 25 or not questions_batch:
+        return None
+
+    matched_qs = 0
+    for q in questions_batch:
+        q_blob = " ".join([
+            str(q.get("stimulus_text") or ""),
+            str(q.get("question_text") or ""),
+            " ".join(str(x) for x in (q.get("options") or [])),
+        ])
+        q_kws = _extract_content_keywords(q_blob)
+        if not q_kws:
+            continue
+        overlap = q_kws & chapter_kws
+        # কমপক্ষে ২টি মূল শব্দ মিললে অথবা ৩০% শব্দ মিললে পঠিত অধ্যায়ের প্রশ্ন হিসেবে গণ্য
+        if len(overlap) >= 2 or (len(overlap) / max(1, len(q_kws))) >= 0.25:
+            matched_qs += 1
+
+    match_ratio = matched_qs / max(1, len(questions_batch))
+    if match_ratio < 0.45:
+        pct = int(match_ratio * 100)
+        return (
+            f"⛔ অধ্যায়-যাচাই হার্ড-ব্লক: তৈরি করা প্রশ্নগুলোর মাত্র {to_bn_num(pct)}% পঠিত অধ্যায়ের ('{chapter_lbl}') "
+            "টেক্সটের সাথে মিলেছে—অর্থাৎ অন্য অধ্যায়ের প্রশ্ন ঢুকে পড়েছে! "
+            f"দয়া করে কেবল পঠিত '{chapter_lbl}' অংশের টেক্সট থেকেই সবগুলো প্রশ্ন নতুন করে তৈরি করে `create_board_exam_paper` কল করো।"
+        )
+
+    return None
+
+
 def create_board_exam_paper(
     filename: str,
     school_name: str,
@@ -4148,6 +4352,19 @@ def create_board_exam_paper(
             "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
 
+    # অধ্যায়-যাচাই হার্ড-ব্লক: PDF আপলোড করা থাকলে বই না পড়ে বা অন্য অধ্যায় থেকে প্রশ্ন এলে আটকে দেওয়া
+    grounding_err = _verify_chapter_grounding(normalized_batch, state["subject_name"])
+    if grounding_err:
+        log_tool("⛔ অধ্যায়-যাচাই হার্ড-ব্লক সক্রিয়: ভুল অধ্যায়ের প্রশ্ন আটকে দেওয়া হয়েছে")
+        return grounding_err
+
+    # স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র স্বয়ংক্রিয়ভাবে যুক্ত করা
+    auto_book_figs = _auto_attach_book_figures(
+        normalized_batch, state["questions"], state["subject_name"], max_target=3
+    )
+    if auto_book_figs > 0:
+        log_tool(f"🖼️ স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: মূল বই থেকে {to_bn_num(auto_book_figs)}টি আসল চিত্র যুক্ত করা হয়েছে")
+
     # স্বয়ংক্রিয় উত্তরমালা যাচাই ও সংশোধন (Auto Answer-Key Auditor)
     fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
     if fixed_ans_cnt > 0:
@@ -4160,10 +4377,18 @@ def create_board_exam_paper(
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
-    # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
-    diag_count = sum(1 for x in state["questions"] if x.get("book_figure") or str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
+    total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
-    total_now = _render_board_docx_from_state(clean_name, state)
+    # জিরো-ইমেজ গার্ড: বিজ্ঞান/গণিত/অর্থনীতি/পরিসংখ্যান বিষয়ে ০টি চিত্র রেন্ডার হলে স্বয়ংক্রিয় প্রিসেট ব্যাকআপ যুক্ত করে পুনরায় রেন্ডার
+    if rendered_imgs == 0:
+        fallback_added = _auto_attach_relevant_presets(
+            state["questions"], state["subject_name"], [], max_target=3
+        )
+        if fallback_added > 0:
+            log_tool(f"🛡️ জিরো-ইমেজ গার্ড: বই থেকে ছবি ক্রপ না হওয়ায় {to_bn_num(fallback_added)}টি প্রাসঙ্গিক চিত্র যুক্ত করা হয়েছে")
+            total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
+
+    diag_count = rendered_imgs
 
     st.session_state["latest_docx"] = clean_name
     if "current_docx" in st.session_state and clean_name not in st.session_state.current_docx:
@@ -4622,25 +4847,32 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 f"\n\n[নোট: অধ্যায়টি বড় হওয়ায় প্রথমে পৃষ্ঠা {s_page}–{s_page + 24} "
                 f"পড়া হয়েছে। বাকি অংশের জন্য read_pdf_pages({s_page + 25}, {e_page}) চালাও।]"
             )
-        # অধ্যায়-শিরোনাম যাচাই ও অটো-অফসেট ক্যালিব্রেশন: স্ক্যানড PDF-এ ভুল পৃষ্ঠা এলে নিজেই পরের পৃষ্ঠা থেকে সঠিক অধ্যায় পড়ে আনা
+        # অধ্যায়-শিরোনাম যাচাই ও বহু-ধাপ অটো-অফসেট ক্যালিব্রেশন (স্ক্যানড PDF-এ প্রচ্ছদ/সূচিপত্র অফসেট স্বয়ংক্রিয়ভাবে মেলানো)
         mismatch_warn = ""
         title_words = [w for w in re.split(r"\s+", ch_title) if len(w) >= 3]
         content_norm = unicodedata.normalize("NFC", content or "").lower()
         total_p = pdf_doc.get("total_pages", e_page)
         if title_words and not any(w.lower() in content_norm for w in title_words):
-            # অফসেট +8 পৃষ্ঠা এগিয়ে আবার যাচাই করা
-            shifted_s = min(s_page + 8, total_p)
-            shifted_e = min(e_page + 8, total_p)
-            if shifted_s > s_page:
-                log_tool(f"🔄 অটো-অফসেট সংশোধন: '{ch_title}' খুঁজতে পৃষ্ঠা {shifted_s}–{shifted_e} পড়া হচ্ছে")
-                shifted_content = read_pdf_pages(start_page=shifted_s, end_page=shifted_e, filename=filename)
-                if any(w.lower() in unicodedata.normalize("NFC", shifted_content or "").lower() for w in title_words):
-                    content = shifted_content
-                else:
-                    mismatch_warn = (
-                        f"\n\n[⚠️ অধ্যায়-মিল সতর্কতা: পঠিত পৃষ্ঠা ({s_page}–{e_page})-এ '{ch_title}' শিরোনামটি স্পষ্ট পাওয়া যায়নি। "
-                        f"প্রশ্ন বানানোর আগে read_pdf_pages দিয়ে '{ch_title}' অধ্যায়ের সঠিক পৃষ্ঠা নিশ্চিত হয়ে নেবে!]"
-                    )
+            found_shifted = False
+            for delta in (6, 12, -6, 18):
+                cand_s = max(1, min(s_page + delta, total_p))
+                cand_e = max(cand_s, min(e_page + delta, total_p))
+                if cand_s == s_page:
+                    continue
+                probe_end = min(cand_s + 2, cand_e)
+                probe_txt = read_pdf_pages(start_page=cand_s, end_page=probe_end, filename=filename)
+                if any(w.lower() in unicodedata.normalize("NFC", probe_txt or "").lower() for w in title_words):
+                    log_tool(f"🔄 অটো-অফসেট সংশোধন (+{delta}): '{ch_title}' পাওয়া গেছে পৃষ্ঠা {cand_s}–{cand_e}-এ")
+                    content = read_pdf_pages(start_page=cand_s, end_page=cand_e, filename=filename)
+                    s_page, e_page = cand_s, cand_e
+                    found_shifted = True
+                    break
+            if not found_shifted:
+                mismatch_warn = (
+                    f"\n\n[⚠️ অধ্যায়-মিল সতর্কতা: পঠিত পৃষ্ঠা ({s_page}–{e_page})-এ '{ch_title}' শিরোনামটি স্পষ্ট পাওয়া যায়নি। "
+                    f"প্রশ্ন বানানোর আগে read_pdf_pages দিয়ে '{ch_title}' অধ্যায়ের সঠিক পৃষ্ঠা নিশ্চিত হয়ে নেবে!]"
+                )
+        st.session_state["last_read_pages_range"] = (s_page, e_page)
         final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}{mismatch_warn}"
         st.session_state["last_read_chapter_text"] = final_ch_out[:22000]
         st.session_state["last_read_chapter_label"] = full_header
@@ -4737,6 +4969,7 @@ def read_pdf_pages(
     )
     full_result = (header + "\n\n".join(extracted_blocks))[:22000]
     st.session_state["last_read_chapter_text"] = full_result
+    st.session_state["last_read_pages_range"] = (s_page, e_page)
     return full_result
 
 
@@ -5449,28 +5682,55 @@ def _create_agent_chat(model_name: str, history=None):
     return st.session_state.client.chats.create(**kwargs)
 
 
+def _build_preserved_context_banner() -> str:
+    """ব্যাকআপ মডেলে সুইচ করার সময় পঠিত অধ্যায় ও সাম্প্রতিক নির্দেশনা সুরক্ষিত রাখার কনটেক্সট তৈরি করে।"""
+    parts = []
+    recent_msgs = st.session_state.get("messages", [])[-4:]
+    if recent_msgs:
+        hist_lines = []
+        for m in recent_msgs:
+            role_lbl = "ব্যবহারকারী" if m.get("role") == "user" else "সহকারী"
+            txt_snip = (m.get("content") or "").strip()[:350]
+            if txt_snip:
+                hist_lines.append(f"- {role_lbl}: {txt_snip}")
+        if hist_lines:
+            parts.append("=== সাম্প্রতিক কথোপকথন (হিস্ট্রি-সুরক্ষা) ===\n" + "\n".join(hist_lines))
+
+    ch_lbl = st.session_state.get("last_read_chapter_label") or st.session_state.get("requested_chapter_target") or ""
+    ch_txt = (st.session_state.get("last_read_chapter_text") or "")[:12000]
+    if ch_txt:
+        parts.append(f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ({ch_lbl}) — কেবল এখান থেকেই প্রশ্ন বানাবে ===\n{ch_txt}")
+
+    return "\n\n".join(parts)
+
+
 def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি অক্ষুণ্ণ রেখে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে সুইচ করে।"""
+    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি ও পঠিত অধ্যায়ের টেক্সট সুরক্ষিত রেখে ব্যাকআপ মডেলে সুইচ করে।"""
     cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
-    # বর্তমান মডেলকে সবার আগে রেখে বাকি ব্যাকআপ মডেলগুলোর তালিকা তৈরি
     ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
     last_err = None
 
     for m_idx, m_name in enumerate(ordered_models):
+        send_payload = payload
         if m_idx > 0:
-            # ভিন্ন মডেলের হিস্ট্রিতে thought_signature বা অসম্পূর্ণ টুল-কল থাকলে 400 ClientError হয়,
-            # তাই ব্যাকআপ মডেলে পরিষ্কার নতুন চ্যাট সেশন তৈরি করা
+            # ভিন্ন মডেলে সুইচ করলে thought_signature ত্রুটি এড়িয়ে টেক্সট-হিস্ট্রি ও পঠিত অধ্যায় সুরক্ষিত রাখা
             try:
                 st.session_state.chat = _create_agent_chat(m_name, history=None)
                 st.session_state["active_model_name"] = m_name
-                log_tool(f"🔄 অটো-ফলব্যাক: সার্ভার ব্যস্ত থাকায় `{m_name}` মডেলে সুইচ করা হয়েছে")
+                log_tool(f"🔄 অটো-ফলব্যাক (হিস্ট্রি-সুরক্ষাসহ): `{m_name}` মডেলে সুইচ করা হয়েছে")
+                ctx_banner = _build_preserved_context_banner()
+                if ctx_banner:
+                    if isinstance(payload, list):
+                        send_payload = [ctx_banner + "\n\n=== বর্তমান অনুরোধ ==="] + list(payload)
+                    else:
+                        send_payload = f"{ctx_banner}\n\n=== বর্তমান অনুরোধ ===\n{payload}"
             except Exception as ce:
                 last_err = ce
                 continue
 
         for attempt in range(1, 3):
             try:
-                return st.session_state.chat.send_message(payload)
+                return st.session_state.chat.send_message(send_payload)
             except errors.ServerError as e:
                 last_err = e
                 if attempt < 2:
@@ -5876,6 +6136,8 @@ with st.sidebar:
             "active_excel_sheets",
             "last_read_chapter_text",
             "last_read_chapter_label",
+            "last_read_pages_range",
+            "requested_chapter_target",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
@@ -6123,6 +6385,11 @@ with st.sidebar:
                 f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
+            # নতুন প্রশ্নপত্রের আগে পুরোনো অধ্যায়ের ক্যাশ পরিষ্কার করা (যাতে ভুল অধ্যায়ের প্রশ্ন না আসে)
+            st.session_state["last_read_chapter_text"] = ""
+            st.session_state["last_read_chapter_label"] = target_part
+            st.session_state["last_read_pages_range"] = None
+            st.session_state["requested_chapter_target"] = target_part
             st.session_state["pending_sidebar_prompt"] = (
                 auto_prompt,
                 short_badge,
