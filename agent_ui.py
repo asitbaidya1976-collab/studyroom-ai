@@ -1950,8 +1950,8 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.set_xlim(-2.5, 2.5)
                 ax.set_ylim(-1.5, 1.5)
 
-            else:
-                # বেগ-সময় (v-t) বা সরণ-সময় (s-t) লেখচিত্র
+            elif any(k in combined for k in ("বেগ-সময়", "বেগ-সময়", "সরণ-সময়", "সরণ-সময়", "সমত্বরণ", "মন্দন")):
+                # কেবল গতি অধ্যায়ের স্পষ্ট উল্লেখ থাকলেই বেগ-সময় (v-t) লেখচিত্র আঁকা হবে
                 ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
                 ax.plot([0, 1.5, 3.0, 3.8], [0, 2.4, 2.4, 0], color="#1E3A8A", lw=1.7)
                 ax.text(-0.25, 3.1, "v", fontsize=8.5, fontweight="bold")
@@ -1962,6 +1962,9 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.text(3.55, 1.3, "C", fontsize=8, fontweight="bold")
                 ax.set_xlim(-0.5, 4.4)
                 ax.set_ylim(-0.5, 3.6)
+            else:
+                plt.close("all")
+                return False
 
         # === ২. রসায়ন (পরমাণু শক্তিস্তর, তাপোৎপাদী/তাপহারী বিক্রিয়া লেখচিত্র) ===
         elif has_chem and not has_geo:
@@ -2217,6 +2220,12 @@ def _is_preset_relevant(dtype: str, subject_name: str, combined_text: str) -> bo
         if not any(k in txt for k in ("তাপ", "গলন", "স্ফুটন", "বরফ", "বাষ্প", "অবস্থা", "কণা", "লেখচিত্র", "চিত্র", "কঠিন", "তরল", "গ্যাস", "শীতল")):
             return False
 
+    motion_presets = ("vt_graph", "velocity_time", "st_graph", "distance_time")
+    if dtype in motion_presets:
+        # গতি অধ্যায়ের শব্দ (বেগ, সরণ, ত্বরণ, মন্দন) ছাড়া অন্য অধ্যায়ে vt_graph/st_graph বসানো যাবে না
+        if not any(k in txt for k in ("বেগ", "সরণ", "ত্বরণ", "মন্দন", "গতি", "অতিক্রান্ত দূরত্ব")):
+            return False
+
     return True
 
 
@@ -2418,6 +2427,177 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.text(0.1, -0.3, "O", fontsize=8, fontweight="bold")
             ax.set_xlim(-2.5, 2.5)
             ax.set_ylim(-1.5, 1.5)
+
+        elif dtype in ("vernier_scale", "vernier", "calipers"):
+            # প্রধান স্কেল ও ভার্নিয়ার স্কেল (১ম অধ্যায়: পরিমাপ)
+            ax.add_patch(patches.Rectangle((0, 1.0), 4.4, 0.65, facecolor="#F3F4F6", edgecolor="#111827", lw=1.2))
+            for i_m in range(0, 21):
+                xm = 0.2 + i_m * 0.2
+                h_t = 0.28 if i_m % 5 == 0 else 0.16
+                ax.plot([xm, xm], [1.0, 1.0 + h_t], color="#111827", lw=0.9)
+                if i_m % 5 == 0:
+                    ax.text(xm, 1.38, str(i_m // 5), ha="center", fontsize=7, fontweight="bold")
+            ax.add_patch(patches.Rectangle((1.15, 0.35), 1.9, 0.65, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+            for i_v in range(0, 11):
+                xv = 1.22 + i_v * 0.175
+                h_v = 0.25 if i_v % 5 == 0 else 0.14
+                ax.plot([xv, xv], [1.0, 1.0 - h_v], color="#1E3A8A", lw=0.9)
+                if i_v % 5 == 0:
+                    ax.text(xv, 0.45, str(i_v), ha="center", fontsize=6.5, fontweight="bold", color="#1E3A8A")
+            ax.text(2.2, 1.8, "Main Scale (cm)", ha="center", fontsize=7.5, fontweight="bold")
+            ax.text(2.1, 0.05, "Vernier Scale", ha="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.set_xlim(-0.1, 4.6)
+            ax.set_ylim(-0.15, 2.05)
+
+        elif dtype in ("inclined_plane", "force_block"):
+            # আনত তল ও ব্লকের ওপর ক্রিয়াশীল বল (৩য় অধ্যায়: বল)
+            ax.plot([0, 3.8, 3.8, 0], [0, 0, 2.1, 0], color="#111827", lw=1.5)
+            ax.fill([0, 3.8, 3.8], [0, 0, 2.1], color="#F3F4F6")
+            ang = math.atan2(2.1, 3.8)
+            bx, by = 1.85, 1.85 * math.tan(ang)
+            rect = patches.Rectangle((bx - 0.35, by), 0.7, 0.45, angle=math.degrees(ang), facecolor="#FEF3C7", edgecolor="#92400E", lw=1.3)
+            ax.add_patch(rect)
+            ax.annotate("", xy=(bx + 0.9, by + 0.5), xytext=(bx + 0.1, by + 0.25), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.5))
+            ax.text(bx + 0.95, by + 0.55, "F", fontsize=8.5, fontweight="bold", color="#DC2626")
+            ax.annotate("", xy=(bx, by - 0.85), xytext=(bx, by + 0.15), arrowprops=dict(arrowstyle="->", color="#1E3A8A", lw=1.4))
+            ax.text(bx + 0.1, by - 0.85, "mg", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(0.55, 0.12, "θ", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-0.2, 4.2)
+            ax.set_ylim(-0.3, 2.5)
+
+        elif dtype in ("pendulum", "simple_pendulum"):
+            # সরল দোলক: বিভব শক্তি ও গতিশক্তি রূপান্তর (৪র্থ অধ্যায়: কাজ, ক্ষমতা ও শক্তি)
+            ax.plot([-1.4, 1.4], [2.4, 2.4], color="#111827", lw=2.2)
+            ax.plot([0, 0], [2.4, 0.5], color="#9CA3AF", ls="--", lw=1.0)
+            ax.plot([0, -1.15], [2.4, 0.85], color="#1E3A8A", lw=1.4)
+            ax.plot([0, 1.15], [2.4, 0.85], color="#1E3A8A", lw=1.4)
+            ax.add_patch(patches.Circle((0, 0.5), 0.16, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.3))
+            ax.add_patch(patches.Circle((-1.15, 0.85), 0.16, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.3))
+            ax.add_patch(patches.Circle((1.15, 0.85), 0.16, facecolor="#FBCFE8", edgecolor="#9D174D", lw=1.3))
+            ax.text(-1.42, 0.85, "A", fontsize=8.5, fontweight="bold", color="#9D174D")
+            ax.text(0.0, 0.12, "B", ha="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+            ax.text(1.38, 0.85, "C", fontsize=8.5, fontweight="bold", color="#9D174D")
+            ax.text(0.08, 2.52, "O", fontsize=8, fontweight="bold")
+            ax.set_xlim(-1.8, 1.8)
+            ax.set_ylim(-0.1, 2.8)
+
+        elif dtype in ("hydraulic_press", "pascal_law", "pressure_piston"):
+            # হাইড্রোলিক প্রেস / প্যাসকেলের সূত্র (৫ম অধ্যায়: পদার্থের অবস্থা ও চাপ)
+            ax.fill([0.3, 0.9, 0.9, 2.3, 2.3, 3.7, 3.7, 0.3], [1.6, 1.6, 0.6, 0.6, 1.6, 1.6, 0.0, 0.0], color="#DBEAFE", edgecolor="#1E3A8A", lw=1.4)
+            ax.add_patch(patches.Rectangle((0.3, 1.6), 0.6, 0.18, facecolor="#9CA3AF", edgecolor="#111827", lw=1.1))
+            ax.add_patch(patches.Rectangle((2.3, 1.6), 1.4, 0.18, facecolor="#9CA3AF", edgecolor="#111827", lw=1.1))
+            ax.annotate("", xy=(0.6, 1.8), xytext=(0.6, 2.5), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.6))
+            ax.annotate("", xy=(3.0, 2.55), xytext=(3.0, 1.8), arrowprops=dict(arrowstyle="->", color="#166534", lw=1.8))
+            ax.text(0.6, 2.6, "F1", ha="center", fontsize=8.5, fontweight="bold", color="#DC2626")
+            ax.text(3.0, 2.62, "F2", ha="center", fontsize=8.5, fontweight="bold", color="#166534")
+            ax.text(0.6, 1.25, "A1", ha="center", fontsize=8, fontweight="bold")
+            ax.text(3.0, 1.25, "A2", ha="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(0.0, 4.0)
+            ax.set_ylim(-0.2, 2.95)
+
+        elif dtype in ("temp_scale", "thermometer_scale"):
+            # সেলসিয়াস, ফারেনহাইট ও কেলভিন স্কেল (৬ষ্ঠ অধ্যায়: বস্তুর ওপর তাপের প্রভাব)
+            xs_s = [0.6, 1.9, 3.2]
+            lbls = [("°C", "0°", "100°"), ("°F", "32°", "212°"), ("K", "273", "373")]
+            for sx, (unit_s, lo_s, hi_s) in zip(xs_s, lbls):
+                ax.add_patch(patches.Rectangle((sx - 0.15, 0.3), 0.3, 2.1, facecolor="#FEF3C7", edgecolor="#111827", lw=1.2))
+                ax.plot([sx - 0.25, sx + 0.25], [0.6, 0.6], color="#1E3A8A", lw=1.2)
+                ax.plot([sx - 0.25, sx + 0.25], [2.1, 2.1], color="#DC2626", lw=1.2)
+                ax.text(sx, 2.55, unit_s, ha="center", fontsize=8.5, fontweight="bold")
+                ax.text(sx + 0.32, 0.55, lo_s, fontsize=7.2, fontweight="bold", color="#1E3A8A")
+                ax.text(sx + 0.32, 2.05, hi_s, fontsize=7.2, fontweight="bold", color="#DC2626")
+            ax.set_xlim(0.1, 4.1)
+            ax.set_ylim(0.1, 2.9)
+
+        elif dtype in ("prism_refraction", "prism", "refraction"):
+            # প্রিজমে আলোর প্রতিসরণ ও বিচ্ছুরণ (৯ম অধ্যায়: আলোর প্রতিসরণ)
+            ax.plot([0.8, 3.0, 1.9, 0.8], [0.2, 0.2, 2.2, 0.2], color="#1E3A8A", lw=1.6)
+            ax.fill([0.8, 3.0, 1.9], [0.2, 0.2, 2.2], color="#DBEAFE", alpha=0.55)
+            ax.plot([0.0, 1.35], [0.95, 1.2], color="#DC2626", lw=1.5)
+            ax.plot([1.35, 2.45], [1.2, 1.2], color="#D97706", lw=1.4)
+            ax.plot([2.45, 3.7], [1.2, 0.75], color="#7C3AED", lw=1.5)
+            ax.text(1.9, 2.32, "A", ha="center", fontsize=8.5, fontweight="bold")
+            ax.text(0.65, 0.1, "B", fontsize=8.5, fontweight="bold")
+            ax.text(3.1, 0.1, "C", fontsize=8.5, fontweight="bold")
+            ax.text(0.35, 1.2, "i", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(3.25, 1.05, "e", fontsize=8, fontweight="bold", color="#7C3AED")
+            ax.set_xlim(-0.2, 3.9)
+            ax.set_ylim(-0.1, 2.6)
+
+        elif dtype in ("electric_field", "charges"):
+            # ধনাত্মক ও ঋণাত্মক আধানের তড়িৎ বলরেখা (১০ম অধ্যায়: স্থির বিদ্যুৎ)
+            ax.add_patch(patches.Circle((-1.1, 0), 0.32, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.5))
+            ax.add_patch(patches.Circle((1.1, 0), 0.32, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.5))
+            ax.text(-1.1, 0, "+q1", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.text(1.1, 0, "-q2", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.annotate("", xy=(0.75, 0), xytext=(-0.75, 0), arrowprops=dict(arrowstyle="->", color="#111827", lw=1.2))
+            t_arc = np.linspace(-1.0, 1.0, 60)
+            ax.plot(t_arc * 0.95, 0.65 * (1 - t_arc ** 2) + 0.15, color="#374151", lw=1.0, ls="--")
+            ax.plot(t_arc * 0.95, -(0.65 * (1 - t_arc ** 2) + 0.15), color="#374151", lw=1.0, ls="--")
+            ax.text(0.0, -1.05, "d", ha="center", fontsize=8.5, fontweight="bold")
+            ax.set_xlim(-1.8, 1.8)
+            ax.set_ylim(-1.3, 1.1)
+
+        elif dtype in ("concave_mirror", "mirror_reflection", "spherical_mirror"):
+            # অবতল দর্পণে আলোর প্রতিফলন (৮ম অধ্যায়: আলোর প্রতিফলন)
+            ax.axhline(0, color="#111827", lw=1.2)
+            # অবতল দর্পণের বক্ররেখা
+            theta_m = np.linspace(-0.75, 0.75, 80)
+            mx = 1.65 + 0.45 * np.cos(theta_m) - 0.45
+            my = 1.65 * np.sin(theta_m)
+            ax.plot(mx, my, color="#1E3A8A", lw=2.2)
+            # পেছনের প্রলেপ (হ্যাচ লাইন)
+            for ti in np.linspace(-0.65, 0.65, 9):
+                hx = 1.65 + 0.45 * np.cos(ti) - 0.45
+                hy = 1.65 * np.sin(ti)
+                ax.plot([hx, hx + 0.14], [hy, hy + 0.08], color="#6B7280", lw=0.8)
+            # প্রধান ফোকাস (F), বক্রতার কেন্দ্র (C), মেরু (P)
+            ax.plot([-0.6, 0.55, 1.65], [0, 0, 0], "ko", markersize=3)
+            ax.text(-0.6, -0.32, "C", ha="center", fontsize=8, fontweight="bold")
+            ax.text(0.55, -0.32, "F", ha="center", fontsize=8, fontweight="bold")
+            ax.text(1.78, -0.32, "P", ha="center", fontsize=8, fontweight="bold")
+            # লক্ষ্যবস্তু ও আলোকরশ্মি
+            ax.annotate("", xy=(-1.25, 0.85), xytext=(-1.25, 0.0), arrowprops=dict(arrowstyle="->", color="#166534", lw=1.6))
+            ax.text(-1.42, 0.5, "O", fontsize=8, fontweight="bold", color="#166534")
+            ax.plot([-1.25, 1.52, -0.3], [0.85, 0.85, -0.68], color="#DC2626", lw=1.2)
+            ax.plot([-1.25, 0.55, 1.56], [0.85, 0.0, -0.45], color="#D97706", lw=1.1, ls="--")
+            ax.set_xlim(-1.8, 2.2)
+            ax.set_ylim(-1.4, 1.4)
+
+        elif dtype in ("transformer", "electromagnet", "solenoid"):
+            # ট্রান্সফরমার / তাড়িতচৌম্বক আবেশ (১২শ অধ্যায়: বিদ্যুতের চৌম্বক ক্রিয়া)
+            # আয়তাকার কাঁচা লোহার কোর
+            ax.add_patch(patches.Rectangle((-1.4, -1.0), 2.8, 2.0, facecolor="#E5E7EB", edgecolor="#111827", lw=1.5))
+            ax.add_patch(patches.Rectangle((-0.85, -0.5), 1.7, 1.0, facecolor="#FFFFFF", edgecolor="#111827", lw=1.2))
+            # মুখ্য কুণ্ডলী (বাম পাশে - Np)
+            for cy in [-0.7, -0.35, 0.0, 0.35, 0.7]:
+                ax.plot([-1.58, -0.78], [cy, cy + 0.12], color="#DC2626", lw=1.8)
+            ax.text(-1.95, 0.0, "Vp\nNp", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#DC2626")
+            # গৌণ কুণ্ডলী (ডান পাশে - Ns)
+            for cy in [-0.65, -0.15, 0.35]:
+                ax.plot([0.78, 1.58], [cy, cy + 0.12], color="#1E3A8A", lw=1.8)
+            ax.text(1.98, 0.0, "Vs\nNs", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.text(0.0, -1.32, "Transformer Core", ha="center", fontsize=7.5, fontweight="bold")
+            ax.set_xlim(-2.45, 2.45)
+            ax.set_ylim(-1.55, 1.3)
+
+        elif dtype in ("pn_diode", "diode", "radioactive_decay"):
+            # p-n জংশন ডায়োড ও সম্মুখী বায়াস (১৩শ অধ্যায়: তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
+            ax.add_patch(patches.Rectangle((-1.5, -0.55), 1.5, 1.1, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.4))
+            ax.add_patch(patches.Rectangle((0.0, -0.55), 1.5, 1.1, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.plot([0.0, 0.0], [-0.55, 0.55], color="#111827", lw=2.0, ls="--")
+            ax.text(-0.75, 0.15, "p-type", ha="center", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(-0.75, -0.22, "+  +  +", ha="center", fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.text(0.75, 0.15, "n-type", ha="center", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.text(0.75, -0.22, "-  -  -", ha="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            # সার্কিট ও ব্যাটারি সংযোগ
+            ax.plot([-1.5, -1.9, -1.9, -0.15], [0.0, 0.0, -1.2, -1.2], color="#111827", lw=1.2)
+            ax.plot([1.5, 1.9, 1.9, 0.15], [0.0, 0.0, -1.2, -1.2], color="#111827", lw=1.2)
+            ax.plot([-0.15, -0.15], [-1.42, -0.98], color="#DC2626", lw=2.0)
+            ax.plot([0.15, 0.15], [-1.32, -1.08], color="#111827", lw=2.0)
+            ax.text(0.0, 0.78, "p-n Junction", ha="center", fontsize=8, fontweight="bold")
+            ax.set_xlim(-2.2, 2.2)
+            ax.set_ylim(-1.6, 1.05)
 
         # === ৩. গণিত (Math) ===
         elif dtype == "venn":
@@ -3174,12 +3354,13 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
-        if diagram_type:
+        # কাস্টম matplotlib কোড (প্রশ্নের নির্দিষ্ট মানসহ) থাকলে সেটিকে অগ্রাধিকার দেওয়া
+        if stim_diag_code:
+            has_diag = _render_inline_diagram(stim_diag_code, diag_file)
+        if not has_diag and diagram_type:
             has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
-            has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-            if not has_diag:
-                has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
+            has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
             temp_diagrams.append(diag_file)
             p_img = doc.add_paragraph()
@@ -3347,12 +3528,22 @@ def _auto_attach_relevant_presets(
         ]
     elif any(k in subj for k in ("পদার্থ", "physics")):
         subject_rules = [
+            ("vernier_scale", ("ভার্নিয়ার", "ভার্নিয়ার", "স্লাইড ক্যালিপার্স", "প্রধান স্কেল", "স্ক্রু গজ")),
             ("vt_graph", ("বেগ-সময়", "বেগ-সময়", "সমত্বরণ", "মন্দন", "বেগ বৃদ্ধি")),
             ("st_graph", ("সরণ-সময়", "সরণ-সময়", "সুষম বেগ")),
+            ("inclined_plane", ("আনত তল", "ঘর্ষণ বল", "প্রযুক্ত বল", "নিউটনের")),
+            ("pendulum", ("সরল দোলক", "বিভব শক্তি", "গতিশক্তি", "দোলন")),
+            ("hydraulic_press", ("প্যাসকেল", "হাইড্রোলিক", "পিস্টন", "তরলের চাপ", "প্লবতা", "আর্কিমিডিস")),
+            ("temp_scale", ("সেলসিয়াস", "সেলসিয়াস", "ফারেনহাইট", "কেলভিন", "থার্মোমিটার", "তাপমাত্রা স্কেল")),
+            ("wave", ("তরঙ্গ", "তরঙ্গদৈর্ঘ্য", "কম্পাঙ্ক", "বিস্তার", "প্রতিধ্বনি")),
+            ("concave_mirror", ("অবতল দর্পণ", "উত্তল দর্পণ", "গোলীয় দর্পণ", "গোলীয় দর্পণ", "আলোর প্রতিফলন", "বক্রতার কেন্দ্র")),
+            ("prism_refraction", ("প্রিজম", "প্রতিসরণ", "বিচ্ছুরণ", "আপতন কোণ", "সংকট কোণ")),
+            ("convex_lens", ("উত্তল লেন্স", "অবতল লেন্স", "ফোকাস দূরত্ব", "লেন্সের ক্ষমতা")),
+            ("electric_field", ("কুলম্ব", "আধান", "তড়িৎ ক্ষেত্র", "তড়িৎ ক্ষেত্র", "বলরেখা", "স্থির বিদ্যুৎ")),
             ("circuit_series", ("শ্রেণি বর্তনী", "শ্রেণি সমবায়", "তুল্য রোধ", "বর্তনী")),
             ("circuit_parallel", ("সমান্তরাল বর্তনী", "সমান্তরাল সমবায়")),
-            ("wave", ("তরঙ্গ", "তরঙ্গদৈর্ঘ্য", "কম্পাঙ্ক", "বিস্তার")),
-            ("convex_lens", ("উত্তল লেন্স", "ফোকাস দূরত্ব", "বিবর্ধন", "দর্পণ")),
+            ("transformer", ("ট্রান্সফরমার", "তাড়িতচৌম্বক", "তাড়িতচৌম্বক", "সলিনয়েড", "সলিনয়েড", "মুখ্য কুণ্ডলী", "গৌণ কুণ্ডলী", "চৌম্বক ক্রিয়া", "চৌম্বক ক্রিয়া")),
+            ("pn_diode", ("ডায়োড", "ডায়োড", "অর্ধপরিবাহী", "সেমিকন্ডাক্টর", "p-n", "ট্রানজিস্টর", "রেকটিফায়ার", "তেজস্ক্রিয়", "তেজস্ক্রিয়", "অর্ধায়ু", "অর্ধায়ু")),
         ]
     elif any(k in subj for k in ("গণিত", "math")):
         subject_rules = [
@@ -4866,12 +5057,12 @@ agent_instruction = """
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
      - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
-       * পদার্থবিজ্ঞান: `"vt_graph"` (বেগ-সময়), `"st_graph"` (সরণ-সময়), `"circuit_series"` (শ্রেণি বর্তনী), `"circuit_parallel"` (সমান্তরাল বর্তনী), `"wave"` (তরঙ্গ), `"convex_lens"` (উত্তল লেন্স)
+       * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (আনত তল/বল), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র/চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল/তাপ), ৭ম অধ্যায় `"wave"` (তরঙ্গ ও শব্দ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/বিদ্যুতের চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
        * জীববিজ্ঞান: `"mitochondria"`, `"chloroplast"`, `"nucleus"`, `"plant_cell"`, `"animal_cell"`, `"mitosis_metaphase"`, `"mitosis_anaphase"`, `"cell_cycle"`, `"neuron"`, `"stomata"`
-     - বিশেষ কোনো কাস্টম চিত্র লাগলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দিতে পারো।
+     - প্রশ্নে নির্দিষ্ট সংখ্যা বা মান (যেমন $10\text{ m/s}$, $5\text{ s}$, $F_1=20\text{ N}$) দেখাতে হলে প্রিসেটের বদলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দাও (এটিকে অগ্রাধিকার দেওয়া হবে; লেবেল ইংরেজিতে লিখবে যাতে বক্স না আসে)। গতি অধ্যায় ছাড়া কখনোই `vt_graph` বা `st_graph` দেবে না।
      - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
      - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
