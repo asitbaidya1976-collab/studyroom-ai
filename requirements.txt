@@ -1,8 +1,11 @@
 streamlit
 google-genai
 python-dotenv
+pypdf
+pypdfium2
+Pillow
 python-docx
 openpyxl
 matplotlib
-pypdf
+numpy
 edge-tts
