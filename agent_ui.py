@@ -6,6 +6,8 @@ import inspect
 import io
 import json
 import math
+import random
+from PIL import Image
 import os
 import re
 import smtplib
@@ -3156,6 +3158,105 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
         return False
 
 
+def _get_pdf_page_pil_image(raw_bytes: bytes, page_num: int):
+    """PDF-এর নির্দিষ্ট পৃষ্ঠাকে (1-indexed) PIL Image হিসেবে বের করে (স্ক্যানড ও টেক্সট উভয় PDF-এর জন্য)।"""
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        if page_num < 1 or page_num > len(reader.pages):
+            return None
+        page = reader.pages[page_num - 1]
+        best_img = None
+        best_area = 0
+        for img_obj in getattr(page, "images", []):
+            try:
+                pil_im = Image.open(io.BytesIO(img_obj.data)).convert("RGB")
+                area = pil_im.width * pil_im.height
+                if area > best_area:
+                    best_area = area
+                    best_img = pil_im
+            except Exception:
+                continue
+        if best_img is not None and best_area >= 40000:
+            return best_img
+    except Exception:
+        pass
+    # pypdfium2 ইনস্টল থাকলে ভেক্টর/টেক্সট PDF পৃষ্ঠাও সরাসরি রেন্ডার করা
+    try:
+        import pypdfium2 as pdfium
+        pdf_doc_r = pdfium.PdfDocument(raw_bytes)
+        if 1 <= page_num <= len(pdf_doc_r):
+            bmp = pdf_doc_r[page_num - 1].render(scale=2)
+            return bmp.to_pil().convert("RGB")
+    except Exception:
+        pass
+    return None
+
+
+def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> bool:
+    """আপলোড করা PDF বইয়ের নির্দিষ্ট পৃষ্ঠা থেকে Gemini Vision-এর সাহায্যে
+    আসল চিত্রটির (Figure/Diagram) অবস্থান শনাক্ত করে হুবহু ক্রপ করে PNG তৈরি করে।
+    """
+    try:
+        p_no = int(str(page_num).translate(_BN_DIGITS_MAP))
+    except Exception:
+        return False
+
+    pdf_doc = _find_pdf_doc()
+    if not pdf_doc or not pdf_doc.get("raw_bytes") or "client" not in st.session_state:
+        return False
+
+    page_img = _get_pdf_page_pil_image(pdf_doc["raw_bytes"], p_no)
+    if page_img is None:
+        return False
+
+    try:
+        img_buf = io.BytesIO()
+        page_img.save(img_buf, format="JPEG", quality=88)
+        img_bytes = img_buf.getvalue()
+
+        desc_clean = (figure_desc or "প্রধান চিত্র বা ডায়াগ্রাম").strip()
+        box_prompt = (
+            f"এই পাঠ্যবইয়ের পৃষ্ঠাটি থেকে '{desc_clean}' চিত্রটি (বা এই পৃষ্ঠার সবচেয়ে প্রাসঙ্গিক চিত্র/ডায়াগ্রামটি) খুঁজে বের করো। "
+            "চিত্রটির চারপাশের লেবেলসহ (ক্যাপশন বাদে বা ক্যাপশনসহ) নির্ভুল বাউন্ডিং বক্স "
+            "0 থেকে 1000 স্কেলে শুধুমাত্র এই JSON ফরম্যাটে দাও: "
+            '{"box_2d": [ymin, xmin, ymax, xmax]} '
+            'আর এই পৃষ্ঠায় কোনো চিত্র/ডায়াগ্রাম না থাকলে {"box_2d": null} দাও।'
+        )
+        part = types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
+        res = _generate_content_with_fallback(
+            st.session_state.client,
+            contents=[part, box_prompt],
+            config=types.GenerateContentConfig(temperature=0.05),
+        )
+        jm = re.search(r"\{.*\}", res.text or "", re.DOTALL)
+        if not jm:
+            return False
+        parsed = json.loads(jm.group(0))
+        box = parsed.get("box_2d")
+        if not isinstance(box, list) or len(box) != 4:
+            return False
+        ymin, xmin, ymax, xmax = [float(v) for v in box]
+        if ymax <= ymin or xmax <= xmin:
+            return False
+
+        w, h = page_img.size
+        pad_x = int(w * 0.012)
+        pad_y = int(h * 0.012)
+        left = max(0, int((xmin / 1000.0) * w) - pad_x)
+        top = max(0, int((ymin / 1000.0) * h) - pad_y)
+        right = min(w, int((xmax / 1000.0) * w) + pad_x)
+        bottom = min(h, int((ymax / 1000.0) * h) + pad_y)
+
+        if (right - left) < 40 or (bottom - top) < 40:
+            return False
+
+        cropped = page_img.crop((left, top, right, bottom))
+        cropped.save(out_png, format="PNG")
+        return os.path.exists(out_png)
+    except Exception:
+        return False
+
+
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
     plt.close("all")
@@ -3311,11 +3412,20 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         if "প্রযোজ্য" in stim_title or "উদ্দীপক" in stim_title:
             stim_title = ""
 
+    raw_bfig = q.get("book_figure") or q.get("textbook_figure") or q.get("pdf_figure")
+    book_figure = None
+    if isinstance(raw_bfig, dict) and raw_bfig.get("page"):
+        book_figure = {
+            "page": raw_bfig.get("page"),
+            "description": _fix_bangla_glitches(str(raw_bfig.get("description") or raw_bfig.get("caption") or "").strip()),
+        }
+
     return {
         "q_no": q_no,
         "stimulus_title": stim_title,
         "stimulus_text": stim_text,
         "stimulus_table": stim_table,
+        "book_figure": book_figure,
         "stimulus_diagram_code": stim_diag_code,
         "diagram_type": diagram_type,
         "question_text": q_text,
@@ -3515,9 +3625,20 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
 
         diag_file = f"_exam_diag_{int(time.time() * 1000)}_{idx}.png"
         has_diag = False
-        # কাস্টম matplotlib কোড (প্রশ্নের নির্দিষ্ট মানসহ) থাকলে সেটিকে অগ্রাধিকার দেওয়া
-        if stim_diag_code:
+        book_fig = q.get("book_figure")
+        # ১ম অগ্রাধিকার: আপলোড করা মূল পাঠ্যবইয়ের পৃষ্ঠা থেকে আসল চিত্র ক্রপ করে বসানো
+        if isinstance(book_fig, dict) and book_fig.get("page"):
+            has_diag = _extract_book_figure_crop(
+                book_fig.get("page"),
+                book_fig.get("description") or q_text,
+                diag_file,
+            )
+            if has_diag:
+                log_tool(f"🖼️ বইয়ের আসল চিত্র ক্রপ: পৃষ্ঠা {to_bn_num(book_fig.get('page'))} ({book_fig.get('description') or 'চিত্র'})")
+        # ২য় অগ্রাধিকার: কাস্টম matplotlib কোড
+        if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
+        # ৩য় অগ্রাধিকার: প্রিসেট চিত্র (কেবল তখনই যদি বইয়ের চিত্র না থাকে)
         if not has_diag and diagram_type:
             has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
@@ -3770,6 +3891,31 @@ def _auto_attach_relevant_presets(
     return added
 
 
+def _shuffle_question_options(questions_batch: list[dict]) -> None:
+    """প্রতিটি সাধারণ প্রশ্নের (ক, খ, গ, ঘ) অপশনগুলো এলোমেলো (Shuffle) করে
+    সঠিক উত্তর (correct_option) আপডেট করে, যাতে সব প্রশ্নের উত্তর (ক) না হয়।
+    """
+    labels = ["ক", "খ", "গ", "ঘ"]
+    lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
+    for q in questions_batch:
+        opts = q.get("options") or []
+        if len(opts) != 4:
+            continue
+        # বহুপদী (i ও ii) বা 'উপরের সবগুলো' জাতীয় অপশন থাকলে শাফল না করা
+        joined_o = " ".join(str(x) for x in opts)
+        if "i ও ii" in joined_o or "সবগুলো" in joined_o or "সবকটি" in joined_o or "কোনোটিই নয়" in joined_o or "কোনটিই নয়" in joined_o:
+            continue
+        corr_lbl = q.get("correct_option") or "ক"
+        corr_idx = lbl_to_idx.get(corr_lbl, 0)
+        paired = [(opts[i], i == corr_idx) for i in range(4)]
+        random.shuffle(paired)
+        q["options"] = [p[0] for p in paired]
+        for new_i, (_, is_corr) in enumerate(paired):
+            if is_corr:
+                q["correct_option"] = labels[new_i]
+                break
+
+
 def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) -> int:
     """Word ফাইল সেভ করার আগে প্রতিটি প্রশ্নের ৪টি অপশন ও সঠিক উত্তর (correct_option)
     পঠিত অধ্যায়ের টেক্সট এবং পাঠ্যবইয়ের তথ্যের সাথে মিলিয়ে (temperature=0.0) যাচাই ও সংশোধন করে।
@@ -4002,24 +4148,20 @@ def create_board_exam_paper(
             "এবং উদ্দীপক থাকলে 'stimulus_text' দিয়ে আবার কল করো।"
         )
 
-    # প্রাসঙ্গিক চিত্রযুক্ত প্রশ্ন নিশ্চিতকরণ (কমপক্ষে ২–৩টি প্রাসঙ্গিক প্রিসেট চিত্র)
-    auto_diag_added = _auto_attach_relevant_presets(
-        normalized_batch, state["subject_name"], state["questions"], max_target=3
-    )
-    if auto_diag_added > 0:
-        log_tool(f"🖼️ স্মার্ট চিত্র সংযোজক: {to_bn_num(auto_diag_added)}টি প্রাসঙ্গিক প্রশ্নে স্বয়ংক্রিয়ভাবে চিত্র যুক্ত করা হয়েছে")
-
     # স্বয়ংক্রিয় উত্তরমালা যাচাই ও সংশোধন (Auto Answer-Key Auditor)
     fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
     if fixed_ans_cnt > 0:
         log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(fixed_ans_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
+
+    # অটো-অপশন শাফলিং: সব উত্তর যেন (ক) না হয়ে (ক, খ, গ, ঘ)-এ সমানভাবে ছড়িয়ে থাকে
+    _shuffle_question_options(normalized_batch)
 
     state["questions"].extend(normalized_batch)
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
     # চিত্রের সংখ্যা কম হলেও ফাইল তৈরি বাতিল না করে সরাসরি রেন্ডার করা (যাতে ডাউনলোড বাটন সবসময় আসে)
-    diag_count = sum(1 for x in state["questions"] if str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
+    diag_count = sum(1 for x in state["questions"] if x.get("book_figure") or str(x.get("stimulus_diagram_code") or "").strip() or str(x.get("diagram_type") or "").strip())
 
     total_now = _render_board_docx_from_state(clean_name, state)
 
@@ -4480,17 +4622,25 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 f"\n\n[নোট: অধ্যায়টি বড় হওয়ায় প্রথমে পৃষ্ঠা {s_page}–{s_page + 24} "
                 f"পড়া হয়েছে। বাকি অংশের জন্য read_pdf_pages({s_page + 25}, {e_page}) চালাও।]"
             )
-        # অধ্যায়-শিরোনাম যাচাই (Chapter-Mismatch Guard): স্ক্যানড PDF-এ পৃষ্ঠা অফসেট ভুল থাকলে সতর্ক করা
+        # অধ্যায়-শিরোনাম যাচাই ও অটো-অফসেট ক্যালিব্রেশন: স্ক্যানড PDF-এ ভুল পৃষ্ঠা এলে নিজেই পরের পৃষ্ঠা থেকে সঠিক অধ্যায় পড়ে আনা
         mismatch_warn = ""
         title_words = [w for w in re.split(r"\s+", ch_title) if len(w) >= 3]
         content_norm = unicodedata.normalize("NFC", content or "").lower()
+        total_p = pdf_doc.get("total_pages", e_page)
         if title_words and not any(w.lower() in content_norm for w in title_words):
-            mismatch_warn = (
-                f"\n\n[⚠️ অধ্যায়-মিল সতর্কতা: পঠিত পৃষ্ঠা ({s_page}–{e_page})-এ '{ch_title}' শিরোনামটি স্পষ্ট পাওয়া যায়নি। "
-                f"প্রচ্ছদ/সূচিপত্রের অফসেটের কারণে অধ্যায়টি কয়েক পৃষ্ঠা পরে থাকতে পারে—প্রশ্ন বানানোর আগে "
-                f"read_pdf_pages({min(e_page + 1, pdf_doc.get('total_pages', e_page))}, {min(e_page + 10, pdf_doc.get('total_pages', e_page))}) "
-                f"চালিয়ে সঠিক অধ্যায়টি নিশ্চিত হয়ে নেবে!]"
-            )
+            # অফসেট +8 পৃষ্ঠা এগিয়ে আবার যাচাই করা
+            shifted_s = min(s_page + 8, total_p)
+            shifted_e = min(e_page + 8, total_p)
+            if shifted_s > s_page:
+                log_tool(f"🔄 অটো-অফসেট সংশোধন: '{ch_title}' খুঁজতে পৃষ্ঠা {shifted_s}–{shifted_e} পড়া হচ্ছে")
+                shifted_content = read_pdf_pages(start_page=shifted_s, end_page=shifted_e, filename=filename)
+                if any(w.lower() in unicodedata.normalize("NFC", shifted_content or "").lower() for w in title_words):
+                    content = shifted_content
+                else:
+                    mismatch_warn = (
+                        f"\n\n[⚠️ অধ্যায়-মিল সতর্কতা: পঠিত পৃষ্ঠা ({s_page}–{e_page})-এ '{ch_title}' শিরোনামটি স্পষ্ট পাওয়া যায়নি। "
+                        f"প্রশ্ন বানানোর আগে read_pdf_pages দিয়ে '{ch_title}' অধ্যায়ের সঠিক পৃষ্ঠা নিশ্চিত হয়ে নেবে!]"
+                    )
         final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}{mismatch_warn}"
         st.session_state["last_read_chapter_text"] = final_ch_out[:22000]
         st.session_state["last_read_chapter_label"] = full_header
@@ -5226,8 +5376,10 @@ agent_instruction = """
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
      - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
-  ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (সহজ প্রিসেট `diagram_type` সিস্টেম):
-     - যে বিষয় বা অধ্যায়ে প্রাসঙ্গিক চিত্র, রেখাচিত্র বা গ্রাফ রয়েছে, সেই অধ্যায় থেকে প্রশ্ন বানানোর সময় **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** Python কোড লেখার ঝামেলা ছাড়াই সরাসরি `"diagram_type"` ফিল্ডে নিচের যেকোনো প্রিসেট নাম দেবে:
+  ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (**আসল পাঠ্যবইয়ের চিত্রকে সর্বোচ্চ অগ্রাধিকার**):
+     - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **অবশ্যই কমপক্ষে ২–৪টি প্রশ্নে বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
+     - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
+     - কেবল বইয়ে কোনো চিত্র না থাকলে বা বই ছাড়া সাধারণ প্রশ্নব্যাংক থেকে প্রশ্ন বানালে তখনই প্রিসেট `"diagram_type"` ব্যবহার করবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
        * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (আনত তল/বল), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র/চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল/তাপ), ৭ম অধ্যায় `"wave"` (তরঙ্গ ও শব্দ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/বিদ্যুতের চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
