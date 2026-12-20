@@ -2198,8 +2198,11 @@ def _is_preset_relevant(dtype: str, subject_name: str, combined_text: str) -> bo
     txt = unicodedata.normalize("NFC", combined_text or "").lower()
 
     bio_presets = (
-        "mitochondria", "chloroplast", "nucleus", "plant_cell", "animal_cell",
-        "mitosis_metaphase", "mitosis_anaphase", "cell_cycle", "neuron", "stomata",
+        "five_kingdom", "mitochondria", "chloroplast", "nucleus", "plant_cell", "animal_cell",
+        "mitosis_metaphase", "mitosis_anaphase", "cell_cycle", "atp_cycle",
+        "digestive_system", "human_heart", "stomata", "alveolus", "nephron",
+        "synovial_joint", "neuron", "ideal_flower", "dna_helix",
+        "energy_pyramid", "recombinant_dna",
     )
 
     # জীববিজ্ঞানে কেবল জীববিজ্ঞানের প্রিসেট চিত্রই অনুমোদিত
@@ -2980,6 +2983,164 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_xlim(-2.0, 2.0)
             ax.set_ylim(-1.35, 1.55)
 
+        elif dtype == "five_kingdom":
+            # পাঁচ রাজ্য শ্রেণিবিন্যাস (১ম অধ্যায়: জীবন পাঠ)
+            ax.add_patch(patches.Rectangle((-0.65, -1.2), 1.3, 0.45, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.2))
+            ax.text(0.0, -0.97, "Monera", ha="center", va="center", fontsize=7.2, fontweight="bold")
+            ax.add_patch(patches.Rectangle((-0.65, -0.35), 1.3, 0.45, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+            ax.text(0.0, -0.12, "Protista", ha="center", va="center", fontsize=7.2, fontweight="bold")
+            ax.annotate("", xy=(0, -0.35), xytext=(0, -0.75), arrowprops=dict(arrowstyle="->", lw=1.1))
+            tops = [(-1.45, "Fungi", "#FCE7F3", "#9D174D"), (0.0, "Plantae", "#DCFCE7", "#166534"), (1.45, "Animalia", "#EDE9FE", "#5B21B6")]
+            for tx, tlbl, fcol, ecol in tops:
+                ax.add_patch(patches.Rectangle((tx - 0.6, 0.65), 1.2, 0.48, facecolor=fcol, edgecolor=ecol, lw=1.2))
+                ax.text(tx, 0.89, tlbl, ha="center", va="center", fontsize=7.0, fontweight="bold", color=ecol)
+                ax.annotate("", xy=(tx, 0.65), xytext=(0.0, 0.1), arrowprops=dict(arrowstyle="->", lw=1.0, color="#374151"))
+            ax.set_xlim(-2.2, 2.2)
+            ax.set_ylim(-1.4, 1.35)
+
+        elif dtype == "atp_cycle":
+            # ATP <-> ADP + Pi শক্তি চক্র (৪র্থ অধ্যায়: জীবনীশক্তি)
+            ax.add_patch(patches.Ellipse((0, 0.9), 1.5, 0.65, facecolor="#FEF3C7", edgecolor="#B45309", lw=1.5))
+            ax.text(0, 0.9, "ATP", ha="center", va="center", fontsize=9, fontweight="bold", color="#92400E")
+            ax.add_patch(patches.Ellipse((0, -0.9), 1.8, 0.65, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.5))
+            ax.text(0, -0.9, "ADP + Pi", ha="center", va="center", fontsize=8.2, fontweight="bold", color="#1E3A8A")
+            ax.annotate("", xy=(0.75, -0.65), xytext=(0.75, 0.65), arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.45", color="#DC2626", lw=1.6))
+            ax.annotate("", xy=(-0.75, 0.65), xytext=(-0.75, -0.65), arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.45", color="#166534", lw=1.6))
+            ax.text(1.45, 0.0, "Energy\nOut", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#DC2626")
+            ax.text(-1.45, 0.0, "Energy\nIn", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#166534")
+            ax.set_xlim(-2.1, 2.1)
+            ax.set_ylim(-1.45, 1.45)
+
+        elif dtype == "digestive_system":
+            # পাকস্থলী (A), যকৃৎ (B), অগ্ন্যাশয় (C), ক্ষুদ্রান্ত্র (D) (৫ম অধ্যায়: খাদ্য, পুষ্টি এবং পরিপাক)
+            ax.plot([-0.2, -0.2], [1.6, 0.95], color="#92400E", lw=2.2)
+            ax.add_patch(patches.Ellipse((0.25, 0.45), 1.25, 0.85, angle=-20, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.5))
+            ax.add_patch(patches.Polygon([(-1.4, 0.8), (-0.45, 1.1), (-0.45, 0.45)], facecolor="#FDE68A", edgecolor="#92400E", lw=1.3))
+            ax.add_patch(patches.Ellipse((0.15, -0.2), 1.1, 0.28, facecolor="#FEF3C7", edgecolor="#D97706", lw=1.2))
+            ax.add_patch(patches.Rectangle((-0.65, -1.25), 1.3, 0.8, facecolor="#DCFCE7", edgecolor="#166534", lw=1.3))
+            ax.annotate("A", xy=(0.55, 0.55), xytext=(1.55, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
+            ax.annotate("B", xy=(-0.95, 0.85), xytext=(-1.75, 1.25), arrowprops=dict(arrowstyle="->", lw=1.0, color="#92400E"), fontsize=8, fontweight="bold", color="#92400E")
+            ax.annotate("C", xy=(0.55, -0.2), xytext=(1.55, -0.2), arrowprops=dict(arrowstyle="->", lw=1.0, color="#D97706"), fontsize=8, fontweight="bold", color="#D97706")
+            ax.annotate("D", xy=(0.0, -1.05), xytext=(1.45, -1.25), arrowprops=dict(arrowstyle="->", lw=1.0, color="#166534"), fontsize=8, fontweight="bold", color="#166534")
+            ax.set_xlim(-2.0, 2.0)
+            ax.set_ylim(-1.5, 1.75)
+
+        elif dtype == "human_heart":
+            # মানব হৃৎপিণ্ডের চার প্রকোষ্ঠ: RA (A), LA (B), RV (C), LV (D) (৬ষ্ঠ অধ্যায়: জীবে পরিবহন)
+            ax.add_patch(patches.Rectangle((-1.2, 0.1), 1.15, 1.0, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.add_patch(patches.Rectangle((0.05, 0.1), 1.15, 1.0, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.4))
+            ax.add_patch(patches.Polygon([(-1.2, 0.05), (-0.05, 0.05), (-0.05, -1.25)], facecolor="#BFDBFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.add_patch(patches.Polygon([(0.05, 0.05), (1.2, 0.05), (0.05, -1.25)], facecolor="#FECACA", edgecolor="#DC2626", lw=1.4))
+            ax.text(-0.62, 0.6, "A (RA)", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.text(0.62, 0.6, "B (LA)", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.text(-0.48, -0.45, "C (RV)", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#1E3A8A")
+            ax.text(0.48, -0.45, "D (LV)", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#DC2626")
+            ax.set_xlim(-1.6, 1.6)
+            ax.set_ylim(-1.5, 1.4)
+
+        elif dtype == "alveolus":
+            # অ্যালভিওলাস ও কৈশিক জালিকায় O2/CO2 গ্যাসীয় বিনিময় (৭ম অধ্যায়: গ্যাসীয় বিনিময়)
+            ax.add_patch(patches.Circle((0, 0.3), 1.05, facecolor="#F0FDF4", edgecolor="#166534", lw=1.6))
+            ax.plot([-0.25, -0.25], [1.3, 1.8], color="#166534", lw=1.5)
+            ax.plot([0.25, 0.25], [1.3, 1.8], color="#166534", lw=1.5)
+            ax.add_patch(patches.Rectangle((-1.8, -1.25), 3.6, 0.45, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.3))
+            ax.annotate("O2", xy=(-0.35, -0.82), xytext=(-0.35, 0.15), ha="center", arrowprops=dict(arrowstyle="->", color="#1E3A8A", lw=1.5), fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.annotate("CO2", xy=(0.45, 0.15), xytext=(0.45, -0.82), ha="center", arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.5), fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(0.0, 0.85, "Alveolus", ha="center", fontsize=7.5, fontweight="bold", color="#166534")
+            ax.text(0.0, -1.03, "Blood Capillary", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#991B1B")
+            ax.set_xlim(-2.0, 2.0)
+            ax.set_ylim(-1.5, 1.95)
+
+        elif dtype == "nephron":
+            # নেফ্রন: বোম্যানস ক্যাপসুল (A), গ্লোমেরুলাস (B), হেনলির লুপ (C), সংগ্রাহী নালিকা (D) (৮ম অধ্যায়: রেচন প্রক্রিয়া)
+            ax.add_patch(patches.Arc((-1.0, 0.6), 1.0, 1.0, theta1=40, theta2=320, edgecolor="#1E3A8A", lw=2.0))
+            ax.add_patch(patches.Circle((-1.0, 0.6), 0.28, facecolor="#FEE2E2", edgecolor="#DC2626", lw=1.3))
+            ax.plot([-0.55, 0.1, 0.1, 0.55, 0.55, 1.3], [0.6, 0.6, -1.0, -1.0, 0.6, 0.6], color="#1E3A8A", lw=1.6)
+            ax.plot([1.3, 1.3], [1.1, -1.2], color="#166534", lw=2.4)
+            ax.annotate("A", xy=(-1.45, 0.6), xytext=(-1.95, 1.15), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
+            ax.annotate("B", xy=(-1.0, 0.85), xytext=(-1.0, 1.45), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
+            ax.annotate("C", xy=(0.32, -1.0), xytext=(0.32, -1.48), ha="center", arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E3A8A"), fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.annotate("D", xy=(1.35, -0.3), xytext=(1.85, -0.3), arrowprops=dict(arrowstyle="->", lw=1.0, color="#166534"), fontsize=8, fontweight="bold", color="#166534")
+            ax.set_xlim(-2.2, 2.2)
+            ax.set_ylim(-1.65, 1.65)
+
+        elif dtype == "synovial_joint":
+            # সাইনোভিয়াল অস্থিসন্ধি: অস্থি (A), তরুণাস্থি (B), সাইনোভিয়াল রস (C), লিগামেন্ট (D) (৯ম অধ্যায়: দৃঢ়তা প্রদান ও চলন)
+            ax.add_patch(patches.Rectangle((-0.55, 0.45), 1.1, 0.95, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.5))
+            ax.add_patch(patches.Rectangle((-0.55, -1.4), 1.1, 0.95, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.5))
+            ax.add_patch(patches.Rectangle((-0.55, 0.25), 1.1, 0.2, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+            ax.add_patch(patches.Rectangle((-0.55, -0.45), 1.1, 0.2, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.2))
+            ax.add_patch(patches.Ellipse((0, 0.0), 1.45, 0.55, facecolor="#DCFCE7", edgecolor="#166534", lw=1.2, alpha=0.6))
+            ax.plot([-0.85, -0.85], [0.85, -0.85], color="#DC2626", lw=2.0)
+            ax.plot([0.85, 0.85], [0.85, -0.85], color="#DC2626", lw=2.0)
+            ax.annotate("A", xy=(0.55, 0.95), xytext=(1.45, 1.15), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
+            ax.annotate("B", xy=(0.55, 0.35), xytext=(1.45, 0.45), arrowprops=dict(arrowstyle="->", lw=1.0, color="#1E3A8A"), fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.annotate("C", xy=(0.0, 0.0), xytext=(1.45, -0.1), arrowprops=dict(arrowstyle="->", lw=1.0, color="#166534"), fontsize=8, fontweight="bold", color="#166534")
+            ax.annotate("D", xy=(-0.85, -0.3), xytext=(-1.65, -0.3), arrowprops=dict(arrowstyle="->", lw=1.0, color="#DC2626"), fontsize=8, fontweight="bold", color="#DC2626")
+            ax.set_xlim(-2.0, 1.9)
+            ax.set_ylim(-1.6, 1.6)
+
+        elif dtype == "ideal_flower":
+            # আদর্শ ফুল: গর্ভাশয় (A), পাপড়ি/দল (B), পরাগধানী/পুংকেশর (C), বৃতি (D) (১১শ অধ্যায়: জীবের প্রজনন)
+            ax.add_patch(patches.Ellipse((-0.75, 0.45), 0.75, 1.4, angle=25, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.3))
+            ax.add_patch(patches.Ellipse((0.75, 0.45), 0.75, 1.4, angle=-25, facecolor="#FCE7F3", edgecolor="#9D174D", lw=1.3))
+            ax.add_patch(patches.Circle((0.0, -0.35), 0.4, facecolor="#DCFCE7", edgecolor="#166534", lw=1.4))
+            ax.plot([0.0, 0.0], [0.05, 1.05], color="#166534", lw=2.0)
+            ax.add_patch(patches.Ellipse((0.0, 1.1), 0.32, 0.16, facecolor="#15803D"))
+            for sx in [-0.45, 0.45]:
+                ax.plot([sx * 0.4, sx], [-0.15, 0.75], color="#D97706", lw=1.4)
+                ax.add_patch(patches.Ellipse((sx, 0.8), 0.22, 0.14, facecolor="#F59E0B", edgecolor="#92400E", lw=1.0))
+            ax.plot([-0.85, 0.0, 0.85], [-0.55, -0.85, -0.55], color="#15803D", lw=2.2)
+            ax.annotate("A", xy=(0.0, -0.35), xytext=(1.45, -0.45), arrowprops=dict(arrowstyle="->", lw=1.0, color="#166534"), fontsize=8, fontweight="bold", color="#166534")
+            ax.annotate("B", xy=(-0.95, 0.65), xytext=(-1.7, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#9D174D"), fontsize=8, fontweight="bold", color="#9D174D")
+            ax.annotate("C", xy=(0.5, 0.82), xytext=(1.45, 1.05), arrowprops=dict(arrowstyle="->", lw=1.0, color="#D97706"), fontsize=8, fontweight="bold", color="#D97706")
+            ax.annotate("D", xy=(-0.65, -0.65), xytext=(-1.65, -1.0), arrowprops=dict(arrowstyle="->", lw=1.0), fontsize=8, fontweight="bold")
+            ax.set_xlim(-2.0, 1.9)
+            ax.set_ylim(-1.25, 1.45)
+
+        elif dtype == "dna_helix":
+            # DNA ডাবল হেলিক্স: A-T ও G-C ক্ষারক জোড় (১২শ অধ্যায়: জীবের বংশগতি ও জৈব অভিব্যক্তি)
+            y_d = np.linspace(-1.4, 1.4, 140)
+            x1 = 0.75 * np.sin(2.4 * y_d)
+            x2 = -0.75 * np.sin(2.4 * y_d)
+            ax.plot(x1, y_d, color="#1E3A8A", lw=2.0)
+            ax.plot(x2, y_d, color="#DC2626", lw=2.0)
+            pairs = [(-1.0, "A=T"), (-0.5, "G≡C"), (0.0, "T=A"), (0.5, "C≡G"), (1.0, "A=T")]
+            for yp, plbl in pairs:
+                xa = 0.75 * math.sin(2.4 * yp)
+                ax.plot([-xa, xa], [yp, yp], color="#374151", lw=1.1, ls="--")
+                ax.text(1.15, yp, plbl, va="center", fontsize=7.0, fontweight="bold", color="#111827")
+            ax.text(0.0, 1.58, "DNA Double Helix", ha="center", fontsize=7.8, fontweight="bold")
+            ax.set_xlim(-1.4, 2.0)
+            ax.set_ylim(-1.6, 1.8)
+
+        elif dtype == "energy_pyramid":
+            # শক্তির পিরামিড: উৎপাদক -> ১ম -> ২য় -> ৩য় স্তর (১৩শ অধ্যায়: জীবের পরিবেশ)
+            levels = [
+                ((-1.6, 1.6), (-1.2, -0.6), "#DCFCE7", "#166534", "Producer (100%)"),
+                ((-1.2, 1.2), (-0.6, 0.0), "#FEF3C7", "#92400E", "1st Consumer (10%)"),
+                ((-0.8, 0.8), (0.0, 0.6), "#DBEAFE", "#1E3A8A", "2nd Consumer (1%)"),
+                ((-0.4, 0.4), (0.6, 1.2), "#FCE7F3", "#9D174D", "Top (0.1%)"),
+            ]
+            for (x_l, x_r), (y_b, y_t), fcol, ecol, lbl in levels:
+                ax.add_patch(patches.Polygon([(x_l, y_b), (x_r, y_b), (x_r * 0.75, y_t), (x_l * 0.75, y_t)], facecolor=fcol, edgecolor=ecol, lw=1.2))
+                ax.text(0.0, (y_b + y_t) / 2.0, lbl, ha="center", va="center", fontsize=6.6, fontweight="bold", color=ecol)
+            ax.set_xlim(-1.85, 1.85)
+            ax.set_ylim(-1.4, 1.45)
+
+        elif dtype == "recombinant_dna":
+            # রিকম্বিনেন্ট DNA / প্লাজমিড (১৪শ অধ্যায়: জীবপ্রযুক্তি)
+            ax.add_patch(patches.Circle((-1.15, 0.2), 0.65, fill=False, edgecolor="#1E3A8A", lw=2.0))
+            ax.text(-1.15, -0.75, "Plasmid", ha="center", fontsize=7.2, fontweight="bold", color="#1E3A8A")
+            ax.plot([-0.2, 0.35], [0.2, 0.2], color="#DC2626", lw=2.6)
+            ax.text(0.07, -0.18, "Target\nGene", ha="center", fontsize=6.8, fontweight="bold", color="#DC2626")
+            ax.annotate("", xy=(0.75, 0.2), xytext=(0.4, 0.2), arrowprops=dict(arrowstyle="->", lw=1.3))
+            ax.add_patch(patches.Arc((1.45, 0.2), 1.15, 1.15, theta1=45, theta2=315, edgecolor="#1E3A8A", lw=2.0))
+            ax.add_patch(patches.Arc((1.45, 0.2), 1.15, 1.15, theta1=-45, theta2=45, edgecolor="#DC2626", lw=2.6))
+            ax.text(1.45, -0.75, "Recombinant\nDNA", ha="center", fontsize=7.0, fontweight="bold", color="#166534")
+            ax.set_xlim(-2.0, 2.25)
+            ax.set_ylim(-1.1, 1.15)
+
         else:
             plt.close("all")
             return False
@@ -3507,16 +3668,27 @@ def _auto_attach_relevant_presets(
     subject_rules: list[tuple[str, tuple[str, ...]]] = []
     if any(k in subj for k in ("জীববিজ্ঞান", "biology")):
         subject_rules = [
+            ("five_kingdom", ("মনেরা", "প্রোটিস্টা", "ফানজাই", "প্ল্যান্টি", "অ্যানিম্যালিয়া", "পাঁচ রাজ্য", "শ্রেণিবিন্যাস")),
             ("mitochondria", ("মাইটোকন্ড্রিয়া", "মাইটোকন্ড্রিয়া", "ক্রিস্টি", "ক্রিষ্টি", "অক্সিজোম", "পাওয়ার হাউস", "পাওয়ার হাউস")),
             ("chloroplast", ("ক্লোরোপ্লাস্ট", "গ্রানা", "থাইলাকয়েড", "থাইলাকয়েড", "স্ট্রোমা", "সালোকসংশ্লেষণ")),
             ("nucleus", ("নিউক্লিয়াস", "নিউক্লিয়াস", "নিউক্লিওলাস", "ক্রোমাটিন", "নিউক্লীয় ঝিল্লি", "নিউক্লীয় ঝিল্লি")),
+            ("plant_cell", ("উদ্ভিদকোষ", "উদ্ভিদ কোষ", "কোষপ্রাচীর", "কোষ প্রাচীর", "কোষগহ্বর")),
+            ("animal_cell", ("প্রাণিকোষ", "প্রাণী কোষ", "সেন্ট্রিওল")),
             ("mitosis_metaphase", ("মেটাফেজ", "বিষুবীয়", "বিষুবীয়", "স্পিন্ডল যন্ত্র")),
             ("mitosis_anaphase", ("অ্যানাফেজ", "এনাফেজ", "ক্রোমাটিড", "মেরুর দিকে")),
             ("cell_cycle", ("কোষচক্র", "কোষ চক্র", "ইন্টারফেজ")),
-            ("plant_cell", ("উদ্ভিদকোষ", "উদ্ভিদ কোষ", "কোষপ্রাচীর", "কোষ প্রাচীর", "কোষগহ্বর")),
-            ("animal_cell", ("প্রাণিকোষ", "প্রাণী কোষ", "সেন্ট্রিওল")),
-            ("neuron", ("নিউরন", "অ্যাক্সন", "ডেনড্রাইট", "স্নায়ু", "স্নায়ু কোষ")),
-            ("stomata", ("পত্ররন্ধ্র", "রক্ষীকোষ")),
+            ("atp_cycle", ("ATP", "ADP", "জীবনীশক্তি", "ফসফোরাইলেশন", "সবাত শ্বসন", "অবাত শ্বসন")),
+            ("digestive_system", ("পাকস্থলী", "যকৃৎ", "অগ্ন্যাশয়", "অগ্ন্যাশয়", "ক্ষুদ্রান্ত্র", "পরিপাক")),
+            ("human_heart", ("হৃৎপিণ্ড", "অলিন্দ", "নিলয়", "নিলয়", "রক্তসংবহন", "ধমনি", "শিরা")),
+            ("stomata", ("পত্ররন্ধ্র", "রক্ষীকোষ", "প্রস্বেদন")),
+            ("alveolus", ("অ্যালভিওলাস", "অ্যালভিওলাই", "ফুসফুস", "গ্যাসীয় বিনিময়", "গ্যাসীয় বিনিময়", "শ্বসনতন্ত্র")),
+            ("nephron", ("নেফ্রন", "বোম্যানস", "গ্লোমেরুলাস", "রেচন", "বৃক্ক", "হেনলির লুপ")),
+            ("synovial_joint", ("অস্থিসন্ধি", "সাইনোভিয়াল", "সাইনোভিয়াল", "তরুণাস্থি", "লিগামেন্ট", "টেনডন")),
+            ("neuron", ("নিউরন", "অ্যাক্সন", "ডেনড্রাইট", "স্নায়ু", "প্রতিবর্ত")),
+            ("ideal_flower", ("আদর্শ ফুল", "পরাগায়ন", "পরাগায়ন", "গর্ভাশয়", "গর্ভাশয়", "পুংকেশর", "নিষেক")),
+            ("recombinant_dna", ("প্লাজমিড", "রিকম্বিনেন্ট", "টিস্যু কালচার", "জীবপ্রযুক্তি", "জেনেটিক ইঞ্জিনিয়ারিং", "ইনসুলিন")),
+            ("dna_helix", ("DNA", "ডিএনএ", "ক্রোমোজোম", "জিন", "বংশগতি", "ডাবল হেলিক্স")),
+            ("energy_pyramid", ("খাদ্যশৃঙ্খল", "খাদ্যজাল", "শক্তির পিরামিড", "বাস্তুতন্ত্র", "উৎপাদক", "খাদক")),
         ]
     elif any(k in subj for k in ("রসায়ন", "রসায়ন", "chemistry")):
         subject_rules = [
@@ -5061,7 +5233,7 @@ agent_instruction = """
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
-       * জীববিজ্ঞান: `"mitochondria"`, `"chloroplast"`, `"nucleus"`, `"plant_cell"`, `"animal_cell"`, `"mitosis_metaphase"`, `"mitosis_anaphase"`, `"cell_cycle"`, `"neuron"`, `"stomata"`
+       * জীববিজ্ঞান (১৪টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"five_kingdom"`, ২য় অধ্যায় `"mitochondria"` / `"chloroplast"` / `"nucleus"` / `"plant_cell"` / `"animal_cell"`, ৩য় অধ্যায় `"mitosis_metaphase"` / `"mitosis_anaphase"` / `"cell_cycle"`, ৪র্থ অধ্যায় `"atp_cycle"`, ৫ম অধ্যায় `"digestive_system"`, ৬ষ্ঠ অধ্যায় `"human_heart"` / `"stomata"`, ৭ম অধ্যায় `"alveolus"`, ৮ম অধ্যায় `"nephron"`, ৯ম অধ্যায় `"synovial_joint"`, ১০ম অধ্যায় `"neuron"`, ১১শ অধ্যায় `"ideal_flower"`, ১২শ অধ্যায় `"dna_helix"`, ১৩শ অধ্যায় `"energy_pyramid"`, ১৪শ অধ্যায় `"recombinant_dna"`
      - প্রশ্নে নির্দিষ্ট সংখ্যা বা মান (যেমন $10\text{ m/s}$, $5\text{ s}$, $F_1=20\text{ N}$) দেখাতে হলে প্রিসেটের বদলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দাও (এটিকে অগ্রাধিকার দেওয়া হবে; লেবেল ইংরেজিতে লিখবে যাতে বক্স না আসে)। গতি অধ্যায় ছাড়া কখনোই `vt_graph` বা `st_graph` দেবে না।
      - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
      - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
