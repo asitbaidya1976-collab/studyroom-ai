@@ -6542,6 +6542,36 @@ def _sr_order_val(t: dict):
     return None
 
 
+# API-তে ড্র্যাগ-অর্ডার ফিল্ড নেই, তাই অ্যাডমিন প্যানেলের ক্রম এখানে হাতে দেওয়া হলো।
+# নতুন নাম যোগ করতে বা ক্রম বদলাতে শুধু এই তালিকা সম্পাদনা করুন (ফাঁকা/হাইফেন যেমনই থাকুক, মিলে যাবে)।
+_SR_CUSTOM_ORDER = [
+    "ষষ্ঠ শ্রেণি", "সপ্তম শ্রেণি", "অষ্টম শ্রেণি",
+    "মাধ্যমিক (নবম-দশম)", "উচ্চ মাধ্যমিক (একাদশ - দ্বাদশ)",
+    "বাধ্যতামূলক বিষয়", "বিজ্ঞান", "ব্যবসায় শিক্ষা", "মানবিক", "টেস্ট পেপার",
+]
+
+
+def _sr_norm(name: str) -> str:
+    return re.sub(r"[\s\-–—]", "", name or "")
+
+
+_SR_CUSTOM_RANK = {_sr_norm(n): i for i, n in enumerate(_SR_CUSTOM_ORDER)}
+_BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+
+def _sr_opt_key(name: str, info: list):
+    """ড্রপডাউন অপশনের ক্রম: ১) হাতে দেওয়া তালিকা ২) API-র অর্ডার ফিল্ড ৩) শুরুর সংখ্যা (১ম, ২য়...) ৪) API-র ক্রম।"""
+    r = _SR_CUSTOM_RANK.get(_sr_norm(name))
+    if r is not None:
+        return (0, r, 0)
+    if info[0] is not None:
+        return (1, info[0], info[1])
+    m = re.match(r"\s*([০-৯0-9]+)", name)
+    if m:
+        return (2, int(m.group(1).translate(_BN_DIGITS)), info[1])
+    return (3, 0, info[1])
+
+
 def _sr_get_banks() -> tuple[list[dict], str]:
     cached = st.session_state.get("sr_banks")
     if cached is not None:
@@ -6765,7 +6795,7 @@ with st.sidebar:
                                     _first[_nm][0] = _k
                             _opts = sorted(
                                 _first,
-                                key=lambda n: (_first[n][0] is None, _first[n][0] or 0, _first[n][1]),
+                                key=lambda n: _sr_opt_key(n, _first[n]),
                             )
                             if not _opts:
                                 break
