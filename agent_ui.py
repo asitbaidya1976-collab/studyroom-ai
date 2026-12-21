@@ -1071,6 +1071,8 @@ def process_uploaded_file(uploaded_file, client) -> dict:
 
 
 def _find_pdf_doc(filename: str = "") -> dict | None:
+    if st.session_state.get("_sr_direct"):
+        return None
     docs = st.session_state.get("uploaded_docs_list", [])
     pdfs = [d for d in docs if d.get("kind") == "pdf"]
     if not pdfs:
@@ -4191,7 +4193,7 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
     """Word ফাইল সেভ করার আগে প্রতিটি প্রশ্নের ৪টি অপশন ও সঠিক উত্তর (correct_option)
     পঠিত অধ্যায়ের টেক্সট এবং পাঠ্যবইয়ের তথ্যের সাথে মিলিয়ে (temperature=0.0) যাচাই ও সংশোধন করে।
     """
-    if not questions_batch or "client" not in st.session_state:
+    if not questions_batch or "client" not in st.session_state or st.session_state.get("_sr_direct"):
         return 0
 
     chapter_ctx = (st.session_state.get("last_read_chapter_text") or "")[:14000]
@@ -6455,6 +6457,9 @@ def run_agent_turn(payload, display_user_text: str):
                         if new_cnt <= cur_cnt:
                             break
 
+        if send_succeeded and "create_board_exam_paper" in user_req_str and not st.session_state.current_docx:
+            reply = "⚠️ প্রশ্নপত্রের ফাইল তৈরি হয়নি, তাই ডাউনলোড বাটন নেই। আবার চেষ্টা করুন।"
+
         used_tools = list(st.session_state.current_tools)
         drawn_images = list(st.session_state.current_images)
         created_docx = list(st.session_state.current_docx)
@@ -6710,6 +6715,68 @@ def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], 
         if topics:
             _sr_cache_write(bank_title, topics)
     return topics, ""
+
+
+def _sr_build_multi_paper(multi: list, total: int, header: dict) -> tuple[str, str]:
+    """AI মডেল ছাড়াই ব্যাংকের প্রশ্ন দিয়ে সমান ভাগে প্রশ্নপত্র বানায়। (ফাইলের নাম, বার্তা) ফেরত দেয়।"""
+    pools, seen = [], set()
+    for m in multi:
+        pool = []
+        for tid in m["ids"]:
+            data, err = _sr_call("GET", "fetch", params={"resource": "questions", "bank_name": m["bank"], "topic_id": int(tid), "limit": 50, "page": 1})
+            if err:
+                return "", err
+            if not isinstance(data, dict) or data.get("status") != "success":
+                return "", "StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে।"
+            for q in data.get("data") or []:
+                item = {
+                    "question_text": _sr_plain(q.get("question_text")),
+                    "stimulus_text": _sr_plain(q.get("stimulus")),
+                    "options": {k: _sr_plain(q.get("option_" + e)) for k, e in zip("কখগঘ", "abcd")},
+                    "correct_option": str(q.get("correct_option") or "").strip(),
+                    "explanation": _sr_plain(q.get("explanation")),
+                }
+                n = _normalize_question_dict(item, 1)
+                text, opts = n["question_text"], [str(x) for x in n["options"]]
+                keys = {re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", x)).lower() for x in opts}
+                sig = re.sub(r"\s+", "", item["question_text"]).lower()
+                # যেসব প্রশ্ন প্রশ্নপত্র টুল বাতিল করবে বা যাদের ছবি হারাবে, সেগুলো বাদ
+                if (not text or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
+                        or "[ছবি]" in json.dumps(item, ensure_ascii=False)
+                        or ("উদ্দীপক" in text and not n["stimulus_text"])
+                        or (("i ও ii" in " ".join(opts)) and not n["roman_statements"])
+                        or not re.search(r"[\u0980-\u09FF]", text)):
+                    continue
+                seen.add(sig)
+                pool.append(item)
+        random.shuffle(pool)
+        pools.append(pool)
+
+    chosen = [[] for _ in pools]
+    count = 0
+    while count < total and any(pools):
+        for i, pool in enumerate(pools):
+            if pool and count < total:
+                chosen[i].append(pool.pop())
+                count += 1
+    questions = [q for group in chosen for q in group]
+    if not questions:
+        return "", "বাছাই করা অধ্যায়গুলোতে ব্যবহারযোগ্য কোনো প্রশ্ন পাওয়া যায়নি।"
+
+    name = f"question_paper_{int(time.time())}.docx"
+    st.session_state.setdefault("current_tools", [])
+    st.session_state["_sr_direct"] = True
+    try:
+        result = create_board_exam_paper(
+            filename=name, questions_json=json.dumps(questions, ensure_ascii=False),
+            full_marks=to_bn_num(len(questions)), **header,
+        )
+    finally:
+        st.session_state["_sr_direct"] = False
+    if not os.path.exists(name):
+        return "", result
+    parts = ", ".join(f"অধ্যায় {to_bn_num(i + 1)}: {to_bn_num(len(g))}টি" for i, g in enumerate(chosen))
+    return name, f"মোট {to_bn_num(len(questions))}টি প্রশ্ন ({parts})"
 
 
 def _sr_set_scope(scope: dict):
@@ -7003,34 +7070,25 @@ with st.sidebar:
 
                             if len(_multi) >= 2:
                                 if st.button("✨ বাছাই করা অধ্যায়গুলো থেকে প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_multi_go"):
-                                    _n_ch = len(_multi)
-                                    _per = -(-q_n // _n_ch)
-                                    _lines = []
-                                    for _mi, _m in enumerate(_multi):
-                                        _idt = ", ".join(str(i) for i in _m["ids"])
-                                        _lines.append(to_bn_num(_mi + 1) + ") '" + _m["path"] + "' — topic_id: " + _idt)
-                                    _all_ids = [i for _m in _multi for i in _m["ids"]]
-                                    _mb = _multi[0]["bank"]
-                                    _sr_set_scope({
-                                        "bank": _mb,
-                                        "path": " + ".join(_m["path"] for _m in _multi),
-                                        "topic_id": None,
-                                        "topic_ids": _all_ids[:60],
-                                        "can_upload": False,
-                                    })
-                                    st.session_state["pending_sidebar_prompt"] = (
-                                        f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{_mb}'। নিচের {to_bn_num(_n_ch)}টি অধ্যায় থেকে মোট {q_n}টি প্রশ্ন নিয়ে একটি Word প্রশ্নপত্র বানাও:\n"
-                                        + "\n".join(_lines)
-                                        + "\n"
-                                        + f"প্রতিটি অধ্যায়ের জন্য fetch_studyroom_data(resource='questions', topic_id=<id>, limit=50) আলাদা কল করে প্রশ্ন সংগ্রহ করো (৫০-এর বেশি হলে page=2, ৩...)। "
-                                        + f"প্রতি অধ্যায় থেকে প্রায় সমান সংখ্যক (প্রায় {_per}টি করে) নাও, মোট {q_n}টি হবে; কোনো অধ্যায়ে কম থাকলে ঘাটতি অন্য অধ্যায় থেকে নাও। "
-                                        + "**নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
-                                        + f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or 'StudyRoom'}', subject_name='{_sr_subj.strip() or 'একাধিক অধ্যায়'}', "
-                                        + f"subject_code='{_sr_code.strip() or '১১০'}', duration='{_sr_dur.strip() or q_bn + ' মিনিট'}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
-                                        + "ব্যাংকে মোট প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
-                                        f"📚 {to_bn_num(_n_ch)}টি অধ্যায় থেকে প্রশ্নপত্র ({q_bn}টি প্রশ্ন)",
-                                    )
-                                    st.rerun()
+                                    with st.spinner("ব্যাংক থেকে প্রশ্নপত্র তৈরি হচ্ছে..."):
+                                        st.session_state["sr_direct_result"] = _sr_build_multi_paper(_multi, q_n, {
+                                            "school_name": _sr_school.strip() or "StudyRoom",
+                                            "subject_name": _sr_subj.strip() or "একাধিক অধ্যায়",
+                                            "subject_code": _sr_code.strip() or "১১০",
+                                            "duration": _sr_dur.strip() or q_bn + " মিনিট",
+                                            "columns": int(_sr_cols),
+                                        })
+                                _res = st.session_state.get("sr_direct_result")
+                                if _res:
+                                    _fname, _msg = _res
+                                    if _fname and os.path.exists(_fname):
+                                        st.success(_msg)
+                                        with open(_fname, "rb") as _f:
+                                            st.download_button("📥 প্রশ্নপত্র ডাউনলোড করুন", data=_f.read(), file_name=_fname,
+                                                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                               use_container_width=True, key="sr_direct_dl")
+                                    else:
+                                        st.error(_msg)
                             elif len(_multi) == 1:
                                 st.caption("আরও অন্তত একটি অধ্যায় যোগ করলে একাধিক অধ্যায়ের বাটন আসবে।")
 
