@@ -6528,6 +6528,20 @@ def _sr_split_path(path: str, title: str = "") -> list[str]:
     return parts or ([title.strip()] if title else [])
 
 
+_SR_ORDER_FIELDS = ("sort_order", "display_order", "order", "position", "sequence", "serial", "priority", "sort", "ordering")
+
+
+def _sr_order_val(t: dict):
+    """API-র সারিতে অ্যাডমিন প্যানেলের ড্র্যাগ-অর্ডার সংক্রান্ত সংখ্যা থাকলে তা ফেরত দেয়।"""
+    for f in _SR_ORDER_FIELDS:
+        v = t.get(f)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+        if isinstance(v, str) and v.strip().lstrip("-").replace(".", "", 1).isdigit():
+            return float(v)
+    return None
+
+
 def _sr_get_banks() -> tuple[list[dict], str]:
     cached = st.session_state.get("sr_banks")
     if cached is not None:
@@ -6546,7 +6560,7 @@ def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], 
         return store[bank_title], ""
     topics: list[dict] = []
     seen_ids: set = set()
-    for page in range(1, 41):
+    for page in range(1, 401):
         data, err = _sr_call(
             "GET", "fetch",
             params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
@@ -6730,15 +6744,29 @@ with st.sidebar:
                         _entries = [(_sr_split_path(t.get("path"), t.get("title")), t) for t in _topics]
                         _entries = [e for e in _entries if e[0]]
                         st.caption(f"মোট {to_bn_num(len(_entries))}টি টপিক")
+                        if len(_topics) >= 20000:
+                            st.warning("টপিক সংখ্যা সীমায় পৌঁছেছে; তালিকা অসম্পূর্ণ হতে পারে।")
+                        with st.expander("🔧 API ফিল্ড (ডিবাগ)"):
+                            if _topics:
+                                st.json(_topics[0])
 
                         _lvl_names = ["বিষয়", "অধ্যায়", "টপিক", "উপ-টপিক", "উপ-উপ-টপিক"]
                         _prefix: list[str] = []
                         _level = 0
                         while _level < 8:
-                            _opts = list(dict.fromkeys(
-                                e[0][_level] for e in _entries
-                                if len(e[0]) > _level and e[0][:_level] == _prefix
-                            ))
+                            _first: dict = {}
+                            _cands = [e for e in _entries if len(e[0]) > _level and e[0][:_level] == _prefix]
+                            for _i, (_parts, _t) in enumerate(_cands):
+                                _nm = _parts[_level]
+                                _k = _sr_order_val(_t) if len(_parts) == _level + 1 else None
+                                if _nm not in _first:
+                                    _first[_nm] = [_k, _i]
+                                elif _first[_nm][0] is None and _k is not None:
+                                    _first[_nm][0] = _k
+                            _opts = sorted(
+                                _first,
+                                key=lambda n: (_first[n][0] is None, _first[n][0] or 0, _first[n][1]),
+                            )
                             if not _opts:
                                 break
                             _label = _lvl_names[_level] if _level < len(_lvl_names) else f"স্তর {to_bn_num(_level + 1)}"
