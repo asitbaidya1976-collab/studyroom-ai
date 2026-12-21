@@ -6869,6 +6869,58 @@ with st.sidebar:
                                 )
                                 st.rerun()
 
+                            # --- একাধিক অধ্যায় থেকে প্রশ্নপত্র ---
+                            _multi = st.session_state.setdefault("sr_multi", [])
+                            st.markdown("**📚 একাধিক অধ্যায় থেকে প্রশ্ন**")
+                            _cur_ids = [_node.get("id")] if _node else list(_ids[:15])
+                            if st.button("➕ এই অধ্যায় তালিকায় যোগ করুন", use_container_width=True, key="sr_multi_add", disabled=not _cur_ids):
+                                if not any(_m["path"] == _path_str and _m["bank"] == sr_bank for _m in _multi):
+                                    _multi.append({"bank": sr_bank, "path": _path_str, "ids": _cur_ids})
+                                st.rerun()
+                            for _mi, _m in enumerate(list(_multi)):
+                                _mc1, _mc2 = st.columns([5, 1])
+                                _mc1.caption(to_bn_num(_mi + 1) + ". " + _m["path"])
+                                if _mc2.button("✖", key=f"sr_multi_rm_{_mi}"):
+                                    _multi.pop(_mi)
+                                    st.rerun()
+                            if _multi:
+                                if st.button("🗑️ তালিকা খালি করুন", use_container_width=True, key="sr_multi_clear"):
+                                    st.session_state["sr_multi"] = []
+                                    st.rerun()
+                            if len(_multi) >= 2:
+                                if st.button("✨ বাছাই করা অধ্যায়গুলো থেকে প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_multi_go"):
+                                    _n_ch = len(_multi)
+                                    _per = -(-q_n // _n_ch)
+                                    _lines = []
+                                    for _mi, _m in enumerate(_multi):
+                                        _idt = ", ".join(str(i) for i in _m["ids"])
+                                        _lines.append(to_bn_num(_mi + 1) + ") '" + _m["path"] + "' — topic_id: " + _idt)
+                                    _all_ids = [i for _m in _multi for i in _m["ids"]]
+                                    _mb = _multi[0]["bank"]
+                                    _sr_set_scope({
+                                        "bank": _mb,
+                                        "path": " + ".join(_m["path"] for _m in _multi),
+                                        "topic_id": None,
+                                        "topic_ids": _all_ids[:60],
+                                        "can_upload": False,
+                                    })
+                                    st.session_state["pending_sidebar_prompt"] = (
+                                        f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{_mb}'। নিচের {to_bn_num(_n_ch)}টি অধ্যায় থেকে মোট {q_n}টি প্রশ্ন নিয়ে একটি Word প্রশ্নপত্র বানাও:\n"
+                                        + "\n".join(_lines)
+                                        + "\n"
+                                        + f"প্রতিটি অধ্যায়ের জন্য fetch_studyroom_data(resource='questions', topic_id=<id>, limit=50) আলাদা কল করে প্রশ্ন সংগ্রহ করো (৫০-এর বেশি হলে page=2, ৩...)। "
+                                        + f"প্রতি অধ্যায় থেকে প্রায় সমান সংখ্যক (প্রায় {_per}টি করে) নাও, মোট {q_n}টি হবে; কোনো অধ্যায়ে কম থাকলে ঘাটতি অন্য অধ্যায় থেকে নাও। "
+                                        + "**নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
+                                        + f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or 'StudyRoom'}', subject_name='{_sr_subj.strip() or 'একাধিক অধ্যায়'}', "
+                                        + f"subject_code='{_sr_code.strip() or '১১০'}', duration='{_sr_dur.strip() or q_bn + ' মিনিট'}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
+                                        + "ব্যাংকে মোট প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
+                                        f"📚 {to_bn_num(_n_ch)}টি অধ্যায় থেকে প্রশ্নপত্র ({q_bn}টি প্রশ্ন)",
+                                    )
+                                    st.rerun()
+                            elif len(_multi) == 1:
+                                st.caption("আরও অন্তত একটি অধ্যায় যোগ করলে একাধিক অধ্যায়ের বাটন আসবে।")
+
+
                             _book_note = (
                                 "আপলোড করা বইয়ের একই অধ্যায়/টপিক read_pdf_chapter দিয়ে পড়ে তার ভিত্তিতে"
                                 if st.session_state.get("uploaded_docs_list")
