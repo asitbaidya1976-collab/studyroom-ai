@@ -5741,7 +5741,12 @@ def _sr_call(method: str, path: str, params: dict | None = None, body: dict | No
         if clean:
             url += "?" + urllib.parse.urlencode(clean)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-    headers = {"X-Agent-Token": token, "Accept": "application/json"}
+    headers = {
+        "X-Agent-Token": token,
+        "Accept": "application/json",
+        # Cloudflare ডিফল্ট "Python-urllib" User-Agent ব্লক করে (error 1010), তাই নিজস্ব পরিচয় দেওয়া হলো
+        "User-Agent": "StudyRoomAgent/1.0 (+https://studyroom-agent.streamlit.app)",
+    }
     if data is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -5753,6 +5758,12 @@ def _sr_call(method: str, path: str, params: dict | None = None, body: dict | No
             detail = e.read().decode("utf-8")
         except Exception:
             detail = ""
+        if e.code == 403 and "1010" in detail:
+            return None, (
+                "StudyRoom API ত্রুটি (403, Cloudflare 1010): সার্ভার এই অনুরোধের ব্রাউজার-স্বাক্ষর ব্লক করেছে। "
+                "StudyRoom ডেভেলপারকে বলুন Streamlit Cloud-এর অনুরোধ (বা User-Agent 'StudyRoomAgent/1.0') "
+                "Cloudflare-এ অনুমতি (allow/skip rule) দিতে।"
+            )
         return None, f"StudyRoom API ত্রুটি ({e.code}): {detail}"
     except Exception as e:
         return None, f"StudyRoom API-তে সংযোগ ত্রুটি: {str(e)}"
