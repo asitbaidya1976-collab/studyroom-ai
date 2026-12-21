@@ -6646,30 +6646,40 @@ def _sr_cache_write(bank_title: str, topics: list):
 
 
 def _sr_fetch_topic_page(bank_title: str, page: int):
-    data, err = _sr_call(
-        "GET", "fetch",
-        params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
-    )
+    data, err = None, ""
+    for attempt in range(5):
+        data, err = _sr_call(
+            "GET", "fetch",
+            params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
+        )
+        # সার্ভার 'Too Many Attempts' (429) দিলে অপেক্ষা করে আবার চেষ্টা
+        if err and ("429" in err or "Too Many" in err):
+            time.sleep(1.5 * (attempt + 1))
+            continue
+        break
     rows = [r for r in (data or {}).get("data", []) if isinstance(r, dict)] if not err else []
     return page, rows, err
 
 
 def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], str]:
-    """টপিক তালিকা: ১) সেশন ক্যাশ ২) ডিস্ক ক্যাশ (১২ ঘণ্টা) ৩) নইলে API থেকে একসঙ্গে ৮টি পেজ করে সমান্তরালে আনে।"""
+    """টপিক তালিকা: ১) সেশন ক্যাশ ২) ডিস্ক ক্যাশ (১২ ঘণ্টা) ৩) নইলে API থেকে ৩টি পেজ করে সমান্তরালে আনে।"""
     store = st.session_state.setdefault("sr_topics", {})
+    partial_flags = st.session_state.setdefault("sr_topics_partial", {})
     if bank_title in store and not refresh:
         return store[bank_title], ""
     if not refresh:
         cached = _sr_cache_read(bank_title)
         if cached:
             store[bank_title] = cached
+            partial_flags.pop(bank_title, None)
             return cached, ""
 
     topics: list[dict] = []
     seen_ids: set = set()
-    wave = 8
+    wave = 3
     page = 1
     finished = False
+    partial = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=wave) as ex:
         while page <= 400 and not finished:
             results = list(ex.map(lambda pg: _sr_fetch_topic_page(bank_title, pg), range(page, page + wave)))
@@ -6677,6 +6687,7 @@ def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], 
                 if err:
                     if pg == 1 and not topics:
                         return [], err
+                    partial = True
                     finished = True
                     break
                 new_rows = [r for r in rows if r.get("id") not in seen_ids]
@@ -6690,9 +6701,14 @@ def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], 
                     finished = True
                     break
             page += wave
+            time.sleep(0.3)
     store[bank_title] = topics
-    if topics:
-        _sr_cache_write(bank_title, topics)
+    if partial:
+        partial_flags[bank_title] = True  # অসম্পূর্ণ তালিকা ডিস্কে সেভ করা হয় না
+    else:
+        partial_flags.pop(bank_title, None)
+        if topics:
+            _sr_cache_write(bank_title, topics)
     return topics, ""
 
 
@@ -6858,12 +6874,20 @@ with st.sidebar:
                         _entries = [(_sr_split_path(t.get("path"), t.get("title")), t) for t in _topics]
                         _entries = [e for e in _entries if e[0]]
                         st.caption(f"মোট {to_bn_num(len(_entries))}টি টপিক")
+                        if st.session_state.get("sr_topics_partial", {}).get(sr_bank):
+                            st.warning("⚠️ সার্ভার সীমার (429) কারণে তালিকা অসম্পূর্ণ। কিছুক্ষণ পর 🔄 রিফ্রেশ চাপুন।")
                         if len(_topics) >= 20000:
                             st.warning("টপিক সংখ্যা সীমায় পৌঁছেছে; তালিকা অসম্পূর্ণ হতে পারে।")
                         with st.expander("🔧 API ফিল্ড (ডিবাগ)"):
                             if _topics:
                                 st.json(_topics[0])
 
+                        _ROOT_NAMES = {_sr_norm(n) for n in _SR_CUSTOM_ORDER[:5]}
+                        _lvl0_all = list(dict.fromkeys(e[0][0] for e in _entries))
+                        _lvl0_roots = [n for n in _lvl0_all if _sr_norm(n) in _ROOT_NAMES]
+                        _only_roots = False
+                        if len(_lvl0_roots) >= 3 and len(_lvl0_all) > len(_lvl0_roots):
+                            _only_roots = st.checkbox("শুধু অ্যাডমিন প্যানেলের মূল বিষয় দেখান", value=True, key="sr_only_roots", help="API থেকে আসা অতিরিক্ত/অপ্রদর্শিত টপিক (যেমন ট্র্যাশ বা পরীক্ষামূলক) লুকানো থাকবে")
                         _lvl_names = ["বিষয়", "অধ্যায়", "টপিক", "উপ-টপিক", "উপ-উপ-টপিক"]
                         _prefix: list[str] = []
                         _level = 0
@@ -6881,6 +6905,8 @@ with st.sidebar:
                                 _first,
                                 key=lambda n: _sr_opt_key(n, _first[n]),
                             )
+                            if _level == 0 and _only_roots:
+                                _opts = [o for o in _opts if _sr_norm(o) in _ROOT_NAMES] or _opts
                             if not _opts:
                                 break
                             _label = _lvl_names[_level] if _level < len(_lvl_names) else f"স্তর {to_bn_num(_level + 1)}"
