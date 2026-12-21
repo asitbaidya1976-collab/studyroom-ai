@@ -6989,7 +6989,7 @@ with st.sidebar:
                                 )
                                 st.rerun()
 
-                            if st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
+                            if len(_multi) < 2 and st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
                                 _sr_set_scope(_scope)
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
