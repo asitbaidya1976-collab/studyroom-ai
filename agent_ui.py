@@ -12,6 +12,7 @@ from PIL import Image
 import os
 import re
 import smtplib
+import tempfile
 import time
 import unicodedata
 import hmac
@@ -2401,16 +2402,26 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
 
         # === ২. পদার্থবিজ্ঞান (Physics) ===
         elif dtype in ("vt_graph", "velocity_time"):
+            # বিন্দু O, A, B, C চিহ্নিত (রেখাংশ OA, AB, BC) এবং 'diagram_values' থাকলে অক্ষে মান দেখায়
+            _dv = q.get("diagram_values") if isinstance(q.get("diagram_values"), dict) else {}
             ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
             ax.plot([0, 1.5, 3.0, 3.8], [0, 2.4, 2.4, 0], color="#1E3A8A", lw=1.7)
             ax.text(-0.25, 3.1, "v", fontsize=8.5, fontweight="bold")
-            ax.text(-0.25, -0.25, "O", fontsize=8.5, fontweight="bold")
+            ax.text(-0.3, -0.3, "O", fontsize=8.5, fontweight="bold")
             ax.text(4.05, -0.08, "t", fontsize=8.5, fontweight="bold")
-            ax.text(0.65, 1.4, "A", fontsize=8, fontweight="bold")
-            ax.text(2.2, 2.55, "B", fontsize=8, fontweight="bold")
-            ax.text(3.55, 1.3, "C", fontsize=8, fontweight="bold")
-            ax.set_xlim(-0.5, 4.4)
-            ax.set_ylim(-0.5, 3.6)
+            ax.text(1.35, 2.6, "A", fontsize=8, fontweight="bold")
+            ax.text(2.95, 2.6, "B", fontsize=8, fontweight="bold")
+            ax.text(3.85, 0.3, "C", fontsize=8, fontweight="bold")
+            if _dv.get("v"):
+                ax.plot([0, 1.5], [2.4, 2.4], color="#6B7280", lw=0.8, ls=":")
+                ax.text(-0.12, 2.4, str(_dv["v"]), ha="right", va="center", fontsize=7.5)
+            for _x, _k in ((1.5, "t_a"), (3.0, "t_b"), (3.8, "t_c")):
+                if _dv.get(_k):
+                    if _x < 3.8:
+                        ax.plot([_x, _x], [0, 2.4], color="#6B7280", lw=0.8, ls=":")
+                    ax.text(_x, -0.38, str(_dv[_k]), ha="center", va="top", fontsize=7.5)
+            ax.set_xlim(-1.0, 4.4)
+            ax.set_ylim(-0.8, 3.6)
 
         elif dtype in ("st_graph", "distance_time"):
             ax.plot([0, 0, 4.0], [3.2, 0, 0], color="#111827", lw=1.4)
@@ -4084,7 +4095,7 @@ def _auto_attach_relevant_presets(
             ("vernier_scale", ("ভার্নিয়ার", "ভার্নিয়ার", "স্লাইড ক্যালিপার্স", "প্রধান স্কেল", "স্ক্রু গজ")),
             ("vt_graph", ("বেগ-সময়", "বেগ-সময়", "সমত্বরণ", "মন্দন", "বেগ বৃদ্ধি")),
             ("st_graph", ("সরণ-সময়", "সরণ-সময়", "সুষম বেগ")),
-            ("inclined_plane", ("আনত তল", "ঘর্ষণ বল", "প্রযুক্ত বল", "নিউটনের")),
+            ("inclined_plane", ("আনত তল", "ঢালু তল", "আনত সমতল")),
             ("pendulum", ("সরল দোলক", "বিভব শক্তি", "গতিশক্তি", "দোলন")),
             ("hydraulic_press", ("প্যাসকেল", "হাইড্রোলিক", "পিস্টন", "তরলের চাপ", "প্লবতা", "আর্কিমিডিস")),
             ("temp_scale", ("সেলসিয়াস", "সেলসিয়াস", "ফারেনহাইট", "কেলভিন", "থার্মোমিটার", "তাপমাত্রা স্কেল")),
@@ -4419,6 +4430,22 @@ def create_board_exam_paper(
         return (
             f"ত্রুটি: প্রশ্ন নং ({e_list}) ইংরেজিতে লেখা হয়েছে, কিন্তু বিষয়টি বাংলা মাধ্যমের ({state['subject_name']})। "
             "সবগুলো প্রশ্ন ও অপশন অবশ্যই বিশুদ্ধ বাংলায় লিখে আবার `create_board_exam_paper` কল করো।"
+        )
+
+    # একই প্রশ্নে দুই বা তার বেশি অপশন হুবহু এক হলে ব্যাচ ফেরত দেওয়া
+    dup_opt_qs = []
+    for offset, norm_q in enumerate(normalized_batch):
+        _keys = [
+            re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", str(x))).lower()
+            for x in norm_q["options"]
+        ]
+        if len(set(_keys)) < len(_keys):
+            dup_opt_qs.append(to_bn_num(start_idx + offset))
+    if dup_opt_qs:
+        return (
+            f"ত্রুটি: প্রশ্ন নং ({', '.join(dup_opt_qs[:6])})-এ দুটি বা তার বেশি অপশন হুবহু একই। "
+            "প্রতিটি প্রশ্নের চারটি অপশন আলাদা হতে হবে (যেমন 'i, ii ও iii' ও 'i, ii ও iii (সবগুলি)' একসঙ্গে দেওয়া যাবে না)। "
+            "সংশোধন করে আবার `create_board_exam_paper` কল করো।"
         )
 
     missing_stim_qs = []
@@ -5988,12 +6015,14 @@ agent_instruction = """
      - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
      - কেবল বইয়ে কোনো চিত্র না থাকলে বা বই ছাড়া সাধারণ প্রশ্নব্যাংক থেকে প্রশ্ন বানালে তখনই প্রিসেট `"diagram_type"` ব্যবহার করবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
-       * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (আনত তল/বল), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র/চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল/তাপ), ৭ম অধ্যায় `"wave"` (তরঙ্গ ও শব্দ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/বিদ্যুতের চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
+       * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (কেবল প্রশ্নে আনত/ঢালু তলের কথা থাকলে; সাধারণ বল বা নিউটনের সূত্রের প্রশ্নে নয়), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র/চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল/তাপ), ৭ম অধ্যায় `"wave"` (তরঙ্গ ও শব্দ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/বিদ্যুতের চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
        * জীববিজ্ঞান (১৪টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"five_kingdom"`, ২য় অধ্যায় `"mitochondria"` / `"chloroplast"` / `"nucleus"` / `"plant_cell"` / `"animal_cell"`, ৩য় অধ্যায় `"mitosis_metaphase"` / `"mitosis_anaphase"` / `"cell_cycle"`, ৪র্থ অধ্যায় `"atp_cycle"`, ৫ম অধ্যায় `"digestive_system"`, ৬ষ্ঠ অধ্যায় `"human_heart"` / `"stomata"`, ৭ম অধ্যায় `"alveolus"`, ৮ম অধ্যায় `"nephron"`, ৯ম অধ্যায় `"synovial_joint"`, ১০ম অধ্যায় `"neuron"`, ১১শ অধ্যায় `"ideal_flower"`, ১২শ অধ্যায় `"dna_helix"`, ১৩শ অধ্যায় `"energy_pyramid"`, ১৪শ অধ্যায় `"recombinant_dna"`
      - প্রশ্নে নির্দিষ্ট সংখ্যা বা মান (যেমন $10\text{ m/s}$, $5\text{ s}$, $F_1=20\text{ N}$) দেখাতে হলে প্রিসেটের বদলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দাও (এটিকে অগ্রাধিকার দেওয়া হবে; লেবেল ইংরেজিতে লিখবে যাতে বক্স না আসে)। গতি অধ্যায় ছাড়া কখনোই `vt_graph` বা `st_graph` দেবে না।
+   - **গ্রাফ/চিত্রসহ গণনার প্রশ্ন অবশ্যই সমাধানযোগ্য হতে হবে**: প্রশ্ন লেখার আগে নিজে সমাধান করে নিশ্চিত হও যে সঠিক উত্তর অপশনগুলোর একটি এবং প্রয়োজনীয় সব মান প্রশ্নে বা চিত্রে আছে। `vt_graph`-এ সংখ্যা লাগলে প্রশ্নের JSON-এ `"diagram_values": {"v": "20 m/s", "t_a": "5 s", "t_b": "15 s", "t_c": "20 s"}` দাও (অক্ষে মান দেখাবে), অথবা `stimulus_diagram_code`-এ অক্ষের মান লেবেল করো; মানহীন গ্রাফে কেবল ধারণাভিত্তিক প্রশ্ন (যেমন 'AB অংশে নিট বল কত?') করবে। চিত্রে বিন্দু O, A, B, C চিহ্নিত থাকে, তাই অংশ বোঝাতে 'OA, AB, BC অংশ' লিখবে। 'বাধাপ্রদানকারী বল' জিজ্ঞেস করলে ইঞ্জিন বন্ধ/শুধু ঘর্ষণ আছে এমন তথ্য এবং মন্দন বের করার মান দিতে হবে।
+   - **উত্তর যাচাই ও মান**: প্রতিটি প্রশ্নের সঠিক উত্তর নিজে ধাপে ধাপে হিসাব করে `correct_option`-এর সঙ্গে মেলাবে; বহুপদী প্রশ্নে i, ii, iii প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করে কেবল সত্যগুলো দিয়ে সঠিক অপশন বাছবে। কোনো দুটি অপশন একই হবে না। একই ঘটনা/তথ্য থেকে ২টির বেশি প্রশ্ন করবে না। চিত্র আছে এমন প্রশ্নে চিত্র ও প্রশ্নের নাম/বিন্দু মিলিয়ে নেবে এবং প্রয়োজনীয় চিত্র ছাড়া 'চিত্রে/ঝুলন্ত গোলক' জাতীয় শব্দ লিখবে না। 'নিচের কোনটি সঠিক?' বাক্যটি একবারই থাকবে।
      - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
      - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
@@ -6584,31 +6613,86 @@ def _sr_get_banks() -> tuple[list[dict], str]:
     return banks, ""
 
 
+_SR_CACHE_FILE = os.path.join(tempfile.gettempdir(), "sr_topics_cache.json")
+_SR_CACHE_TTL = 12 * 3600  # ১২ ঘণ্টা
+
+
+def _sr_cache_read(bank_title: str):
+    try:
+        with open(_SR_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        entry = data.get(bank_title)
+        if entry and time.time() - float(entry.get("ts", 0)) < _SR_CACHE_TTL and entry.get("topics"):
+            return entry["topics"]
+    except Exception:
+        pass
+    return None
+
+
+def _sr_cache_write(bank_title: str, topics: list):
+    try:
+        try:
+            with open(_SR_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        data[bank_title] = {"ts": time.time(), "topics": topics}
+        tmp = _SR_CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, _SR_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _sr_fetch_topic_page(bank_title: str, page: int):
+    data, err = _sr_call(
+        "GET", "fetch",
+        params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
+    )
+    rows = [r for r in (data or {}).get("data", []) if isinstance(r, dict)] if not err else []
+    return page, rows, err
+
+
 def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], str]:
+    """টপিক তালিকা: ১) সেশন ক্যাশ ২) ডিস্ক ক্যাশ (১২ ঘণ্টা) ৩) নইলে API থেকে একসঙ্গে ৮টি পেজ করে সমান্তরালে আনে।"""
     store = st.session_state.setdefault("sr_topics", {})
     if bank_title in store and not refresh:
         return store[bank_title], ""
+    if not refresh:
+        cached = _sr_cache_read(bank_title)
+        if cached:
+            store[bank_title] = cached
+            return cached, ""
+
     topics: list[dict] = []
     seen_ids: set = set()
-    for page in range(1, 401):
-        data, err = _sr_call(
-            "GET", "fetch",
-            params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
-        )
-        if err:
-            if page == 1:
-                return [], err
-            break
-        rows = [r for r in (data or {}).get("data", []) if isinstance(r, dict)]
-        new_rows = [r for r in rows if r.get("id") not in seen_ids]
-        if not new_rows:
-            break
-        for r in new_rows:
-            seen_ids.add(r.get("id"))
-        topics.extend(new_rows)
-        if len(rows) < 50:
-            break
+    wave = 8
+    page = 1
+    finished = False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=wave) as ex:
+        while page <= 400 and not finished:
+            results = list(ex.map(lambda pg: _sr_fetch_topic_page(bank_title, pg), range(page, page + wave)))
+            for pg, rows, err in results:
+                if err:
+                    if pg == 1 and not topics:
+                        return [], err
+                    finished = True
+                    break
+                new_rows = [r for r in rows if r.get("id") not in seen_ids]
+                if not new_rows:
+                    finished = True
+                    break
+                for r in new_rows:
+                    seen_ids.add(r.get("id"))
+                topics.extend(new_rows)
+                if len(rows) < 50:
+                    finished = True
+                    break
+            page += wave
     store[bank_title] = topics
+    if topics:
+        _sr_cache_write(bank_title, topics)
     return topics, ""
 
 
@@ -6764,7 +6848,7 @@ with st.sidebar:
                     _have = sr_bank in st.session_state.get("sr_topics", {})
                     if c_ld.button("📂 টপিক আনুন" if not _have else "🔄 রিফ্রেশ", use_container_width=True, key="sr_load_topics"):
                         with st.spinner("টপিক তালিকা আনা হচ্ছে (বড় ব্যাংকে কয়েক সেকেন্ড লাগতে পারে)..."):
-                            _t, _e = _sr_get_topics(sr_bank, refresh=True)
+                            _t, _e = _sr_get_topics(sr_bank, refresh=_have)
                         if _e:
                             st.error(_e)
                         else:
@@ -7065,6 +7149,7 @@ with st.sidebar:
                 f"যদি নির্বাচিত অধ্যায়ে চিত্র/রেখাচিত্র/গ্রাফ থাকে, তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** প্রিসেট `diagram_type` (যেমন heating_curve, cooling_curve, particle_states, bohr_atom, vt_graph, circuit_series, venn, arrow_mapping, demand_supply, ppc ইত্যাদি) ব্যবহার করবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
                 f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
                 f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
+                f"৫ক. গ্রাফ/চিত্রসহ গণনার প্রশ্ন অবশ্যই সমাধানযোগ্য হবে: প্রয়োজনীয় সব মান প্রশ্নে বা চিত্রের অক্ষে দেখাবে (vt_graph-এ `diagram_values` বা stimulus_diagram_code-এ মান লেবেল), অংশ বোঝাতে বিন্দু O, A, B, C চিহ্নিত করে 'BC অংশ' লিখবে, এবং লেখার আগে নিজে সমাধান করে দেখবে সঠিক উত্তর অপশনে আছে। বহুপদী প্রশ্নে প্রতিটি বিবৃতি আলাদা যাচাই করবে, কোনো দুটি অপশন একই রাখবে না এবং একই ঘটনা থেকে ২টির বেশি প্রশ্ন করবে না।\n"
                 f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
                 f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
             )
