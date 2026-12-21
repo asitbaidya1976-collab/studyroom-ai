@@ -6824,6 +6824,28 @@ with st.sidebar:
                             else:
                                 st.caption(f"এই স্তরের নিচে {to_bn_num(len(_ids))}টি টপিক আছে। আপলোডের জন্য আরও নিচের স্তরের টপিক বাছুন।")
 
+                            # --- একাধিক অধ্যায়: ড্রপডাউনের ঠিক নিচে যোগ ও তালিকা ---
+                            _multi = st.session_state.setdefault("sr_multi", [])
+                            _cur_ids = [_node.get("id")] if _node else list(_ids[:15])
+                            _already = any(_m["path"] == _path_str and _m["bank"] == sr_bank for _m in _multi)
+                            _ma, _mb2 = st.columns(2)
+                            if _ma.button("✔ যোগ করা আছে" if _already else "➕ যোগ করুন", use_container_width=True, key="sr_multi_add", disabled=(_already or not _cur_ids), help="এই অধ্যায়/টপিক একাধিক-অধ্যায়ের তালিকায় যোগ হবে"):
+                                _multi.append({"bank": sr_bank, "path": _path_str, "ids": _cur_ids})
+                                st.rerun()
+                            _mb2.markdown("**📋 " + to_bn_num(len(_multi)) + "টি বাছাই**")
+                            with st.expander("📋 বাছাই করা অধ্যায়ের তালিকা (" + to_bn_num(len(_multi)) + ")", expanded=bool(_multi)):
+                                if not _multi:
+                                    st.caption("এখনো কিছু যোগ করা হয়নি। ➕ যোগ করুন চাপুন।")
+                                for _mi, _m in enumerate(list(_multi)):
+                                    _mc1, _mc2 = st.columns([5, 1])
+                                    _mc1.caption(to_bn_num(_mi + 1) + ". " + _m["path"])
+                                    if _mc2.button("✖", key=f"sr_multi_rm_{_mi}"):
+                                        _multi.pop(_mi)
+                                        st.rerun()
+                                if _multi and st.button("🗑️ তালিকা খালি করুন", use_container_width=True, key="sr_multi_clear"):
+                                    st.session_state["sr_multi"] = []
+                                    st.rerun()
+
                             sr_n = st.number_input("প্রশ্ন সংখ্যা", min_value=5, max_value=100, value=25, step=5, key="sr_n")
                             _sr_school = st.text_input("প্রতিষ্ঠানের নাম (প্রশ্নপত্রের জন্য)", value="", placeholder="যেমন: কুমিল্লা হাই স্কুল", key="sr_school")
                             _sr_subj = st.text_input("বিষয় ও অভীক্ষা (ফাঁকা থাকলে টপিকের নাম)", value="", placeholder="যেমন: পদার্থবিজ্ঞান • বহুনির্বাচনি অভীক্ষা", key="sr_subj")
@@ -6869,24 +6891,6 @@ with st.sidebar:
                                 )
                                 st.rerun()
 
-                            # --- একাধিক অধ্যায় থেকে প্রশ্নপত্র ---
-                            _multi = st.session_state.setdefault("sr_multi", [])
-                            st.markdown("**📚 একাধিক অধ্যায় থেকে প্রশ্ন**")
-                            _cur_ids = [_node.get("id")] if _node else list(_ids[:15])
-                            if st.button("➕ এই অধ্যায় তালিকায় যোগ করুন", use_container_width=True, key="sr_multi_add", disabled=not _cur_ids):
-                                if not any(_m["path"] == _path_str and _m["bank"] == sr_bank for _m in _multi):
-                                    _multi.append({"bank": sr_bank, "path": _path_str, "ids": _cur_ids})
-                                st.rerun()
-                            for _mi, _m in enumerate(list(_multi)):
-                                _mc1, _mc2 = st.columns([5, 1])
-                                _mc1.caption(to_bn_num(_mi + 1) + ". " + _m["path"])
-                                if _mc2.button("✖", key=f"sr_multi_rm_{_mi}"):
-                                    _multi.pop(_mi)
-                                    st.rerun()
-                            if _multi:
-                                if st.button("🗑️ তালিকা খালি করুন", use_container_width=True, key="sr_multi_clear"):
-                                    st.session_state["sr_multi"] = []
-                                    st.rerun()
                             if len(_multi) >= 2:
                                 if st.button("✨ বাছাই করা অধ্যায়গুলো থেকে প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_multi_go"):
                                     _n_ch = len(_multi)
