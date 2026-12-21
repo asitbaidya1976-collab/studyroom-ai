@@ -14,6 +14,7 @@ import re
 import smtplib
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import http.cookiejar
@@ -5648,6 +5649,223 @@ def search_live_web(query: str) -> str:
                 time.sleep(2)
             else:
                 return "ওয়েব সার্চ সার্ভার সাময়িকভাবে ব্যস্ত আছে।"
+# --- StudyRoom প্রশ্নব্যাংক (Agent API) টুল ---
+
+_SR_DEFAULT_BASE = "https://srlms-api.studyroom.com.bd/api/v1/agent"
+
+
+def _sr_call(method: str, path: str, params: dict | None = None, body: dict | None = None) -> tuple[dict | None, str]:
+    """StudyRoom Agent API-তে অনুরোধ পাঠায়। (json, ত্রুটি-বার্তা) ফেরত দেয়।"""
+    token = get_secret("STUDYROOM_AGENT_TOKEN")
+    if not token:
+        return None, "Secrets-এ `STUDYROOM_AGENT_TOKEN` সেট করা নেই।"
+    base = (get_secret("STUDYROOM_API_BASE") or _SR_DEFAULT_BASE).rstrip("/")
+    url = f"{base}/{path.lstrip('/')}"
+    if params:
+        clean = {k: v for k, v in params.items() if v not in (None, "", 0)}
+        if clean:
+            url += "?" + urllib.parse.urlencode(clean)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    headers = {"X-Agent-Token": token, "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8")), ""
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8")
+        except Exception:
+            detail = ""
+        return None, f"StudyRoom API ত্রুটি ({e.code}): {detail}"
+    except Exception as e:
+        return None, f"StudyRoom API-তে সংযোগ ত্রুটি: {str(e)}"
+
+
+def _sr_plain(txt) -> str:
+    """HTML ট্যাগ সরিয়ে পাঠযোগ্য টেক্সট বানায় (LaTeX অক্ষত থাকে)।"""
+    s = str(txt or "")
+    s = re.sub(r"<img[^>]*>", " [ছবি] ", s, flags=re.IGNORECASE)
+    s = re.sub(r"<br\s*/?>|</p>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"<[^>]+>", "", s)
+    return re.sub(r"[ \t]+", " ", s).strip()
+
+
+def fetch_studyroom_data(
+    resource: str = "questions",
+    bank_name: str = "",
+    topic_name: str = "",
+    topic_id: int = 0,
+    keyword: str = "",
+    limit: int = 20,
+    page: int = 1,
+) -> str:
+    """StudyRoom প্রশ্নব্যাংক থেকে তথ্য পড়ে। resource='banks' হলে ব্যাংকের তালিকা,
+    'topics' হলে টপিক/অধ্যায়ের তালিকা (id, path, can_upload), 'questions' হলে সংরক্ষিত
+    বহুনির্বাচনি প্রশ্ন। topic_name বা topic_id দিয়ে নির্দিষ্ট অধ্যায়ে সীমাবদ্ধ করা যায়।
+    """
+    res = (resource or "questions").strip().lower()
+    if res not in ("banks", "topics", "questions"):
+        return "resource অবশ্যই banks, topics বা questions হতে হবে।"
+    params = {
+        "resource": res,
+        "bank_name": (bank_name or "").strip(),
+        "topic_name": (topic_name or "").strip(),
+        "topic_id": int(topic_id or 0),
+        "keyword": (keyword or "").strip(),
+        "limit": max(1, min(int(limit or 20), 50)),
+        "page": max(1, int(page or 1)),
+    }
+    data, err = _sr_call("GET", "fetch", params=params)
+    if err:
+        return err
+    if not isinstance(data, dict) or data.get("status") != "success":
+        return f"StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে: {json.dumps(data, ensure_ascii=False)[:800]}"
+
+    items = data.get("data") or []
+    log_tool(f"🏦 StudyRoom প্রশ্নব্যাংক: {res} পড়া হয়েছে ({len(items)}টি ফলাফল)")
+    if not items:
+        return f"কোনো ফলাফল পাওয়া যায়নি (resource={res})। নাম বা topic_id যাচাই করে আবার চেষ্টা করো।"
+
+    lines = []
+    if res == "banks":
+        for b in items:
+            lines.append(f"• id={b.get('id')} | {b.get('title')} | slug={b.get('slug')}")
+    elif res == "topics":
+        for t in items:
+            up = "আপলোড করা যায়" if t.get("can_upload") else "শুধু পড়া"
+            lines.append(f"• topic_id={t.get('id')} | bank_id={t.get('bank_id')} | {t.get('path') or t.get('title')} | {up}")
+    else:
+        for q in items:
+            block = [f"[প্রশ্ন id={q.get('id')} | topic_id={q.get('topic_id')} | {q.get('difficulty', '-')}]"]
+            if q.get("stimulus"):
+                block.append(f"উদ্দীপক: {_sr_plain(q.get('stimulus'))}")
+            block.append(_sr_plain(q.get("question_text")))
+            for k, lbl in (("a", "ক"), ("b", "খ"), ("c", "গ"), ("d", "ঘ")):
+                block.append(f"  ({lbl}) {_sr_plain(q.get('option_' + k))}")
+            block.append(f"  সঠিক উত্তর: {q.get('correct_option')}")
+            if q.get("explanation"):
+                block.append(f"  ব্যাখ্যা: {_sr_plain(q.get('explanation'))}")
+            lines.append("\n".join(block))
+    extra = ""
+    meta = data.get("meta") or data.get("pagination")
+    if meta:
+        extra = f"\n\n[পৃষ্ঠা তথ্য: {json.dumps(meta, ensure_ascii=False)}]"
+    return "\n\n".join(lines)[:30000] + extra
+
+
+def upload_to_studyroom(
+    bank_name: str,
+    questions_json: str,
+    topic_name: str = "",
+    topic_id: int = 0,
+    create_test_paper: bool = False,
+    test_title: str = "",
+    duration_minutes: int = 30,
+    negative_mark_per_wrong: float = 0.0,
+) -> str:
+    """তৈরি করা বহুনির্বাচনি প্রশ্ন StudyRoom প্রশ্নব্যাংকে আপলোড করে (অ্যাডমিন অনুমোদনের পর লাইভ হয়)।
+    topic_name দিতে হবে 'বিষয় — অধ্যায়' পথসহ (যেমন 'অর্থনীতি ১ম পত্র — ২য় অধ্যায়'), অথবা
+    fetch_studyroom_data(resource='topics') থেকে পাওয়া can_upload=true টপিকের topic_id।
+    টপিক কখনো আন্দাজ করবে না। একবারে সর্বোচ্চ ২০০টি প্রশ্ন।
+    """
+    bank = (bank_name or "").strip()
+    if not bank:
+        return "bank_name দিতে হবে (যেমন Academic)। আগে fetch_studyroom_data(resource='banks') চালাও।"
+    if not (topic_name or "").strip() and not int(topic_id or 0):
+        return "topic_name (বিষয় — অধ্যায়) অথবা topic_id দিতে হবে। আগে resource='topics' দিয়ে সঠিক টপিক খুঁজে নাও।"
+
+    try:
+        raw = json.loads(questions_json)
+        if isinstance(raw, dict) and "questions" in raw:
+            raw = raw["questions"]
+        if not isinstance(raw, list) or not raw:
+            return "questions_json অবশ্যই প্রশ্নের একটি অ-শূন্য JSON তালিকা হতে হবে।"
+    except Exception as e:
+        return f"questions_json সঠিক JSON নয়: {str(e)}"
+    if len(raw) > 200:
+        return "একবারে সর্বোচ্চ ২০০টি প্রশ্ন আপলোড করা যায়। ব্যাচে ভাগ করে আবার চালাও।"
+
+    bn_to_en = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
+    payload_qs, problems, figure_qs = [], [], []
+    for i, item in enumerate(raw, start=1):
+        nq = _normalize_question_dict(item, i)
+        q_text = _sr_plain(nq.get("question_text"))
+        if nq.get("stimulus_text"):
+            q_text = f"{_sr_plain(nq['stimulus_text'])}\n{q_text}".strip()
+        tbl = nq.get("stimulus_table")
+        if isinstance(tbl, list) and tbl and isinstance(tbl[0], list):
+            tbl_txt = "\n".join(" | ".join(str(c) for c in row) for row in tbl)
+            q_text = f"{tbl_txt}\n{q_text}".strip()
+        if nq.get("roman_statements"):
+            q_text += "\n" + "\n".join(str(r) for r in nq["roman_statements"])
+            if nq.get("roman_prompt"):
+                q_text += "\n" + str(nq["roman_prompt"])
+        if nq.get("book_figure") or nq.get("stimulus_diagram_code") or nq.get("diagram_type"):
+            figure_qs.append(str(i))
+        opts = [_sr_plain(o) for o in (nq.get("options") or [])]
+        corr = bn_to_en.get(nq.get("correct_option"), "")
+        if isinstance(item, dict):
+            ec = str(item.get("correct_option") or item.get("answer") or "").strip().strip("().").upper()
+            if ec in ("A", "B", "C", "D"):
+                corr = ec
+        if not q_text or len(opts) < 4 or not all(opts[:4]):
+            problems.append(f"প্রশ্ন {i}: প্রশ্ন বা চারটি অপশনের কোনোটি ফাঁকা")
+            continue
+        if any(len(o) > 255 for o in opts[:4]):
+            problems.append(f"প্রশ্ন {i}: কোনো অপশন ২৫৫ অক্ষরের বেশি")
+            continue
+        if corr not in ("A", "B", "C", "D"):
+            problems.append(f"প্রশ্ন {i}: সঠিক উত্তর (correct_option) অস্পষ্ট")
+            continue
+        diff = str((item or {}).get("difficulty", "")).strip().lower() if isinstance(item, dict) else ""
+        entry = {
+            "question_text": q_text,
+            "option_a": opts[0], "option_b": opts[1], "option_c": opts[2], "option_d": opts[3],
+            "correct_option": corr,
+        }
+        if nq.get("explanation"):
+            entry["explanation"] = _sr_plain(nq["explanation"])
+        if diff in ("easy", "medium", "hard"):
+            entry["difficulty"] = diff
+        payload_qs.append(entry)
+
+    if problems:
+        return ("ত্রুটি: কিছুই আপলোড হয়নি (সব-অথবা-কিছুই নয় নিয়ম)। সমস্যা: " + "; ".join(problems[:8])
+                + "। ঠিক করে পুরো তালিকা আবার পাঠাও।")
+
+    body = {"bank_name": bank, "questions": payload_qs}
+    if int(topic_id or 0):
+        body["topic_id"] = int(topic_id)
+    else:
+        body["topic_name"] = topic_name.strip()
+    if create_test_paper:
+        body["create_test_paper"] = True
+        body["test_title"] = (test_title or "").strip() or "মডেল টেস্ট"
+        body["duration_minutes"] = int(duration_minutes or 30)
+        body["negative_mark_per_wrong"] = float(negative_mark_per_wrong or 0.0)
+
+    data, err = _sr_call("POST", "upload", body=body)
+    if err:
+        return err
+    if not isinstance(data, dict) or data.get("status") != "success":
+        return f"আপলোড সফল হয়নি: {json.dumps(data, ensure_ascii=False)[:800]}"
+
+    log_tool(f"⬆️ StudyRoom আপলোড: {data.get('topic', topic_name)} ({data.get('inserted_count')}টি প্রশ্ন)")
+    msg = (
+        f"আপলোড গৃহীত হয়েছে। টপিক: {data.get('topic')} | যুক্ত: {data.get('inserted_count')}টি | "
+        f"ডুপ্লিকেট বাদ: {data.get('skipped_duplicates', 0)}টি | অবস্থা: {data.get('review_status')} "
+        f"(অ্যাডমিন অনুমোদনের আগে প্রশ্ন ও টেস্ট লিংক খুলবে না)।"
+    )
+    if data.get("test_url"):
+        msg += f" টেস্ট লিংক (অনুমোদনের পর): {data['test_url']}"
+    if figure_qs:
+        msg += (f" সতর্কতা: প্রশ্ন নং {', '.join(figure_qs[:15])}-এ চিত্র ছিল; API ছবি নেয় না, তাই চিত্র ছাড়া শুধু লেখা আপলোড হয়েছে।"
+                " ব্যবহারকারীকে এটি জানাও।")
+    return msg
+
+
 agent_instruction = """
 তুমি একজন বুদ্ধিমান ব্যক্তিগত সহকারী এজেন্ট (StudyRoom Agent)।
 গুরুত্বপূর্ণ নিয়ম:
@@ -5693,6 +5911,10 @@ agent_instruction = """
 - কেবল স্পষ্টভাবে "যা লেখা হয়েছে তা পড়" বা "পড়ে শোনাও" বললেই 'read_aloud' টুল ব্যবহার করবে।
 - OMR খাতা ও উত্তরপত্রের ছবি আপলোড করে রেজাল্ট বানাতে বললে (১টি হোক বা ২০–৪০টি হোক) অবশ্যই 'batch_evaluate_omr_sheets' টুল চালাবে।
 - গাণিতিক ও সেট প্রতীক, ভগ্নাংশ, ঘনমূল, পুনঃপুনিক দশমিক ও ব্যবধি লেখার সময় অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX ব্যবহার করবে (যেমন: $\emptyset$, $\cap$, $\cup$, $\subset$, $\setminus$, $\in$, $\mathbb{R}$, $\mathbb{N}$, $\mathbb{Z}$, $\infty$, $\sqrt[3]{8}$, $\frac{1}{1-x}$, $\frac{1}{\sqrt{1-x^2}}$, $\{x \in \mathbb{R} : -3 < x \leq 5\}$, $0.\dot{3}$, $0.4\dot{5}$, $\frac{\sqrt{3}}{4}a^2$)। কখনোই 'union', 'cap', 'emptyset', 'empty', 'intersect', 'inf', 'times', 'symmetric_diff', 'cuberoot', 'recurring', 'infinity' প্লেইন ইংরেজিতে লিখবে না, সেট গঠন পদ্ধতিতে অবশ্যই '{...}' রাখবে, এবং ভগ্নাংশে অবশ্যই '\frac{লব}{হর}' লিখবে।
+- StudyRoom প্রশ্নব্যাংক (অত্যন্ত গুরুত্বপূর্ণ):
+  ১) ব্যবহারকারী StudyRoom/প্রশ্নব্যাংকের কোনো ব্যাংক, অধ্যায় বা টপিকের প্রশ্ন দেখতে চাইলে 'fetch_studyroom_data' চালাবে। টপিক জানা না থাকলে আগে resource='topics' দিয়ে সঠিক topic_id বা path খুঁজবে।
+  ২) নতুন প্রশ্ন আপলোড করতে হলে 'upload_to_studyroom' চালাবে। topic_name অবশ্যই 'বিষয় — অধ্যায়' পথসহ হবে অথবা can_upload=true টপিকের topic_id দেবে; টপিক নিজে আন্দাজ বা তৈরি করবে না। ব্যবহারকারীর বলা অধ্যায়/টপিকের বাইরের প্রশ্ন বানাবে না।
+  ৩) আপলোডের পর স্পষ্ট জানাবে যে প্রশ্নগুলো অ্যাডমিন অনুমোদনের আগে লাইভ হবে না; ডুপ্লিকেট বাদ পড়লে বা চিত্র বাদ গেলে সেটিও জানাবে। টুল সফল না হলে আপলোড হয়েছে বলে দাবি করবে না।
 """
 
 api_key = get_secret("GEMINI_API_KEY")
@@ -5732,6 +5954,8 @@ def _get_agent_chat_config():
             generate_diagram,
             export_to_word,
             search_live_web,
+            fetch_studyroom_data,
+            upload_to_studyroom,
         ],
         temperature=0.2,
     )
