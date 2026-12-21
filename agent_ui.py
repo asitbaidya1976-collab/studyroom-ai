@@ -6825,6 +6825,12 @@ with st.sidebar:
                                 st.caption(f"এই স্তরের নিচে {to_bn_num(len(_ids))}টি টপিক আছে। আপলোডের জন্য আরও নিচের স্তরের টপিক বাছুন।")
 
                             sr_n = st.number_input("প্রশ্ন সংখ্যা", min_value=5, max_value=100, value=25, step=5, key="sr_n")
+                            _sr_school = st.text_input("প্রতিষ্ঠানের নাম (প্রশ্নপত্রের জন্য)", value="", placeholder="যেমন: কুমিল্লা হাই স্কুল", key="sr_school")
+                            _sr_subj = st.text_input("বিষয় ও অভীক্ষা (ফাঁকা থাকলে টপিকের নাম)", value="", placeholder="যেমন: পদার্থবিজ্ঞান • বহুনির্বাচনি অভীক্ষা", key="sr_subj")
+                            _sr_c1, _sr_c2 = st.columns(2)
+                            _sr_code = _sr_c1.text_input("বিষয় কোড", value="", placeholder="যেমন: ১০৩", key="sr_code")
+                            _sr_dur = _sr_c2.text_input("সময়", value="", placeholder="যেমন: ৩০ মিনিট", key="sr_dur")
+                            _sr_cols = st.selectbox("কলাম লেআউট", options=[2, 3, 1], index=0, format_func=lambda c: f"{to_bn_num(c)} কলাম", key="sr_cols")
                             _id_use = [_node.get("id")] if _node else _ids[:15]
                             _ids_txt = ", ".join(str(x) for x in _id_use)
                             _fetch_hint = (
@@ -6851,13 +6857,13 @@ with st.sidebar:
                                 )
                                 st.rerun()
 
-                            if st.button("📝 ব্যাংকের প্রশ্ন থেকে Word প্রশ্নপত্র", use_container_width=True, key="sr_btn_paper"):
+                            if st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
                                 _sr_set_scope(_scope)
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
                                     f"প্রথমে {_fetch_hint} দিয়ে {q_n}টি প্রশ্ন সংগ্রহ করো। এরপর **নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—"
                                     "আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
-                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (প্রতিষ্ঠান 'StudyRoom', বিষয় '{_path_str}', full_marks='{q_bn}')। "
+                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or "StudyRoom"}', subject_name='{_sr_subj.strip() or _path_str}', subject_code='{_sr_code.strip() or "১১০"}', duration='{_sr_dur.strip() or q_bn + " মিনিট"}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
                                     "ব্যাংকে প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
                                     f"📚 ব্যাংক থেকে প্রশ্নপত্র: **{_path_str}** ({q_bn}টি)",
                                 )
