@@ -3392,7 +3392,7 @@ def _auto_attach_book_figures(
     all_so_far = list(existing_questions or []) + list(questions_batch or [])
     cur_fig_cnt = sum(
         1 for q in all_so_far
-        if q.get("book_figure") or q.get("book_figure_path") or q.get("stimulus_diagram_code") or q.get("diagram_type")
+        if q.get("book_figure") or q.get("book_figure_path") or q.get("stimulus_diagram_code")
     )
     if cur_fig_cnt >= max_target:
         return 0
@@ -3413,7 +3413,7 @@ def _auto_attach_book_figures(
     if _has_pypdfium2() and "client" in st.session_state:
         span = max(1, e_p - s_p + 1)
         step = max(1, span // min(needed + 3, span))
-        sample_pages = list(range(s_p, e_p + 1, step))[: (needed + 3)]
+        sample_pages = list(range(s_p, e_p + 1))[:20]
         for p_no in sample_pages:
             if len(extracted_paths) >= needed:
                 break
@@ -3907,8 +3907,8 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         # ৩য় অগ্রাধিকার: কাস্টম matplotlib কোড
         if not has_diag and stim_diag_code:
             has_diag = _render_inline_diagram(stim_diag_code, diag_file)
-        # ৪র্থ অগ্রাধিকার: প্রিসেট চিত্র (কেবল তখনই যখন কোনো PDF বই আপলোড করা নেই)
-        if not has_diag and diagram_type and (_find_pdf_doc() is None):
+        # ৪র্থ অগ্রাধিকার: প্রিসেট চিত্র (বইয়ের চিত্র বা কাস্টম কোড থেকে চিত্র না পেলে)
+        if not has_diag and diagram_type:
             has_diag = _render_preset_diagram(diagram_type, diag_file, q, subject_name=subject_name)
         if not has_diag and stim_diag_code:
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
