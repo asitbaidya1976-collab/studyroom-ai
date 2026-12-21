@@ -14,6 +14,7 @@ import re
 import smtplib
 import time
 import unicodedata
+import hmac
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -579,18 +580,27 @@ def _detect_chapters_from_text_pages(pages_list: list[str]) -> list[dict]:
     if not raw_hits:
         return []
 
-    by_chapter: dict[int, dict] = {}
+    # প্রতিটি পৃষ্ঠার উপরে চলমান শিরোনাম (running header) থাকলে শেষ পৃষ্ঠাকে নয়,
+    # বরং শেষ ধারাবাহিক ব্লকের *প্রথম* পৃষ্ঠাকে অধ্যায়ের শুরু ধরা হয় (সূচিপত্রের পৃষ্ঠা এড়িয়ে)
+    hits_by_ch: dict[int, dict[int, str]] = {}
     for hit in raw_hits:
-        cnum = hit["chapter_num"]
-        if cnum not in by_chapter or hit["page"] > by_chapter[cnum]["start_page"]:
-            label = BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}")
-            by_chapter[cnum] = {
-                "chapter_num": cnum,
-                "label": label,
-                "title": hit["title"],
-                "start_page": hit["page"],
-                "end_page": total_pages,
-            }
+        hits_by_ch.setdefault(hit["chapter_num"], {}).setdefault(hit["page"], hit["title"])
+
+    by_chapter: dict[int, dict] = {}
+    for cnum, page_map in hits_by_ch.items():
+        pages_sorted = sorted(page_map)
+        run_start = prev_pg = pages_sorted[0]
+        for pg in pages_sorted[1:]:
+            if pg - prev_pg > 2:
+                run_start = pg
+            prev_pg = pg
+        by_chapter[cnum] = {
+            "chapter_num": cnum,
+            "label": BN_ORDINAL_NAMES.get(cnum, f"অধ্যায় {cnum}"),
+            "title": page_map[run_start],
+            "start_page": run_start,
+            "end_page": total_pages,
+        }
 
     sorted_chapters = sorted(by_chapter.values(), key=lambda x: x["start_page"])
     for idx in range(len(sorted_chapters) - 1):
@@ -1634,8 +1644,8 @@ def _chem_formula_to_latex(chem_str: str) -> str:
     সঠিক LaTeX সাবস্ক্রিপ্ট ও সুপারস্ক্রিপ্টে রূপান্তর করে।
     """
     t = chem_str.strip()
-    t = t.replace("<=>", " \rightleftharpoons ").replace("<->", " \rightleftharpoons ")
-    t = t.replace("->", " \rightarrow ").replace("<-", " \leftarrow ")
+    t = t.replace("<=>", r" \rightleftharpoons ").replace("<->", r" \rightleftharpoons ")
+    t = t.replace("->", r" \rightarrow ").replace("<-", r" \leftarrow ")
     # আয়ন চার্জ যেমন ^{2+}, ^2+, ^-, ^+
     t = re.sub(r"([A-Za-z0-9\)])\^([2-9]?[+-])", r"\1^{\2}", t)
     # রাসায়নিক সংকেতের পরমাণু সংখ্যা (যেমন H2O -> H_{2}O, CO3 -> CO_{3}), তবে সহগ (2NaOH) নয়
@@ -1697,7 +1707,7 @@ def _plain_math_to_latex(text: str) -> str:
     t = re.sub(r"\bsubset\b", r"\\subset ", t)
     t = re.sub(r"\b(?:cross|times)\b", r"\\times ", t)
     t = re.sub(r"\bsymmetric_diff\b", r"\\triangle ", t)
-    t = re.sub(r"\bin\b", r"\\in ", t)
+    t = re.sub(r"\bin\s+(?=[RNZQ]\b)", r"\\in ", t)
     t = re.sub(r"(?<=[A-Z0-9\)])\s+U\s+(?=[A-Z0-9\(])", r" \\cup ", t)
     t = t.replace("<=", r" \\leq ").replace(">=", r" \\geq ")
 
@@ -1764,7 +1774,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         if not re.search(r"[\u0980-\u09FF]", seg):
             has_math = bool(
                 re.search(
-                    r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|empty|union|cap|intersect|subset|cross|times|symmetric_diff|infinity|inf|plus-minus|in|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
+                    r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|intersect|symmetric_diff|infinity|plus-minus|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
                     seg,
                 )
             )
@@ -3445,6 +3455,67 @@ def _auto_attach_book_figures(
     return attached
 
 
+_PLOT_ALLOWED_IMPORTS = {
+    "numpy", "math", "matplotlib", "matplotlib.pyplot", "matplotlib.patches",
+    "matplotlib.path", "matplotlib.lines", "matplotlib.colors",
+}
+_PLOT_BLOCKED_NAMES = {
+    "open", "eval", "exec", "compile", "getattr", "setattr", "delattr", "globals",
+    "locals", "vars", "input", "breakpoint", "exit", "quit", "help", "memoryview",
+    "type", "object", "super", "classmethod", "staticmethod", "property",
+}
+
+
+def _plot_restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0 or name not in _PLOT_ALLOWED_IMPORTS:
+        raise ImportError(f"'{name}' মডিউল এই কোডে অনুমোদিত নয়")
+    return __import__(name, globals, locals, fromlist, level)
+
+
+_PLOT_SAFE_BUILTINS = {
+    n: __builtins__[n] if isinstance(__builtins__, dict) else getattr(__builtins__, n)
+    for n in (
+        "abs", "all", "any", "bool", "dict", "enumerate", "float", "int", "len", "list",
+        "max", "min", "range", "round", "set", "sorted", "str", "sum", "tuple", "zip",
+        "map", "filter", "pow", "reversed", "isinstance", "print", "divmod", "complex",
+        "True", "False", "None", "Exception", "ValueError", "slice",
+    )
+}
+_PLOT_SAFE_BUILTINS["__import__"] = _plot_restricted_import
+
+
+def _check_plot_code(code: str):
+    """মডেলের লেখা matplotlib কোডে বিপজ্জনক অংশ (ফাইল/ইমপোর্ট/ডান্ডার অ্যাক্সেস) থাকলে আটকায়।"""
+    import ast as _ast
+    tree = _ast.parse(code)
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            for a in node.names:
+                if a.name not in _PLOT_ALLOWED_IMPORTS:
+                    raise ValueError(f"অনুমোদিত নয়: import {a.name}")
+        elif isinstance(node, _ast.ImportFrom):
+            if node.level != 0 or (node.module or "") not in _PLOT_ALLOWED_IMPORTS:
+                raise ValueError(f"অনুমোদিত নয়: from {node.module} import ...")
+        elif isinstance(node, _ast.Attribute) and node.attr.startswith("_"):
+            raise ValueError("অনুমোদিত নয়: লুকানো (_) অ্যাট্রিবিউট")
+        elif isinstance(node, _ast.Name) and (node.id.startswith("__") or node.id in _PLOT_BLOCKED_NAMES):
+            raise ValueError(f"অনুমোদিত নয়: {node.id}")
+
+
+def _run_plot_code(code: str, extra: dict):
+    """সীমাবদ্ধ পরিবেশে matplotlib কোড চালায় (fig, ax, plt, np, math, patches সরবরাহ করা হয়)।"""
+    _check_plot_code(code)
+    try:
+        import numpy as _np
+        import matplotlib.patches as _patches
+    except Exception:
+        _np, _patches = None, None
+    env = {"plt": plt, "math": math, "np": _np, "patches": _patches}
+    env.update(extra)
+    env["__builtins__"] = _PLOT_SAFE_BUILTINS
+    exec(compile(code, "<plot>", "exec"), env)
+
+
 def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     """প্রশ্নের উদ্দীপকের চিত্র matplotlib দিয়ে এঁকে PNG ফাইল তৈরি করে।"""
     plt.close("all")
@@ -3455,16 +3526,9 @@ def _render_inline_diagram(matplotlib_code: str, out_png: str) -> bool:
     except Exception:
         np = None
         patches = None
-    safe_globals = {
-        "plt": plt,
-        "math": math,
-        "np": np,
-        "patches": patches,
-        "__builtins__": __builtins__,
-    }
     clean_code = _sanitize_matplotlib_code(matplotlib_code)
     try:
-        exec(clean_code, safe_globals, {"fig": fig, "ax": ax})
+        _run_plot_code(clean_code, {"fig": fig, "ax": ax})
         plt.tight_layout(pad=0.2)
         plt.savefig(out_png, bbox_inches="tight", dpi=180)
         plt.close("all")
@@ -4702,6 +4766,7 @@ def batch_evaluate_omr_sheets(
 
     # ধাপ ২: ২০–৪০+ OMR খাতা ৫টি করে ব্যাচে প্রসেস করা (যাতে একটিও বাদ না পড়ে ও টোকেন না ভাঙে)
     all_student_results: list[dict] = []
+    failed_labels: list[str] = []
     batch_size = 5
     total_sheets = len(omr_sheets_to_grade)
 
@@ -4730,6 +4795,7 @@ def batch_evaluate_omr_sheets(
             '"total_questions": 30, "correct": 25, "wrong": 4, "unanswered": 1, "wrong_details": "..."}]'
         )
         parts.append(grade_prompt)
+        batch_ok = False
 
         for attempt in range(1, 3):
             try:
@@ -4745,10 +4811,20 @@ def batch_evaluate_omr_sheets(
                         if r_i < len(batch):
                             rec["source_ref"] = batch[r_i]["label"]
                         all_student_results.append(rec)
-                break
+                    got = len(batch_records)
+                    if got < len(batch):
+                        failed_labels.extend(it["label"] for it in batch[got:])
+                    batch_ok = got > 0
+                if batch_ok:
+                    break
+                if attempt < 2:
+                    time.sleep(2)
             except Exception:
                 if attempt < 2:
                     time.sleep(2)
+
+        if not batch_ok:
+            failed_labels.extend(it["label"] for it in batch)
 
     if not all_student_results:
         return "OMR খাতাগুলো থেকে ফলাফল পার্স করা সম্ভব হয়নি। ছবির মান যাচাই করে আবার চেষ্টা করুন।"
@@ -4795,6 +4871,12 @@ def batch_evaluate_omr_sheets(
             f"{to_bn_num(t_cnt)} | {to_bn_num(c_cnt)} | {to_bn_num(w_cnt)} | {to_bn_num(u_cnt)} | **{score}** |"
         )
 
+    if failed_labels:
+        md_lines.append(
+            f"\n⚠️ **{to_bn_num(len(failed_labels))}টি খাতা পড়া যায়নি (ফলাফলে নেই):** "
+            + ", ".join(failed_labels[:20])
+            + " — ছবির মান যাচাই করে শুধু এগুলো আবার আপলোড করে চালান।"
+        )
     md_lines.append(f"\n📥 সম্পূর্ণ মেধাতালিকা ও ভুল প্রশ্নের বিবরণসহ **`{saved_xlsx}`** ফাইলটি নিচে ডাউনলোড করুন।")
     return "\n".join(md_lines)
 
@@ -5331,55 +5413,49 @@ def read_aloud(text_to_read: str = "") -> str:
     return "অডিও তৈরি করতে সাময়িক সমস্যা হয়েছে।"
 
 
+def _send_draft_email(draft: dict) -> tuple[bool, str]:
+    """ব্যবহারকারীর বাটন চাপার পরই কেবল এটি চলে।"""
+    gmail_user = get_secret("GMAIL_USER")
+    gmail_pass = get_secret("GMAIL_APP_PASSWORD").replace(" ", "")
+    if not gmail_user or not gmail_pass:
+        return False, "Secrets-এ `GMAIL_USER` এবং `GMAIL_APP_PASSWORD` সেট করা নেই।"
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = draft.get("subject", "")
+        msg["From"] = gmail_user
+        msg["To"] = draft.get("to", "")
+        msg.set_content(draft.get("body", ""))
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+            smtp.login(gmail_user, gmail_pass)
+            smtp.send_message(msg)
+        return True, ""
+    except Exception as e:
+        return False, f"ইমেল পাঠাতে ত্রুটি হয়েছে: {str(e)}"
+
+
 def draft_and_send_email(
     recipient_email: str,
     subject: str,
     body: str,
     confirm_send: bool = False,
 ) -> str:
-    """ইমেল লেখে (confirm_send=False) এবং অনুমতি পেলে পাঠায় (confirm_send=True)।"""
+    """ইমেলের খসড়া তৈরি করে স্ক্রিনে দেখায়। ইমেল নিজে পাঠানো যায় না; ব্যবহারকারী
+    খসড়ার নিচের '📤 পাঠান' বাটনে চাপলে তবেই যায় (confirm_send উপেক্ষিত হয়)।
+    """
     draft_info = {
         "to": recipient_email.strip(),
         "subject": subject.strip(),
         "body": body.strip(),
         "sent": False,
     }
-    if not confirm_send:
-        log_tool(
-            f"✉️ ইমেল খসড়া টুল: '{recipient_email}'-এর জন্য ইমেল সাজানো হয়েছে"
-        )
-        if "current_emails" in st.session_state:
-            st.session_state.current_emails.append(draft_info)
-        return (
-            "ইমেলের খসড়া স্ক্রিনে দেখানো হয়েছে। "
-            "ব্যবহারকারীকে জিজ্ঞাসা করো তিনি পাঠাতে চান কি না।"
-        )
-
-    gmail_user = get_secret("GMAIL_USER")
-    gmail_pass = get_secret("GMAIL_APP_PASSWORD").replace(" ", "")
-    if not gmail_user or not gmail_pass:
-        if "current_emails" in st.session_state:
-            st.session_state.current_emails.append(draft_info)
-        return "Secrets-এ `GMAIL_USER` এবং `GMAIL_APP_PASSWORD` সেট করা নেই।"
-
-    try:
-        msg = EmailMessage()
-        msg["Subject"] = subject.strip()
-        msg["From"] = gmail_user
-        msg["To"] = recipient_email.strip()
-        msg.set_content(body.strip())
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
-            smtp.login(gmail_user, gmail_pass)
-            smtp.send_message(msg)
-        draft_info["sent"] = True
-        log_tool(f"📤 ইমেল প্রেরণ টুল: '{recipient_email}'-এ পাঠানো হয়েছে")
-        if "current_emails" in st.session_state:
-            st.session_state.current_emails.append(draft_info)
-        return f"'{recipient_email}' ঠিকানায় ইমেলটি সফলভাবে পাঠানো হয়েছে।"
-    except Exception as e:
-        if "current_emails" in st.session_state:
-            st.session_state.current_emails.append(draft_info)
-        return f"ইমেল পাঠাতে ত্রুটি হয়েছে: {str(e)}"
+    log_tool(f"✉️ ইমেল খসড়া টুল: '{recipient_email}'-এর জন্য ইমেল সাজানো হয়েছে")
+    if "current_emails" in st.session_state:
+        st.session_state.current_emails.append(draft_info)
+    return (
+        "ইমেলের খসড়া স্ক্রিনে দেখানো হয়েছে, কিন্তু ইমেল এখনো পাঠানো হয়নি। "
+        "ব্যবহারকারীকে বলো খসড়ার নিচের '📤 পাঠান' বাটনে চাপলেই ইমেল যাবে। "
+        "ইমেল পাঠানো হয়েছে বলে দাবি করবে না।"
+    )
 
 
 def build_website(
@@ -5492,9 +5568,8 @@ def generate_diagram(
         clean_name += ".png"
     plt.close("all")
     fig, ax = plt.subplots(figsize=(6, 4), dpi=150)
-    safe_globals = {"plt": plt, "math": math, "__builtins__": __builtins__}
     try:
-        exec(matplotlib_code, safe_globals, {"fig": fig, "ax": ax})
+        _run_plot_code(matplotlib_code, {"fig": fig, "ax": ax})
         plt.tight_layout()
         plt.savefig(clean_name, bbox_inches="tight", dpi=150)
         plt.close("all")
@@ -5771,6 +5846,14 @@ def upload_to_studyroom(
     টপিক কখনো আন্দাজ করবে না। একবারে সর্বোচ্চ ২০০টি প্রশ্ন।
     """
     bank = (bank_name or "").strip()
+    _scope = st.session_state.get("sr_scope")
+    if _scope:
+        if not _scope.get("topic_id"):
+            return ("ত্রুটি: সক্রিয় সীমায় নির্দিষ্ট আপলোডযোগ্য টপিক নেই (শুধু বিষয়/অধ্যায় বাছা আছে)। "
+                    "ব্যবহারকারীকে সাইডবারে আরও নিচের স্তরের টপিক বাছতে বলো। কিছু আপলোড হয়নি।")
+        if int(topic_id or 0) != int(_scope["topic_id"]) or (bank and bank.lower() != str(_scope.get("bank", "")).lower()):
+            return (f"ত্রুটি: সক্রিয় সীমা '{_scope.get('path')}' (ব্যাংক {_scope.get('bank')}, topic_id={_scope['topic_id']})। "
+                    f"শুধু এই topic_id ও ব্যাংকে আপলোড করা যাবে; অন্য টপিকে নয়। কিছু আপলোড হয়নি।")
     if not bank:
         return "bank_name দিতে হবে (যেমন Academic)। আগে fetch_studyroom_data(resource='banks') চালাও।"
     if not (topic_name or "").strip() and not int(topic_id or 0):
@@ -5916,6 +5999,18 @@ agent_instruction = """
   ২) নতুন প্রশ্ন আপলোড করতে হলে 'upload_to_studyroom' চালাবে। topic_name অবশ্যই 'বিষয় — অধ্যায়' পথসহ হবে অথবা can_upload=true টপিকের topic_id দেবে; টপিক নিজে আন্দাজ বা তৈরি করবে না। ব্যবহারকারীর বলা অধ্যায়/টপিকের বাইরের প্রশ্ন বানাবে না।
   ৩) আপলোডের পর স্পষ্ট জানাবে যে প্রশ্নগুলো অ্যাডমিন অনুমোদনের আগে লাইভ হবে না; ডুপ্লিকেট বাদ পড়লে বা চিত্র বাদ গেলে সেটিও জানাবে। টুল সফল না হলে আপলোড হয়েছে বলে দাবি করবে না।
 """
+
+_app_pw = get_secret("APP_PASSWORD")
+if _app_pw and not st.session_state.get("_authed"):
+    st.title("🔒 StudyRoom Agent")
+    _pw_in = st.text_input("পাসওয়ার্ড", type="password")
+    if st.button("প্রবেশ করুন", type="primary"):
+        if hmac.compare_digest(_pw_in.encode("utf-8"), _app_pw.encode("utf-8")):
+            st.session_state["_authed"] = True
+            st.rerun()
+        else:
+            st.error("পাসওয়ার্ড সঠিক নয়।")
+    st.stop()
 
 api_key = get_secret("GEMINI_API_KEY")
 if not api_key:
@@ -6069,19 +6164,27 @@ def render_whatsapp_cards(wa_list: list):
             st.link_button(btn_label, wa.get("url", ""), type="primary")
 
 
-def render_email_cards(email_list: list):
-    for em in email_list:
+def render_email_cards(email_list: list, key_prefix: str = "em"):
+    for e_idx, em in enumerate(email_list):
         status = (
-            "✅ পাঠানো হয়েছে (Sent)"
+            "✅ পাঠানো হয়েছে (Sent)"
             if em.get("sent")
-            else "📝 ইমেল খসড়া (Draft — পাঠানোর অপেক্ষায়)"
+            else "📝 ইমেল খসড়া (Draft — আপনি 'পাঠান' না চাপা পর্যন্ত যাবে না)"
         )
         with st.container(border=True):
             st.caption(status)
             st.markdown(f"**প্রাপক (To):** `{em.get('to', '')}`")
-            st.markdown(f"**বিষয় (Subject):** {em.get('subject', '')}")
+            st.markdown(f"**বিষয় (Subject):** {em.get('subject', '')}")
             st.divider()
             st.text(em.get("body", ""))
+            if not em.get("sent"):
+                if st.button("📤 পাঠান", type="primary", key=f"{key_prefix}_send_{e_idx}"):
+                    ok, err_msg = _send_draft_email(em)
+                    if ok:
+                        em["sent"] = True
+                        st.rerun()
+                    else:
+                        st.error(err_msg)
 
 
 def render_website_previews(site_list: list, key_prefix: str):
@@ -6181,6 +6284,18 @@ def run_agent_turn(payload, display_user_text: str):
             final_payload = img_parts + payload
         else:
             final_payload = img_parts + [str(payload)]
+
+    _sc = st.session_state.get("sr_scope")
+    if _sc:
+        _clause = (
+            f"[সক্রিয় StudyRoom সীমা: ব্যাংক '{_sc.get('bank')}', টপিক '{_sc.get('path')}'"
+            f"{' (topic_id=' + str(_sc['topic_id']) + ')' if _sc.get('topic_id') else ''}। "
+            "প্রশ্ন তৈরি বা আপলোড করলে কেবল এই সীমার ভেতরের পাঠ্যবিষয় থেকে করবে; অন্য অধ্যায়/টপিকের প্রশ্ন আনবে না।]\n"
+        )
+        if isinstance(final_payload, list):
+            final_payload = final_payload + [_clause]
+        else:
+            final_payload = _clause + str(final_payload)
 
     with st.chat_message("assistant"):
         st.session_state.current_tools = []
@@ -6317,7 +6432,7 @@ def run_agent_turn(payload, display_user_text: str):
         if played_videos:
             render_video_players(played_videos, autoplay=True)
         if created_emails:
-            render_email_cards(created_emails)
+            render_email_cards(created_emails, f"live_{len(st.session_state.messages)}")
         if created_websites:
             render_website_previews(
                 created_websites, f"live_{len(st.session_state.messages)}"
@@ -6385,7 +6500,7 @@ def run_agent_turn(payload, display_user_text: str):
             }
         )
 
-        if any(
+        if created_emails or any(
             "সংরক্ষণ টুল" in t
             or "Word এক্সপোর্ট টুল" in t
             or "বোর্ড মডেল টেস্ট পেপার" in t
@@ -6394,6 +6509,61 @@ def run_agent_turn(payload, display_user_text: str):
             for t in used_tools
         ):
             st.rerun()
+
+
+def _sr_split_path(path: str, title: str = "") -> list[str]:
+    p = (path or title or "").strip()
+    parts = [x.strip() for x in re.split(r"\s*>\s*|\s+[—–]\s+", p) if x.strip()]
+    return parts or ([title.strip()] if title else [])
+
+
+def _sr_get_banks() -> tuple[list[dict], str]:
+    cached = st.session_state.get("sr_banks")
+    if cached is not None:
+        return cached, ""
+    data, err = _sr_call("GET", "fetch", params={"resource": "banks", "limit": 50})
+    if err:
+        return [], err
+    banks = [b for b in (data or {}).get("data", []) if isinstance(b, dict)]
+    st.session_state["sr_banks"] = banks
+    return banks, ""
+
+
+def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], str]:
+    store = st.session_state.setdefault("sr_topics", {})
+    if bank_title in store and not refresh:
+        return store[bank_title], ""
+    topics: list[dict] = []
+    seen_ids: set = set()
+    for page in range(1, 41):
+        data, err = _sr_call(
+            "GET", "fetch",
+            params={"resource": "topics", "bank_name": bank_title, "limit": 50, "page": page},
+        )
+        if err:
+            if page == 1:
+                return [], err
+            break
+        rows = [r for r in (data or {}).get("data", []) if isinstance(r, dict)]
+        new_rows = [r for r in rows if r.get("id") not in seen_ids]
+        if not new_rows:
+            break
+        for r in new_rows:
+            seen_ids.add(r.get("id"))
+        topics.extend(new_rows)
+        if len(rows) < 50:
+            break
+    store[bank_title] = topics
+    return topics, ""
+
+
+def _sr_set_scope(scope: dict):
+    st.session_state["sr_scope"] = scope
+    # পুরোনো অধ্যায়ের পড়া টেক্সট সাফ, যাতে নতুন সীমায় ভুল অধ্যায় না মেশে
+    st.session_state["last_read_chapter_text"] = ""
+    st.session_state["last_read_chapter_label"] = scope.get("path", "")
+    st.session_state["last_read_pages_range"] = None
+    st.session_state["requested_chapter_target"] = scope.get("path", "")
 
 
 # --- বাম পাশের সাইডবার ---
@@ -6424,6 +6594,7 @@ with st.sidebar:
             "last_read_chapter_label",
             "last_read_pages_range",
             "requested_chapter_target",
+            "sr_scope",
         ]
         for key in reset_keys:
             st.session_state.pop(key, None)
@@ -6504,48 +6675,147 @@ with st.sidebar:
                 else:
                     st.error(st_msg)
 
-    # ৩. StudyRoom প্রশ্নব্যাংক
+    # ৩. StudyRoom প্রশ্নব্যাংক (API থেকে ব্যাংক › বিষয় › অধ্যায় › টপিক ড্রপডাউন)
     with st.expander("📚 StudyRoom প্রশ্নব্যাংক", expanded=False):
-        with st.form("studyroom_qbank_form"):
-            qb_class = st.selectbox(
-                "শ্রেণি / স্তর",
-                options=["নবম-দশম (SSC)", "একাদশ-দ্বাদশ (HSC)", "বিশ্ববিদ্যালয় ভর্তি", "বিসিএস ও চাকরি"],
+        _scope_now = st.session_state.get("sr_scope")
+        if _scope_now:
+            st.success(
+                f"🎯 সক্রিয় সীমা: **{_scope_now.get('bank')}** › {_scope_now.get('path')}"
+                + (f" (topic_id={_scope_now['topic_id']})" if _scope_now.get("topic_id") else "")
             )
-            qb_subject = st.text_input(
-                "বিষয়",
-                value="",
-                placeholder="যেমন: রসায়ন, উচ্চতর গণিত, অর্থনীতি",
-            )
-            qb_chapter = st.text_input(
-                "অধ্যায় / টপিক",
-                value="",
-                placeholder="যেমন: ২য় অধ্যায় (পদার্থের অবস্থা)",
-            )
-            qb_count = st.number_input(
-                "প্রশ্ন সংখ্যা",
-                min_value=5,
-                max_value=100,
-                value=25,
-                step=5,
-            )
-            qb_submit = st.form_submit_button(
-                "🔎 প্রশ্নব্যাংক থেকে তৈরি করুন",
-                type="primary",
-                use_container_width=True,
-            )
-        if qb_submit:
-            q_s = qb_subject.strip() or "সাধারণ বিষয়"
-            q_c = qb_chapter.strip() or "নির্বাচিত অধ্যায়"
-            q_n = int(qb_count)
-            qb_prompt = (
-                f"StudyRoom প্রশ্নব্যাংক (studyroom.com.bd/manage/question-bank) মানদণ্ড অনুযায়ী "
-                f"**{qb_class}**-এর **{q_s}** বিষয়ের **{q_c}** থেকে **{q_n}টি** মানসম্মত বহুনির্বাচনি প্রশ্ন তৈরি করো "
-                f"(সর্বোচ্চ ৩–৫টি বহুপদী প্রশ্ন, কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন রাখবে; অধ্যায়ে চিত্র, রেখাচিত্র বা গ্রাফ থাকলে অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে প্রিসেট `diagram_type` দেবে, আর না থাকলে চিত্র দেবে না)। "
-                f"অবশ্যই প্রকৃতপক্ষে `create_board_exam_paper` টুল কল করে Word (.docx) প্রশ্নপত্র তৈরি করো।"
-            )
-            qb_badge = f"📚 StudyRoom প্রশ্নব্যাংক: **{q_s}** — {q_c} ({to_bn_num(q_n)}টি প্রশ্ন)"
-            st.session_state["pending_sidebar_prompt"] = (qb_prompt, qb_badge)
-            st.rerun()
+            if st.button("✖ সীমা মুছুন", use_container_width=True, key="sr_clear_scope"):
+                st.session_state.pop("sr_scope", None)
+                st.rerun()
+
+        if not get_secret("STUDYROOM_AGENT_TOKEN"):
+            st.warning("Streamlit Secrets-এ `STUDYROOM_AGENT_TOKEN` যোগ করুন।")
+        else:
+            if st.session_state.get("sr_banks") is None:
+                if st.button("🔌 ব্যাংকের তালিকা লোড করুন", use_container_width=True, key="sr_load_banks"):
+                    with st.spinner("ব্যাংকের তালিকা আনা হচ্ছে..."):
+                        _b, _e = _sr_get_banks()
+                    if _e:
+                        st.error(_e)
+                    else:
+                        st.rerun()
+            else:
+                _banks = st.session_state["sr_banks"]
+                _bank_titles = [b.get("title") or b.get("slug") or str(b.get("id")) for b in _banks]
+                if not _bank_titles:
+                    st.info("কোনো ব্যাংক পাওয়া যায়নি।")
+                else:
+                    sr_bank = st.selectbox("প্রশ্নব্যাংক", options=_bank_titles, key="sr_bank_sel")
+                    c_ld, c_rf = st.columns(2)
+                    _have = sr_bank in st.session_state.get("sr_topics", {})
+                    if c_ld.button("📂 টপিক আনুন" if not _have else "🔄 রিফ্রেশ", use_container_width=True, key="sr_load_topics"):
+                        with st.spinner("টপিক তালিকা আনা হচ্ছে (বড় ব্যাংকে কয়েক সেকেন্ড লাগতে পারে)..."):
+                            _t, _e = _sr_get_topics(sr_bank, refresh=True)
+                        if _e:
+                            st.error(_e)
+                        else:
+                            st.rerun()
+                    if _have:
+                        _topics = st.session_state["sr_topics"][sr_bank]
+                        _entries = [(_sr_split_path(t.get("path"), t.get("title")), t) for t in _topics]
+                        _entries = [e for e in _entries if e[0]]
+                        st.caption(f"মোট {to_bn_num(len(_entries))}টি টপিক")
+
+                        _lvl_names = ["বিষয়", "অধ্যায়", "টপিক", "উপ-টপিক", "উপ-উপ-টপিক"]
+                        _prefix: list[str] = []
+                        _level = 0
+                        while _level < 8:
+                            _opts = list(dict.fromkeys(
+                                e[0][_level] for e in _entries
+                                if len(e[0]) > _level and e[0][:_level] == _prefix
+                            ))
+                            if not _opts:
+                                break
+                            _label = _lvl_names[_level] if _level < len(_lvl_names) else f"স্তর {to_bn_num(_level + 1)}"
+                            _choice = st.selectbox(
+                                _label,
+                                options=["— বাছাই করুন —"] + _opts,
+                                key=f"sr_lv{_level}_{abs(hash((sr_bank,) + tuple(_prefix)))}",
+                            )
+                            if _choice.startswith("—"):
+                                break
+                            _prefix.append(_choice)
+                            _level += 1
+
+                        if not _prefix:
+                            st.info("উপরের ড্রপডাউন থেকে অন্তত বিষয় বাছুন।")
+                        else:
+                            _matched = [e for e in _entries if e[0][: len(_prefix)] == _prefix]
+                            _exact = [t for parts, t in _matched if parts == _prefix]
+                            _node = _exact[0] if _exact else None
+                            _ids = [t.get("id") for _, t in _matched if t.get("id") is not None]
+                            _path_str = " > ".join(_prefix)
+                            _can_up = bool(_node and _node.get("can_upload"))
+                            if _node:
+                                st.caption(f"✔ নির্দিষ্ট টপিক: id={_node.get('id')} • আপলোড: {'যায়' if _can_up else 'যায় না'}")
+                            else:
+                                st.caption(f"এই স্তরের নিচে {to_bn_num(len(_ids))}টি টপিক আছে। আপলোডের জন্য আরও নিচের স্তরের টপিক বাছুন।")
+
+                            sr_n = st.number_input("প্রশ্ন সংখ্যা", min_value=5, max_value=100, value=25, step=5, key="sr_n")
+                            _id_use = [_node.get("id")] if _node else _ids[:15]
+                            _ids_txt = ", ".join(str(x) for x in _id_use)
+                            _fetch_hint = (
+                                f"fetch_studyroom_data(resource='questions', topic_id=<id>, limit=50) "
+                                f"— topic_id: {_ids_txt} (প্রতিটির জন্য আলাদা কল; ৫০-এর বেশি হলে page=2, ৩...)"
+                            )
+                            _scope = {
+                                "bank": sr_bank,
+                                "path": _path_str,
+                                "topic_id": _node.get("id") if (_node and _can_up) else None,
+                                "topic_ids": _ids[:60],
+                                "can_upload": _can_up,
+                            }
+                            q_n = int(sr_n)
+                            q_bn = to_bn_num(q_n)
+
+                            if st.button("👀 ব্যাংকের সংরক্ষিত প্রশ্ন দেখান", use_container_width=True, key="sr_btn_view"):
+                                _sr_set_scope(_scope)
+                                st.session_state["pending_sidebar_prompt"] = (
+                                    f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
+                                    f"{_fetch_hint} দিয়ে সর্বোচ্চ {q_n}টি সংরক্ষিত প্রশ্ন এনে সুন্দরভাবে দেখাও। "
+                                    "ব্যাংকে যা আছে কেবল তা-ই দেখাবে; নিজে কোনো নতুন প্রশ্ন বানাবে না; কম থাকলে সংখ্যাটি জানাবে।",
+                                    f"📚 ব্যাংকের প্রশ্ন দেখা: **{_path_str}** (সর্বোচ্চ {q_bn}টি)",
+                                )
+                                st.rerun()
+
+                            if st.button("📝 ব্যাংকের প্রশ্ন থেকে Word প্রশ্নপত্র", use_container_width=True, key="sr_btn_paper"):
+                                _sr_set_scope(_scope)
+                                st.session_state["pending_sidebar_prompt"] = (
+                                    f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
+                                    f"প্রথমে {_fetch_hint} দিয়ে {q_n}টি প্রশ্ন সংগ্রহ করো। এরপর **নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—"
+                                    "আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
+                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (প্রতিষ্ঠান 'StudyRoom', বিষয় '{_path_str}', full_marks='{q_bn}')। "
+                                    "ব্যাংকে প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
+                                    f"📚 ব্যাংক থেকে প্রশ্নপত্র: **{_path_str}** ({q_bn}টি)",
+                                )
+                                st.rerun()
+
+                            _book_note = (
+                                "আপলোড করা বইয়ের একই অধ্যায়/টপিক read_pdf_chapter দিয়ে পড়ে তার ভিত্তিতে"
+                                if st.session_state.get("uploaded_docs_list")
+                                else "শুধু এই টপিকের পাঠ্যবিষয়ের ভিত্তিতে"
+                            )
+                            if st.button(
+                                "⬆️ নতুন প্রশ্ন বানিয়ে ব্যাংকে আপলোড",
+                                use_container_width=True,
+                                disabled=not _can_up,
+                                key="sr_btn_upload",
+                                help="আপলোডের জন্য নির্দিষ্ট ও আপলোডযোগ্য (can_upload) টপিক বাছতে হবে",
+                            ):
+                                _sr_set_scope(_scope)
+                                st.session_state["pending_sidebar_prompt"] = (
+                                    f"StudyRoom ব্যাংক '{sr_bank}'-এর টপিক '{_path_str}' (topic_id={_node.get('id')})-এর জন্য {_book_note} "
+                                    f"{q_n}টি নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো। অন্য কোনো অধ্যায়/টপিকের বিষয় আনবে না। "
+                                    f"প্রথমে fetch_studyroom_data(resource='questions', topic_id={_node.get('id')}) দিয়ে বিদ্যমান প্রশ্ন দেখে নাও যেন ডুপ্লিকেট না হয়। "
+                                    f"তারপর `upload_to_studyroom`(bank_name='{sr_bank}', topic_id={_node.get('id')}, questions_json=...) চালাও "
+                                    "(create_test_paper=false)। শেষে জানাও কয়টি যুক্ত হলো, কয়টি ডুপ্লিকেট বাদ গেল এবং অ্যাডমিন অনুমোদনের পর লাইভ হবে।",
+                                    f"📚 নতুন প্রশ্ন আপলোড: **{_path_str}** ({q_bn}টি)",
+                                )
+                                st.rerun()
 
     # ৪. ১-ক্লিক প্রশ্নপত্র তৈরি
     with st.expander("📝 ১-ক্লিক প্রশ্নপত্র তৈরি", expanded=False):
@@ -6672,6 +6942,7 @@ with st.sidebar:
                 f"{target_part} ({q_bn}টি প্রশ্ন)"
             )
             # নতুন প্রশ্নপত্রের আগে পুরোনো অধ্যায়ের ক্যাশ পরিষ্কার করা (যাতে ভুল অধ্যায়ের প্রশ্ন না আসে)
+            st.session_state.pop("sr_scope", None)  # ১-ক্লিক ফর্ম আলাদা অধ্যায় ব্যবহার করে; ব্যাংকের সীমা মুছে দেওয়া হলো
             st.session_state["last_read_chapter_text"] = ""
             st.session_state["last_read_chapter_label"] = target_part
             st.session_state["last_read_pages_range"] = None
@@ -6820,7 +7091,7 @@ for idx, msg in enumerate(st.session_state.messages):
         if msg.get("videos"):
             render_video_players(msg["videos"], autoplay=False)
         if msg.get("emails"):
-            render_email_cards(msg["emails"])
+            render_email_cards(msg["emails"], f"hist_{idx}")
         if msg.get("websites"):
             render_website_previews(msg["websites"], f"hist_{idx}")
         for img_path in msg.get("images", []):
