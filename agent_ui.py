@@ -1164,6 +1164,27 @@ def _fix_bangla_glitches(text: str) -> str:
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
+    # বৈজ্ঞানিক বানান ও এককের অটো-সংশোধন
+    _science_fixes = {
+        "আর্কিমিসের": "আর্কিমিডিসের",
+        "আর্কিমিডিস এর": "আর্কিমিডিসের",
+        "ল্যাকটামিটার": "ল্যাকটোমিটার",
+        "ব্যারামিটার": "ব্যারোমিটার",
+        "ক্যালরিমিটার": "ক্যালোরিমিটার",
+        "পৃষ্ঠটানের একক Nm": "পৃষ্ঠটানের একক N/m",
+        "পৃষ্ঠটানের একক N m": "পৃষ্ঠটানের একক N/m",
+        "পৃষ্ঠটানের একক নিউটন-মিটার": "পৃষ্ঠটানের একক N/m",
+    }
+    for _wrong_s, _right_s in _science_fixes.items():
+        t = t.replace(_wrong_s, _right_s)
+    # প্লেইন টেক্সটে এককের ঘাত (cm2, cm3, g/cm3, m/s2, kg/m3, m-1) স্বয়ংক্রিয়ভাবে সুপারস্ক্রিপ্ট করা
+    if "$" not in t:
+        _sup_digits = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+        t = re.sub(
+            r"\b(cm|mm|km|m|s|kg|g|N|Pa)(/(?:cm|mm|m|s))?(-?[23]|-1)\b",
+            lambda m: f"{m.group(1)}{m.group(2) or ''}{m.group(3).translate(_sup_digits)}",
+            t,
+        )
     # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
     if "\\" in t or "$" in t:
         for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
@@ -1982,16 +2003,25 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.set_ylim(-0.75, 2.5)
 
             elif "তরঙ্গ" in combined or "কম্পাঙ্ক" in combined or "বিস্তার" in combined:
-                x = np.linspace(0, 4 * np.pi, 200)
+                x = np.linspace(0, 4 * np.pi, 300)
                 y = np.sin(x)
                 ax.axhline(0, color="#111827", lw=1.2)
                 ax.axvline(0, color="#111827", lw=1.2)
                 ax.plot(x, y, color="#1E3A8A", lw=1.6)
                 ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
-                ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
-                ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
+                ax.text(np.pi / 2 + 0.25, 0.5, "A", fontsize=8, fontweight="bold", color="#DC2626")
+                # দুটি সমদশাসম্পন্ন তরঙ্গশীর্ষের মধ্যবর্তী দূরত্ব (λ) দ্বিমুখী তীরচিহ্নসহ
+                x1, x2, y_arr = np.pi / 2, 5 * np.pi / 2, 1.28
+                ax.plot([x1, x1], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
+                ax.plot([x2, x2], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
+                ax.annotate(
+                    "", xy=(x2, y_arr), xytext=(x1, y_arr),
+                    arrowprops=dict(arrowstyle="<->", color="#DC2626", lw=1.3),
+                )
+                ax.text((x1 + x2) / 2, y_arr + 0.08, r"$\lambda$", ha="center", va="bottom",
+                        fontsize=9, fontweight="bold", color="#DC2626")
                 ax.set_xlim(-0.5, 4 * np.pi + 0.5)
-                ax.set_ylim(-1.4, 1.4)
+                ax.set_ylim(-1.4, 1.65)
 
             elif "লেন্স" in combined or "দর্পণ" in combined:
                 ax.axhline(0, color="#111827", lw=1.2)
@@ -2475,16 +2505,25 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_ylim(-0.7, 2.6)
 
         elif dtype == "wave":
-            x = np.linspace(0, 4 * np.pi, 200)
+            x = np.linspace(0, 4 * np.pi, 300)
             y = np.sin(x)
             ax.axhline(0, color="#111827", lw=1.2)
             ax.axvline(0, color="#111827", lw=1.2)
             ax.plot(x, y, color="#1E3A8A", lw=1.6)
             ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
-            ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
-            ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
+            ax.text(np.pi / 2 + 0.25, 0.5, "A", fontsize=8, fontweight="bold", color="#DC2626")
+            # দুটি সমদশাসম্পন্ন তরঙ্গশীর্ষের মধ্যবর্তী দূরত্ব (λ) দ্বিমুখী তীরচিহ্নসহ
+            x1, x2, y_arr = np.pi / 2, 5 * np.pi / 2, 1.28
+            ax.plot([x1, x1], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
+            ax.plot([x2, x2], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
+            ax.annotate(
+                "", xy=(x2, y_arr), xytext=(x1, y_arr),
+                arrowprops=dict(arrowstyle="<->", color="#DC2626", lw=1.3),
+            )
+            ax.text((x1 + x2) / 2, y_arr + 0.08, r"$\lambda$", ha="center", va="bottom",
+                    fontsize=9, fontweight="bold", color="#DC2626")
             ax.set_xlim(-0.5, 4 * np.pi + 0.5)
-            ax.set_ylim(-1.4, 1.4)
+            ax.set_ylim(-1.4, 1.65)
 
         elif dtype in ("convex_lens", "lens"):
             ax.axhline(0, color="#111827", lw=1.2)
@@ -3700,6 +3739,8 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         "options": opt_vals,
         "correct_option": corr_bn,
         "explanation": expl,
+        "formula_code": str(q.get("formula_code") or "").strip(),
+        "diagram_values": q.get("diagram_values") if isinstance(q.get("diagram_values"), dict) else None,
     }
 
 
@@ -4166,28 +4207,34 @@ def _auto_attach_relevant_presets(
 
 
 def _shuffle_question_options(questions_batch: list[dict]) -> None:
-    """প্রতিটি সাধারণ প্রশ্নের (ক, খ, গ, ঘ) অপশনগুলো এলোমেলো (Shuffle) করে
-    সঠিক উত্তর (correct_option) আপডেট করে, যাতে সব প্রশ্নের উত্তর (ক) না হয়।
+    """বহুপদীসহ (i ও ii) সব প্রশ্নের অপশন এমনভাবে শাফল করে যাতে পরপর ২টির বেশি
+    প্রশ্নের সঠিক উত্তর একই বর্ণ (ক/খ/গ/ঘ) না হয়।
     """
     labels = ["ক", "খ", "গ", "ঘ"]
     lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
+    last_two: list[int] = []
     for q in questions_batch:
         opts = q.get("options") or []
         if len(opts) != 4:
             continue
-        # বহুপদী (i ও ii) বা 'উপরের সবগুলো' জাতীয় অপশন থাকলে শাফল না করা
         joined_o = " ".join(str(x) for x in opts)
-        if "i ও ii" in joined_o or "সবগুলো" in joined_o or "সবকটি" in joined_o or "কোনোটিই নয়" in joined_o or "কোনটিই নয়" in joined_o:
+        # কেবল 'উপরের সবগুলো / কোনোটিই নয়' থাকলে শাফল বাদ দেওয়া (বহুপদী শাফল হবে)
+        if any(k in joined_o for k in ("সবগুলো", "সবকটি", "কোনোটিই নয়", "কোনটিই নয়")):
+            last_two.append(lbl_to_idx.get(q.get("correct_option") or "ক", 0))
             continue
         corr_lbl = q.get("correct_option") or "ক"
         corr_idx = lbl_to_idx.get(corr_lbl, 0)
         paired = [(opts[i], i == corr_idx) for i in range(4)]
-        random.shuffle(paired)
+        new_corr_idx = corr_idx
+        for _ in range(25):
+            random.shuffle(paired)
+            new_corr_idx = next(i for i, (_, is_c) in enumerate(paired) if is_c)
+            if len(last_two) >= 2 and last_two[-1] == new_corr_idx and last_two[-2] == new_corr_idx:
+                continue
+            break
         q["options"] = [p[0] for p in paired]
-        for new_i, (_, is_corr) in enumerate(paired):
-            if is_corr:
-                q["correct_option"] = labels[new_i]
-                break
+        q["correct_option"] = labels[new_corr_idx]
+        last_two.append(new_corr_idx)
 
 
 def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) -> int:
@@ -4219,7 +4266,8 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         "১) নিচে পঠিত অধ্যায়ের পাঠ্যাংশ দেওয়া থাকলে সেটিকেই চূড়ান্ত প্রমাণ ধরবে। "
         "২) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
         "৩) কোনো অপশনে বইয়ের পরিভাষা ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা') অথবা সঠিক উত্তরের মান/একক ভুল থাকলে "
-        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
+        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa; পৃষ্ঠটানের একক N/m বা N m^-1, কখনোই Nm নয়; কাজের একক J বা Nm), তা `fix_opts` দিয়ে সংশোধন করবে। "
+        "৪) প্রতিটি গাণিতিক প্রশ্ন নিজে সূত্র বসিয়ে ধাপে ধাপে কষে সঠিক উত্তর নিশ্চিত করবে।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
@@ -4606,6 +4654,49 @@ def create_board_exam_paper(
             f"ত্রুটি: প্রশ্ন নং ({', '.join(dup_opt_qs[:6])})-এ দুটি বা তার বেশি অপশন হুবহু একই। "
             "প্রতিটি প্রশ্নের চারটি অপশন আলাদা হতে হবে (যেমন 'i, ii ও iii' ও 'i, ii ও iii (সবগুলি)' একসঙ্গে দেওয়া যাবে না)। "
             "সংশোধন করে আবার `create_board_exam_paper` কল করো।"
+        )
+
+    # গাণিতিক উত্তর (formula_code) ও বীজগাণিতিক সমতুল্য অপশন (যেমন v=fλ বনাম v=λf) যাচাই
+    math_and_equiv_errs = []
+    for offset, norm_q in enumerate(normalized_batch):
+        q_s = to_bn_num(start_idx + offset)
+        opts = norm_q["options"]
+        corr_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}.get(norm_q["correct_option"], 0)
+
+        # ১) formula_code থাকলে পাইথনে অঙ্ক কষে উত্তরমালা যাচাই
+        f_code = (norm_q.get("formula_code") or "").strip()
+        if f_code:
+            try:
+                loc_env = {}
+                exec(f_code, {"__builtins__": {"round": round, "abs": abs, "pow": pow}}, loc_env)
+                if "ans" in loc_env:
+                    val = loc_env["ans"]
+                    ans_str = str(int(val)) if isinstance(val, float) and val.is_integer() else str(round(val, 4))
+                    ans_bn = to_bn_num(ans_str)
+                    corr_txt = str(opts[corr_idx])
+                    if ans_str not in corr_txt and ans_bn not in corr_txt:
+                        math_and_equiv_errs.append(
+                            f"প্রশ্ন {q_s}: পাইথনে সঠিক মান {ans_str}, কিন্তু উত্তরমালায় '{corr_txt}'"
+                        )
+            except Exception:
+                pass
+
+        # ২) সমতুল্য সমীকরণ (যেমন v = fλ বনাম v = λf) যাচাই
+        norm_eqs = []
+        for o_txt in opts:
+            clean_o = re.sub(r"[\s\$×*·\\]", "", str(o_txt)).lower().replace("lambda", "λ")
+            if "=" in clean_o:
+                lhs, rhs = clean_o.split("=", 1)
+                if "/" not in rhs and "+" not in rhs and "-" not in rhs and "frac" not in rhs:
+                    sig = f"{lhs}={''.join(sorted(rhs))}"
+                    if sig in norm_eqs:
+                        math_and_equiv_errs.append(f"প্রশ্ন {q_s}: দুটি অপশন গাণিতিকভাবে একই ('{o_txt}')")
+                    norm_eqs.append(sig)
+
+    if math_and_equiv_errs:
+        return (
+            "ত্রুটি (গাণিতিক/সমতুল্য অপশন): " + "; ".join(math_and_equiv_errs[:6])
+            + "। এগুলো সংশোধন করে আবার `create_board_exam_paper` কল করো।"
         )
 
     missing_stim_qs = []
@@ -6204,6 +6295,7 @@ agent_instruction = """
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
      - "source_quote": "পঠিত অধ্যায়ের ঠিক কোন বাক্য বা তথ্য থেকে প্রশ্নটি করা হয়েছে (সংক্ষেপে; এটি শুধু যাচাইয়ের জন্য, Word ফাইলে ছাপা হবে না)"
+     - "formula_code": "গাণিতিক প্রশ্ন হলে পাইথন সমীকরণ লিখবে, যেমন 'ans = (10 / 2) * 20' (সাধারণ তাত্ত্বিক প্রশ্নে এটি দেবে না)"
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
   ৪) **বোর্ড ও পিডিএফ স্ট্যান্ডার্ড প্রশ্নপত্র ব্লুপ্রিন্ট (৩০ প্রশ্নের জন্য বাধ্যতামূলক):**
      - **দক্ষতার সুষম বণ্টন:** সব প্রশ্ন শুধু জ্ঞানমূলক বা একই তথ্যের পুনরাবৃত্তি হবে না। অবশ্যই জ্ঞানমূলক ~৪০% (১২টি), অনুধাবনমূলক ~৩০% (৯টি), প্রয়োগমূলক ~২০% (৬টি) এবং উচ্চতর দক্ষতা ~১০% (৩টি) বজায় রাখবে।
@@ -7271,11 +7363,15 @@ with st.sidebar:
 
                             if len(_multi) < 2 and st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
                                 _sr_set_scope(_scope)
+                                _sch_v = _sr_school.strip() or "StudyRoom"
+                                _sub_v = _sr_subj.strip() or _path_str
+                                _cod_v = _sr_code.strip() or "১১০"
+                                _dur_v = _sr_dur.strip() or (q_bn + " মিনিট")
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
                                     f"প্রথমে {_fetch_hint} দিয়ে {q_n}টি প্রশ্ন সংগ্রহ করো। এরপর **নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—"
                                     "আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
-                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or "StudyRoom"}', subject_name='{_sr_subj.strip() or _path_str}', subject_code='{_sr_code.strip() or "১১০"}', duration='{_sr_dur.strip() or q_bn + " মিনিট"}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
+                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sch_v}', subject_name='{_sub_v}', subject_code='{_cod_v}', duration='{_dur_v}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
                                     "ব্যাংকে প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
                                     f"📚 ব্যাংক থেকে প্রশ্নপত্র: **{_path_str}** ({q_bn}টি)",
                                 )
