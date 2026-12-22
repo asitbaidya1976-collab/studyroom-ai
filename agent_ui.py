@@ -4334,6 +4334,63 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     return None
 
 
+def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 30) -> str | None:
+    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
+    if len(questions) < 20:
+        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে শেষ ব্যাচে যাচাই হবে
+
+    roman_cnt = 0
+    stimulus_cnt = 0
+    unlinked_diag_qs = []
+
+    for idx, q in enumerate(questions, start=1):
+        qt = str(q.get("question_text") or "")
+        st_title = str(q.get("stimulus_title") or "")
+        st_text = str(q.get("stimulus_text") or "")
+        has_diag = bool(q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("book_figure"))
+
+        # ১. বহুপদী (i, ii, iii) গণনা
+        if q.get("roman_statements") and len(q["roman_statements"]) >= 3:
+            roman_cnt += 1
+
+        # ২. উদ্দীপকভিত্তিক প্রশ্ন গণনা
+        if st_text or q.get("stimulus_table") or has_diag:
+            stimulus_cnt += 1
+
+        # ৩. চিত্রের সাথে প্রশ্নের সংযোগ যাচাই (সংযোগহীন চিত্র আটকানো)
+        if has_diag:
+            combined_ref = f"{st_title} {st_text} {qt}"
+            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম")):
+                unlinked_diag_qs.append(to_bn_num(idx))
+
+    errors_list = []
+    min_roman = 4 if target_total >= 25 else 2
+    min_stim = 4 if target_total >= 25 else 2
+
+    if roman_cnt < min_roman:
+        errors_list.append(
+            f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
+            f"বোর্ড স্ট্যান্ডার্ড অনুযায়ী কমপক্ষে {to_bn_num(min_roman)}–৫টি থাকতে হবে"
+        )
+    if stimulus_cnt < min_stim:
+        errors_list.append(
+            f"উদ্দীপকভিত্তিক (অভিন্ন তথ্যভিত্তিক) প্রশ্ন মাত্র {to_bn_num(stimulus_cnt)}টি; "
+            f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক (প্রতিটি থেকে ১–২টি প্রশ্ন) থাকতে হবে"
+        )
+    if unlinked_diag_qs:
+        errors_list.append(
+            f"প্রশ্ন নং ({', '.join(unlinked_diag_qs)})-এ চিত্র থাকলেও প্রশ্নের সাথে চিত্রের কোনো সংযোগ নেই"
+        )
+
+    if errors_list:
+        return (
+            "⛔ বোর্ড স্ট্যান্ডার্ড মানদণ্ড অপূর্ণ: "
+            + "। ".join(errors_list)
+            + "। দয়া করে এগুলো সংশোধন করে (পুনরাবৃত্তি বাদ দিয়ে) আবার `create_board_exam_paper` কল করো।"
+        )
+    return None
+
+
 def create_board_exam_paper(
     filename: str,
     school_name: str,
@@ -4508,6 +4565,17 @@ def create_board_exam_paper(
         log_tool("⛔ অধ্যায়-যাচাই হার্ড-ব্লক সক্রিয়: ভুল অধ্যায়ের প্রশ্ন আটকে দেওয়া হয়েছে")
         return grounding_err
 
+    # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (বহুপদী, উদ্দীপক ও সংযুক্ত চিত্র নিশ্চিতকরণ)
+    if not st.session_state.get("_sr_direct"):
+        combined_for_check = list(state["questions"]) + list(normalized_batch)
+        blueprint_err = _validate_board_paper_blueprint(
+            combined_for_check,
+            target_total=max(len(combined_for_check), 30),
+        )
+        if blueprint_err:
+            log_tool("⛔ বোর্ড ব্লুপ্রিন্ট যাচাই: বহুপদী/উদ্দীপক/চিত্র ঘাটতি থাকায় সংশোধন চাওয়া হয়েছে")
+            return blueprint_err
+
     # স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র স্বয়ংক্রিয়ভাবে যুক্ত করা
     auto_book_figs = _auto_attach_book_figures(
         normalized_batch, state["questions"], state["subject_name"], max_target=3
@@ -4529,8 +4597,8 @@ def create_board_exam_paper(
 
     total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
-    # জিরো-ইমেজ গার্ড: PDF বই আপলোড করা থাকলে কখনোই বানানো প্রিসেট বসানো হবে না—বরং স্পষ্ট ডায়াগনস্টিক জানানো হবে
-    if rendered_imgs == 0:
+    # জিরো-ইমেজ গার্ড: PDF বই আপলোড করা থাকলে বা _sr_direct মোডে কখনোই বানানো প্রিসেট বসানো হবে না
+    if rendered_imgs == 0 and not st.session_state.get("_sr_direct"):
         if _find_pdf_doc() is not None:
             if not _has_pypdfium2():
                 log_tool("⚠️ বইয়ের চিত্র ক্রপ ব্যর্থ: আপনার GitHub রিপোজিটরির requirements.txt-এ `pypdfium2` ও `Pillow` যুক্ত নেই।")
@@ -6006,12 +6074,15 @@ agent_instruction = """
      - "correct_option": "ক" (বা খ/গ/ঘ)
      - "source_quote": "পঠিত অধ্যায়ের ঠিক কোন বাক্য বা তথ্য থেকে প্রশ্নটি করা হয়েছে (সংক্ষেপে; এটি শুধু যাচাইয়ের জন্য, Word ফাইলে ছাপা হবে না)"
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
-  ৪) বহুপদী প্রশ্ন (i, ii, iii) নিয়ম: একটি ৩০ বা ২৫ প্রশ্নের প্রশ্নপত্রে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **সর্বোচ্চ ৩ থেকে ৫টি** দেবে—এর বেশি নয়। আর বহুপদী বিবৃতিগুলো কখনোই 'question_text'-এ \n দিয়ে লিখবে না; শুধু 'roman_statements' তালিকায় দেবে।
+  ৪) **বোর্ড ও পিডিএফ স্ট্যান্ডার্ড প্রশ্নপত্র ব্লুপ্রিন্ট (৩০ প্রশ্নের জন্য বাধ্যতামূলক):**
+     - **দক্ষতার সুষম বণ্টন:** সব প্রশ্ন শুধু জ্ঞানমূলক বা একই তথ্যের পুনরাবৃত্তি হবে না। অবশ্যই জ্ঞানমূলক ~৪০% (১২টি), অনুধাবনমূলক ~৩০% (৯টি), প্রয়োগমূলক ~২০% (৬টি) এবং উচ্চতর দক্ষতা ~১০% (৩টি) বজায় রাখবে।
+     - **বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii):** ৩০ বা ২৫ প্রশ্নের সেটে **ঠিক ৪ থেকে ৫টি** বহুপদী প্রশ্ন রাখবে (যেমন ১, ১৩, ২০, ২৫, ২৮ নং)। প্রতিটি বহুপদী প্রশ্নে অবশ্যই `"roman_statements": ["i. ...", "ii. ...", "iii. ..."]` এবং `"options": {"ক": "i ও ii", "খ": "ii ও iii", "গ": "i ও iii", "ঘ": "i, ii ও iii"}` দেবে। বিবৃতিগুলো কখনোই `question_text`-এ `\n` দিয়ে লিখবে না।
   ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
-  ৫) উদ্দীপকভিত্তিক প্রশ্ন (অভিন্ন তথ্যভিত্তিক) নিয়ম:
-     - প্রতিটি প্রশ্নপত্রে **অবশ্যই কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (যেমন একটি অনুচ্ছেদ, ছক/সারণি বা চিত্রের ওপর ভিত্তি করে ২টি করে প্রশ্ন) দেবে। উদ্দীপকের প্রথম প্রশ্নে 'stimulus_title' (যেমন "নিচের উদ্দীপকটি পড়ে ১৬ ও ১৭ নং প্রশ্নের উত্তর দাও:") এবং 'stimulus_text' / 'stimulus_table' / 'diagram_type' দেবে।
+  ৫) **অভিন্ন তথ্যভিত্তিক উদ্দীপক ও সংযুক্ত চিত্রের নিয়ম:**
+     - ৩০ প্রশ্নের সেটে **৪ থেকে ৫টি আলাদা উদ্দীপক** থাকবে, যেগুলো থেকে মোট ৮–১০টি প্রশ্ন হবে (যেমন: "উদ্দীপকটি পড়ে ১ ও ২ নং প্রশ্নের উত্তর দাও:", "উদ্দীপকটি পড়ে ৯ ও ১০ নং প্রশ্নের উত্তর দাও:")। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে এবং ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে।
+     - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে কমপক্ষে ১টি চিত্রভিত্তিক উদ্দীপক (যেমন ২৭ ও ২৮ নং প্রশ্নের জন্য `"stimulus_title": "চিত্রটি লক্ষ্য করে ২৭ ও ২৮ নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`) রাখবে, যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (**আসল পাঠ্যবইয়ের চিত্রকে সর্বোচ্চ অগ্রাধিকার**):
      - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **অবশ্যই কমপক্ষে ২–৪টি প্রশ্নে বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
      - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
@@ -6736,15 +6807,25 @@ def _sr_build_multi_paper(multi: list, total: int, header: dict) -> tuple[str, s
                     "correct_option": str(q.get("correct_option") or "").strip(),
                     "explanation": _sr_plain(q.get("explanation")),
                 }
+                # ইনলাইন বহুপদী বিবৃতি (i. ... ii. ... iii. ...) থাকলে স্বয়ংক্রিয়ভাবে roman_statements-এ আলাদা করা
+                qt_raw = item["question_text"]
+                if not item.get("roman_statements") and re.search(r"(?:^|\s)i\.\s+.+?\s+ii\.\s+", qt_raw, re.DOTALL):
+                    m_inline = re.split(r"(?=\b(?:i|ii|iii)\.\s+)", qt_raw)
+                    if len(m_inline) >= 4:
+                        item["question_text"] = m_inline[0].strip()
+                        item["roman_statements"] = [p.strip() for p in m_inline[1:4] if p.strip()]
+                        if len(m_inline) > 4:
+                            tail_p = m_inline[4].strip()
+                            if "নিচের কোনটি" in tail_p:
+                                item["roman_prompt"] = tail_p
                 n = _normalize_question_dict(item, 1)
                 text, opts = n["question_text"], [str(x) for x in n["options"]]
                 keys = {re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", x)).lower() for x in opts}
                 sig = re.sub(r"\s+", "", item["question_text"]).lower()
-                # যেসব প্রশ্ন প্রশ্নপত্র টুল বাতিল করবে বা যাদের ছবি হারাবে, সেগুলো বাদ
+                # কেবল অসম্পূর্ণ বা ছবিহীন ত্রুটিপূর্ণ প্রশ্ন বাদ (সঠিক বহুপদী ও উদ্দীপক প্রশ্ন সংরক্ষিত থাকবে)
                 if (not text or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
                         or "[ছবি]" in json.dumps(item, ensure_ascii=False)
                         or ("উদ্দীপক" in text and not n["stimulus_text"])
-                        or (("i ও ii" in " ".join(opts)) and not n["roman_statements"])
                         or not re.search(r"[\u0980-\u09FF]", text)):
                     continue
                 seen.add(sig)
