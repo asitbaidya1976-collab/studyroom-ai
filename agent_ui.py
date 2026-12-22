@@ -4288,7 +4288,12 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     """অধ্যায়-যাচাই হার্ড-ব্লক:
     ১) PDF বই আপলোড করা থাকলে বই না পড়েই (last_read_chapter_text ফাঁকা রেখে) প্রশ্ন বানালে ব্লক করবে।
     ২) তৈরি করা প্রশ্নগুলোর মূল শব্দ পঠিত অধ্যায়ের টেক্সটের সাথে না মিললে (অন্য অধ্যায় থেকে এলে) ব্লক করবে।
+    (তবে StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনা হলে PDF হার্ড-ব্লক প্রযোজ্য হবে না।)
     """
+    # StudyRoom প্রশ্নব্যাংক (API) থেকে প্রশ্ন আনা হলে বা sr_scope সক্রিয় থাকলে PDF হার্ড-ব্লক স্কিপ করা
+    if st.session_state.get("sr_scope") or st.session_state.get("_sr_fetched_questions"):
+        return None
+
     pdf_doc = _find_pdf_doc()
     if not pdf_doc:
         return None
@@ -5907,6 +5912,8 @@ def fetch_studyroom_data(
         return f"StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে: {json.dumps(data, ensure_ascii=False)[:800]}"
 
     items = data.get("data") or []
+    if res == "questions" and items:
+        st.session_state["_sr_fetched_questions"] = True
     log_tool(f"🏦 StudyRoom প্রশ্নব্যাংক: {res} পড়া হয়েছে ({len(items)}টি ফলাফল)")
     if not items:
         return f"কোনো ফলাফল পাওয়া যায়নি (resource={res})। নাম বা topic_id যাচাই করে আবার চেষ্টা করো।"
@@ -6412,6 +6419,7 @@ def run_agent_turn(payload, display_user_text: str):
 
     with st.chat_message("assistant"):
         st.session_state.current_tools = []
+        st.session_state["_sr_fetched_questions"] = False
         st.session_state.current_images = []
         st.session_state.current_docx = []
         st.session_state.current_xlsx = []
