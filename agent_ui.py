@@ -250,7 +250,8 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+# gemini-2.5-* বন্ধ/সীমিত (নতুন প্রকল্পে 404/403), তাই বর্তমান মডেলগুলোই রাখা হলো
+FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 load_dotenv()
 
 
@@ -272,7 +273,7 @@ def _generate_content_with_fallback(client, contents, config=None):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "403", "PERMISSION_DENIED", "400", "INVALID_ARGUMENT")):
                     break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
                 raise
     if last_err:
@@ -5243,6 +5244,26 @@ def search_pdf_topic(keyword: str, filename: str = "") -> str:
             snippet = p_txt[start_idx:end_idx].replace("\n", " ")
             matches.append(f"• **পৃষ্ঠা {idx}:** ...{snippet}...")
 
+    if not matches:
+        _n = _parse_chapter_number(kw)
+        if _n is not None:
+            _bn = "".join("০১২৩৪৫৬৭৮৯"[int(c)] for c in str(_n))
+            _ord = BN_ORDINAL_NAMES.get(_n, "").replace("অধ্যায়", "").strip()
+            _alts = []
+            if _ord:
+                _alts.append(rf"{re.escape(_ord)}\s*অধ্যায়")
+            _alts += [
+                rf"(?<![\d০-৯]){_bn}\s*(?:ম|য়|র্থ|ষ্ঠ|ষ্ট)?\s*অধ্যায়",
+                rf"অধ্যায়\s*[-–—:ঃ.]?\s*(?:{_bn}|{_n})(?![\d০-৯])",
+                rf"chapter\s*[-–:.]?\s*{_n}(?!\d)",
+            ]
+            _rx = re.compile(unicodedata.normalize("NFC", "|".join(_alts)), re.IGNORECASE)
+            for idx, p_txt in enumerate(pages_list, start=1):
+                _m = _rx.search(unicodedata.normalize("NFC", p_txt))
+                if _m:
+                    snippet = p_txt[max(0, _m.start() - 80): _m.start() + 260].replace("\n", " ")
+                    matches.append(f"• **পৃষ্ঠা {idx}:** ...{snippet}...")
+
     log_tool(
         f"🔎 PDF অধ্যায় অনুসন্ধান: '{kw}' ({len(matches)}টি পৃষ্ঠায় পাওয়া গেছে)"
     )
@@ -6239,7 +6260,7 @@ def _send_chat_with_fallback(payload):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "403", "PERMISSION_DENIED")):
                     break  # পরের ব্যাকআপ মডেলে যাও
                 raise
 
@@ -6459,9 +6480,9 @@ def run_agent_turn(payload, display_user_text: str):
                     )
                 else:
                     reply = (
-                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
-                        "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
-                        "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে। "
+                        f"আসল কারণ: `{err_str[:350]}` — "
+                        "মডেল না পেলে (404/403) FALLBACK_MODELS তালিকা বদলাতে হবে; অন্যথায় সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                     )
 
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
