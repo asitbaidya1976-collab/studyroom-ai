@@ -4340,48 +4340,143 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     return None
 
 
+# প্রশ্নপত্রে উদ্দীপক/চিত্র-গ্রুপের সর্বোচ্চ সীমা (প্রতিটি গ্রুপে সাধারণত ২টি প্রশ্ন)। প্রয়োজনে এখানে বদলান।
+MAX_VISUAL_GROUPS = 4   # মোট উদ্দীপক + চিত্র-গ্রুপ
+MAX_FIGURE_GROUPS = 2   # এর মধ্যে চিত্রভিত্তিক গ্রুপ (ছবিসহ)
+
+
+def _q_visual_sig(q: dict) -> str:
+    """প্রশ্নের উদ্দীপক/চিত্রের পরিচয়-সংকেত (একই উদ্দীপক চেনার জন্য); কিছু না থাকলে ফাঁকা।"""
+    tbl = q.get("stimulus_table")
+    bf = q.get("book_figure")
+    bf_sig = f"bf:{bf.get('page')}:{bf.get('description')}" if isinstance(bf, dict) else ""
+    parts = [
+        str(q.get("stimulus_text") or "").strip(),
+        json.dumps(tbl, ensure_ascii=False) if tbl else "",
+        str(q.get("diagram_type") or "").strip(),
+        str(q.get("stimulus_diagram_code") or "").strip()[:200],
+        bf_sig,
+        str(q.get("book_figure_path") or "").strip(),
+    ]
+    return "|".join(x for x in parts if x)
+
+
+def _visual_groups(questions: list[dict]) -> list[tuple[int, int, bool]]:
+    """উদ্দীপক/চিত্রভিত্তিক গ্রুপ খুঁজে (শুরু-সূচক, শেষ-সূচক, চিত্রসহ কি না) ফেরত দেয়।"""
+    groups: list[tuple[int, int, bool]] = []
+    i = 0
+    n = len(questions)
+    while i < n:
+        q = questions[i]
+        sig = _q_visual_sig(q)
+        if not sig:
+            i += 1
+            continue
+        j = i
+        if i + 1 < n:
+            nxt = questions[i + 1]
+            nsig = _q_visual_sig(nxt)
+            refers = re.search(r"উক্ত|উদ্দীপক|চিত্র", str(nxt.get("question_text") or ""))
+            if (nsig and nsig == sig) or (not nsig and refers and not nxt.get("stimulus_title")):
+                j = i + 1
+        has_fig = bool(
+            q.get("diagram_type") or q.get("stimulus_diagram_code")
+            or q.get("book_figure") or q.get("book_figure_path")
+        )
+        groups.append((i, j, has_fig))
+        i = j + 1
+    return groups
+
+
+_VIS_KEYS_TO_CLEAR = (
+    "stimulus_title", "stimulus_text", "stimulus_table", "stimulus_diagram_code",
+    "diagram_type", "book_figure", "book_figure_path",
+)
+_REF_PATTERN = re.compile(
+    r"(?:[০-৯0-9]+(?:\s*(?:ও|এবং|,|-|–|থেকে)\s*[০-৯0-9]+)?\s*)?নং\s*প্রশ্নের"
+)
+
+
+def _normalize_visual_groups(questions: list[dict]) -> int:
+    """(১) একই উদ্দীপক/চিত্র ২য় প্রশ্নে আবার ছাপা বন্ধ, (২) 'X ও Y নং প্রশ্নের' উল্লেখ প্রকৃত ক্রমিক
+    নম্বরে সংশোধন, (৩) 'উদ্দীপক N' ধারাবাহিকভাবে নম্বর করা। সংশোধিত গ্রুপ-সংখ্যা ফেরত দেয়।"""
+    groups = _visual_groups(questions)
+    txt_seq = 0
+    for a, b, _fig in groups:
+        lead = questions[a]
+        if b > a:
+            fol = questions[b]
+            if _q_visual_sig(fol):
+                for k in _VIS_KEYS_TO_CLEAR:
+                    fol[k] = None if k in ("stimulus_table", "book_figure") else ""
+        nums = f"{to_bn_num(a + 1)} ও {to_bn_num(b + 1)}" if b > a else to_bn_num(a + 1)
+        for key in ("stimulus_title", "question_text"):
+            val = str(lead.get(key) or "")
+            if _REF_PATTERN.search(val):
+                lead[key] = _REF_PATTERN.sub(f"{nums} নং প্রশ্নের", val)
+        title = str(lead.get("stimulus_title") or "")
+        if re.match(r"^উদ্দীপক\s*[০-৯0-9]*", title):
+            txt_seq += 1
+            lead["stimulus_title"] = re.sub(
+                r"^উদ্দীপক\s*[০-৯0-9]*", f"উদ্দীপক {to_bn_num(txt_seq)}", title, count=1
+            )
+    return len(groups)
+
+
 def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 30) -> str | None:
-    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
+    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক/চিত্রের সীমা, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
+    # উদ্দীপক/চিত্রের সীমা (ব্যাচ যত ছোটই হোক, শুরু থেকেই প্রযোজ্য)
+    groups = _visual_groups(questions)
+    n_groups = len(groups)
+    n_fig = sum(1 for g in groups if g[2])
+    cap_errors = []
+    if n_groups > MAX_VISUAL_GROUPS:
+        cap_errors.append(
+            f"উদ্দীপক/চিত্র-গ্রুপ {to_bn_num(n_groups)}টি হয়ে গেছে; সব মিলিয়ে সর্বোচ্চ {to_bn_num(MAX_VISUAL_GROUPS)}টি রাখা যাবে"
+        )
+    if n_fig > MAX_FIGURE_GROUPS:
+        cap_errors.append(
+            f"চিত্রভিত্তিক গ্রুপ {to_bn_num(n_fig)}টি; সর্বোচ্চ {to_bn_num(MAX_FIGURE_GROUPS)}টি রাখা যাবে"
+        )
+    if cap_errors:
+        return (
+            "⛔ উদ্দীপক/চিত্রের সীমা অতিক্রান্ত: "
+            + "। ".join(cap_errors)
+            + "। অতিরিক্ত উদ্দীপক/চিত্র বাদ দিয়ে ওই প্রশ্নগুলো সাধারণ (উদ্দীপকহীন) প্রশ্ন বানিয়ে আবার `create_board_exam_paper` কল করো।"
+        )
+
     if len(questions) < 20:
-        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে শেষ ব্যাচে যাচাই হবে
+        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে বাকি যাচাই শেষ ব্যাচে হবে
 
     roman_cnt = 0
-    stimulus_cnt = 0
     unlinked_diag_qs = []
-
     for idx, q in enumerate(questions, start=1):
         qt = str(q.get("question_text") or "")
         st_title = str(q.get("stimulus_title") or "")
         st_text = str(q.get("stimulus_text") or "")
         has_diag = bool(q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("book_figure"))
 
-        # ১. বহুপদী (i, ii, iii) গণনা
         if q.get("roman_statements") and len(q["roman_statements"]) >= 3:
             roman_cnt += 1
 
-        # ২. উদ্দীপকভিত্তিক প্রশ্ন গণনা
-        if st_text or q.get("stimulus_table") or has_diag:
-            stimulus_cnt += 1
-
-        # ৩. চিত্রের সাথে প্রশ্নের সংযোগ যাচাই (সংযোগহীন চিত্র আটকানো)
         if has_diag:
             combined_ref = f"{st_title} {st_text} {qt}"
-            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম")):
+            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম")):
                 unlinked_diag_qs.append(to_bn_num(idx))
 
     errors_list = []
     min_roman = 4 if target_total >= 25 else 2
-    min_stim = 4 if target_total >= 25 else 2
+    min_groups = 2 if target_total >= 25 else 1
 
     if roman_cnt < min_roman:
         errors_list.append(
-            f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
-            f"বোর্ড স্ট্যান্ডার্ড অনুযায়ী কমপক্ষে {to_bn_num(min_roman)}–৫টি থাকতে হবে"
+            f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
+            f"বোর্ড স্ট্যান্ডার্ড অনুযায়ী কমপক্ষে {to_bn_num(min_roman)}–৫টি থাকতে হবে"
         )
-    if stimulus_cnt < min_stim:
+    if n_groups < min_groups:
         errors_list.append(
-            f"উদ্দীপকভিত্তিক (অভিন্ন তথ্যভিত্তিক) প্রশ্ন মাত্র {to_bn_num(stimulus_cnt)}টি; "
-            f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক (প্রতিটি থেকে ১–২টি প্রশ্ন) থাকতে হবে"
+            f"উদ্দীপক/চিত্রভিত্তিক গ্রুপ মাত্র {to_bn_num(n_groups)}টি; "
+            f"কমপক্ষে {to_bn_num(min_groups)}টি (সর্বোচ্চ {to_bn_num(MAX_VISUAL_GROUPS)}টি) থাকতে হবে"
         )
     if unlinked_diag_qs:
         errors_list.append(
@@ -4392,7 +4487,7 @@ def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 3
         return (
             "⛔ বোর্ড স্ট্যান্ডার্ড মানদণ্ড অপূর্ণ: "
             + "। ".join(errors_list)
-            + "। দয়া করে এগুলো সংশোধন করে (পুনরাবৃত্তি বাদ দিয়ে) আবার `create_board_exam_paper` কল করো।"
+            + "। দয়া করে এগুলো সংশোধন করে (পুনরাবৃত্তি বাদ দিয়ে) আবার `create_board_exam_paper` কল করো।"
         )
     return None
 
@@ -4583,8 +4678,12 @@ def create_board_exam_paper(
             return blueprint_err
 
     # স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র স্বয়ংক্রিয়ভাবে যুক্ত করা
+    _grp_now = _visual_groups(list(state["questions"]) + list(normalized_batch))
+    _attach_cap = 0 if (
+        len(_grp_now) >= MAX_VISUAL_GROUPS or sum(1 for g in _grp_now if g[2]) >= MAX_FIGURE_GROUPS
+    ) else 2
     auto_book_figs = _auto_attach_book_figures(
-        normalized_batch, state["questions"], state["subject_name"], max_target=3
+        normalized_batch, state["questions"], state["subject_name"], max_target=_attach_cap
     )
     if auto_book_figs > 0:
         log_tool(f"🖼️ স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: মূল বই থেকে {to_bn_num(auto_book_figs)}টি আসল চিত্র যুক্ত করা হয়েছে")
@@ -4598,6 +4697,7 @@ def create_board_exam_paper(
     _shuffle_question_options(normalized_batch)
 
     state["questions"].extend(normalized_batch)
+    _normalize_visual_groups(state["questions"])  # একই চিত্র একবারই ছাপা + ঠিক ক্রমিক নম্বর
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
@@ -4611,11 +4711,14 @@ def create_board_exam_paper(
             else:
                 log_tool("⚠️ পঠিত PDF পৃষ্ঠাগুলোতে কোনো স্পষ্ট চিত্র পাওয়া যায়নি বা ক্রপ করা যায়নি (বানানো প্রিসেট চিত্র বন্ধ রাখা হয়েছে)।")
         else:
+            _fb_groups = _visual_groups(state["questions"])
             fallback_added = _auto_attach_relevant_presets(
-                state["questions"], state["subject_name"], [], max_target=3
+                state["questions"], state["subject_name"], [],
+                max_target=(0 if (len(_fb_groups) >= MAX_VISUAL_GROUPS or sum(1 for g in _fb_groups if g[2]) >= MAX_FIGURE_GROUPS) else 2),
             )
             if fallback_added > 0:
                 log_tool(f"🛡️ জিরো-ইমেজ গার্ড: {to_bn_num(fallback_added)}টি প্রাসঙ্গিক প্রিসেট চিত্র যুক্ত করা হয়েছে")
+                _normalize_visual_groups(state["questions"])
                 total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
     diag_count = rendered_imgs
@@ -6109,10 +6212,10 @@ agent_instruction = """
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) **অভিন্ন তথ্যভিত্তিক উদ্দীপক ও সংযুক্ত চিত্রের নিয়ম:**
-     - ৩০ প্রশ্নের সেটে **৪ থেকে ৫টি আলাদা উদ্দীপক** থাকবে, যেগুলো থেকে মোট ৮–১০টি প্রশ্ন হবে (যেমন: "উদ্দীপকটি পড়ে ১ ও ২ নং প্রশ্নের উত্তর দাও:", "উদ্দীপকটি পড়ে ৯ ও ১০ নং প্রশ্নের উত্তর দাও:")। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে এবং ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে।
-     - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে কমপক্ষে ১টি চিত্রভিত্তিক উদ্দীপক (যেমন ২৭ ও ২৮ নং প্রশ্নের জন্য `"stimulus_title": "চিত্রটি লক্ষ্য করে ২৭ ও ২৮ নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`) রাখবে, যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
+      - ৩০ প্রশ্নের সেটে উদ্দীপক ও চিত্র মিলিয়ে **সর্বোচ্চ ৪টি গ্রুপ** রাখবে (প্রতিটি গ্রুপে ২টি করে প্রশ্ন; বাকি প্রশ্নগুলো সাধারণ, উদ্দীপক ছাড়া)। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে; ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে এবং ২য় প্রশ্নে উদ্দীপক বা চিত্র আবার দেবে না। প্রশ্নের ক্রমিক নম্বর নিজে হিসাব করে লিখবে না—'উদ্দীপকটি পড়ে নং প্রশ্নের উত্তর দাও:' ধাঁচে লিখবে, সিস্টেম নিজেই সঠিক নম্বর বসিয়ে দেবে।
+      - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে ১টি, প্রয়োজনে সর্বোচ্চ ২টি চিত্রভিত্তিক গ্রুপ রাখবে (যেমন `"stimulus_title": "চিত্রটি লক্ষ্য করে নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`), যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (**আসল পাঠ্যবইয়ের চিত্রকে সর্বোচ্চ অগ্রাধিকার**):
-     - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **অবশ্যই কমপক্ষে ২–৪টি প্রশ্নে বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
+     - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **সর্বোচ্চ ২টি গ্রুপে (সব মিলিয়ে ৪টির বেশি প্রশ্নে নয়) বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
      - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
      - কেবল বইয়ে কোনো চিত্র না থাকলে বা বই ছাড়া সাধারণ প্রশ্নব্যাংক থেকে প্রশ্ন বানালে তখনই প্রিসেট `"diagram_type"` ব্যবহার করবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
@@ -6533,8 +6636,8 @@ def run_agent_turn(payload, display_user_text: str):
                             if str(x.get("diagram_type") or "").strip() or str(x.get("stimulus_diagram_code") or "").strip()
                         )
                         diag_push = (
-                            f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—তাই এই ব্যাচে অবশ্যই ২–৩টি প্রাসঙ্গিক প্রিসেট `diagram_type` যুক্ত প্রশ্ন রাখবে।"
-                            if cur_diag_cnt < 2
+                            f" এখন পর্যন্ত {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—প্রয়োজনে ১টি প্রাসঙ্গিক চিত্রভিত্তিক গ্রুপ (২টি প্রশ্ন) রাখতে পারো, তবে পুরো সেটে চিত্রভিত্তিক গ্রুপ ২টির বেশি নয়।"
+                            if cur_diag_cnt < 1
                             else ""
                         )
                         cont_cmd = (
