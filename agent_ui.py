@@ -1170,6 +1170,14 @@ def _fix_bangla_glitches(text: str) -> str:
     # অসম্পূর্ণ বা বিজোড় '$' চিহ্ন থাকলে তা পরিষ্কার করা যাতে ভাঙা সূত্র না দেখায়
     if t.count("$") % 2 == 1 and "$$" not in t:
         t = t.replace("$", "")
+    # ভাঙা বৈজ্ঞানিক সংখ্যা (যেমন 3\times108ms বা 3×108 m/s) স্বয়ংক্রিয়ভাবে ঠিক করা
+    t = re.sub(
+        r"(?<!\$)\b(\d+(?:\.\d+)?)\s*(?:\\times|×|[xX])\s*10(-?\d{1,2})\s*(m/s|ms-1|ms\^-1|ms|m|Hz|N|Pa|J)?\b",
+        lambda m: f"${m.group(1)} \\times 10^{{{m.group(2)}}}$" + (
+            " m/s" if (m.group(3) or "") in ("ms", "m/s", "ms-1", "ms^-1") else (f" {m.group(3)}" if m.group(3) else "")
+        ),
+        t,
+    )
     # 0.3 (recurring), 0.3 (পুনিক), 0.45 (পুনিক ৫ এর উপর) জাতীয় লেখা থেকে পুনঃপুনিক চিহ্ন বসানো
     t = re.sub(r"([0-9০-৯])\s*\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
     t = re.sub(r"\(\s*(?:recurring|পুনিক|পৌনঃপুনিক)\s+([0-9০-৯])(?:\s*এর\s*উপর)?\s*\)", lambda m: m.group(1) + "\u0307", t, flags=re.IGNORECASE)
@@ -2485,6 +2493,36 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_xlim(-0.5, 4 * np.pi + 0.5)
             ax.set_ylim(-1.4, 1.4)
 
+        elif dtype in ("echo_reflection", "echo", "sound_reflection"):
+            # প্রতিধ্বনি ও শব্দের প্রতিফলন (৭ম অধ্যায়: তরঙ্গ ও শব্দ)
+            d_val = nums[0] if len(nums) >= 1 else "16.6"
+            ax.add_patch(patches.Circle((0.4, 1.2), 0.28, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
+            ax.text(0.4, 1.2, "S", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
+            ax.add_patch(patches.Rectangle((3.5, 0.2), 0.32, 2.0, facecolor="#CBD5E1", edgecolor="#111827", lw=1.4))
+            ax.text(3.66, 2.38, "Reflector (R)", ha="center", fontsize=7.2, fontweight="bold")
+            ax.annotate("", xy=(3.48, 1.48), xytext=(0.72, 1.48), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.5))
+            ax.annotate("", xy=(0.72, 0.92), xytext=(3.48, 0.92), arrowprops=dict(arrowstyle="->", color="#166534", lw=1.5, ls="--"))
+            ax.text(2.1, 1.65, "Incident Sound", ha="center", fontsize=7.0, fontweight="bold", color="#DC2626")
+            ax.text(2.1, 0.62, "Reflected Echo", ha="center", fontsize=7.0, fontweight="bold", color="#166534")
+            ax.plot([0.4, 3.5], [0.25, 0.25], color="#374151", lw=1.0)
+            ax.text(1.95, 0.02, f"d = {d_val} m", ha="center", fontsize=7.8, fontweight="bold")
+            ax.set_xlim(-0.1, 4.2)
+            ax.set_ylim(-0.2, 2.65)
+
+        elif dtype in ("longitudinal_wave", "sound_compression", "compression_rarefaction"):
+            # অনুদৈর্ঘ্য শব্দ তরঙ্গ: সংকোচন (C) ও প্রসারণ (R) (৭ম অধ্যায়)
+            xs_bars = [0.2, 0.3, 0.4, 0.5, 0.6, 0.95, 1.35, 1.75, 2.05, 2.15, 2.25, 2.35, 2.45, 2.8, 3.2, 3.6, 3.9, 4.0, 4.1]
+            for xb in xs_bars:
+                ax.plot([xb, xb], [0.4, 1.8], color="#1E3A8A", lw=1.4)
+            ax.text(0.4, 2.0, "C", ha="center", fontsize=8.5, fontweight="bold", color="#DC2626")
+            ax.text(1.35, 2.0, "R", ha="center", fontsize=8.5, fontweight="bold", color="#166534")
+            ax.text(2.25, 2.0, "C", ha="center", fontsize=8.5, fontweight="bold", color="#DC2626")
+            ax.text(3.2, 2.0, "R", ha="center", fontsize=8.5, fontweight="bold", color="#166534")
+            ax.annotate("", xy=(2.25, 0.15), xytext=(0.4, 0.15), arrowprops=dict(arrowstyle="<->", color="#111827", lw=1.3))
+            ax.text(1.32, -0.15, "λ", ha="center", fontsize=9, fontweight="bold")
+            ax.set_xlim(0.0, 4.35)
+            ax.set_ylim(-0.35, 2.35)
+
         elif dtype in ("convex_lens", "lens"):
             ax.axhline(0, color="#111827", lw=1.2)
             ax.add_patch(patches.Ellipse((0, 0), 0.45, 2.4, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
@@ -2563,6 +2601,47 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.text(3.0, 1.25, "A2", ha="center", fontsize=8, fontweight="bold")
             ax.set_xlim(0.0, 4.0)
             ax.set_ylim(-0.2, 2.95)
+
+        elif dtype in ("archimedes_buoyancy", "buoyancy", "archimedes"):
+            # আর্কিমিডিসের সূত্র ও প্লবতা (৫ম অধ্যায়: পদার্থের অবস্থা ও চাপ)
+            ax.add_patch(patches.Rectangle((0.5, 0.1), 2.4, 2.1, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.5))
+            ax.plot([0.5, 0.5, 2.9, 2.9], [2.5, 0.1, 0.1, 2.5], color="#111827", lw=1.6)
+            ax.add_patch(patches.Rectangle((1.2, 0.8), 1.0, 0.9, facecolor="#FEF3C7", edgecolor="#92400E", lw=1.5))
+            ax.text(1.7, 1.25, "Block", ha="center", va="center", fontsize=7.8, fontweight="bold", color="#92400E")
+            ax.annotate("", xy=(1.7, 2.38), xytext=(1.7, 1.72), arrowprops=dict(arrowstyle="->", color="#166534", lw=1.8))
+            ax.annotate("", xy=(1.7, 0.22), xytext=(1.7, 0.78), arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.8))
+            ax.text(2.15, 2.25, "Fb (Up)", fontsize=7.5, fontweight="bold", color="#166534")
+            ax.text(2.15, 0.35, "W (Down)", fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.set_xlim(0.1, 3.5)
+            ax.set_ylim(-0.1, 2.75)
+
+        elif dtype in ("liquid_pressure_depth", "liquid_pressure", "depth_pressure"):
+            # তরলের গভীরতা ও চাপ: P = hρg (৫ম অধ্যায়)
+            ax.add_patch(patches.Rectangle((0.4, 0.2), 1.4, 2.3, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.5))
+            ax.plot([0.4, 3.9], [0.2, 0.2], color="#111827", lw=1.5)
+            t_j = np.linspace(0, 1, 50)
+            ax.plot(1.8 + 0.7 * t_j, 2.0 - 1.8 * (t_j ** 2), color="#0284C7", lw=1.4)
+            ax.plot(1.8 + 1.3 * t_j, 1.3 - 1.1 * (t_j ** 2), color="#0284C7", lw=1.4)
+            ax.plot(1.8 + 1.9 * t_j, 0.65 - 0.45 * (t_j ** 2), color="#0284C7", lw=1.5)
+            ax.text(1.62, 2.0, "A", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(1.62, 1.3, "B", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(1.62, 0.65, "C", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(0.85, 2.62, "P = hρg", ha="center", fontsize=8, fontweight="bold", color="#1E3A8A")
+            ax.set_xlim(0.1, 4.1)
+            ax.set_ylim(0.0, 2.9)
+
+        elif dtype in ("barometer_torricelli", "barometer", "atmospheric_pressure"):
+            # টোরিসেলির ব্যারোমিটার ও বায়ুমণ্ডলীয় চাপ (৫ম অধ্যায়)
+            ax.add_patch(patches.Rectangle((0.4, 0.2), 2.8, 0.65, facecolor="#CBD5E1", edgecolor="#111827", lw=1.4))
+            ax.add_patch(patches.Rectangle((1.55, 0.6), 0.5, 2.1, facecolor="#F8FAFC", edgecolor="#111827", lw=1.3))
+            ax.add_patch(patches.Rectangle((1.57, 0.6), 0.46, 1.55, facecolor="#64748B", edgecolor="none"))
+            ax.text(1.8, 2.42, "Vacuum", ha="center", fontsize=6.5, fontweight="bold")
+            ax.annotate("", xy=(2.35, 2.15), xytext=(2.35, 0.85), arrowprops=dict(arrowstyle="<->", color="#DC2626", lw=1.3))
+            ax.text(2.48, 1.5, "76 cm\nHg", va="center", fontsize=7.5, fontweight="bold", color="#DC2626")
+            ax.annotate("", xy=(0.95, 0.88), xytext=(0.95, 1.45), arrowprops=dict(arrowstyle="->", color="#1E3A8A", lw=1.4))
+            ax.text(0.95, 1.55, "Patm", ha="center", fontsize=7.5, fontweight="bold", color="#1E3A8A")
+            ax.set_xlim(0.2, 3.6)
+            ax.set_ylim(0.0, 2.95)
 
         elif dtype in ("temp_scale", "thermometer_scale"):
             # সেলসিয়াস, ফারেনহাইট ও কেলভিন স্কেল (৬ষ্ঠ অধ্যায়: বস্তুর ওপর তাপের প্রভাব)
@@ -4099,9 +4178,14 @@ def _auto_attach_relevant_presets(
             ("st_graph", ("সরণ-সময়", "সরণ-সময়", "সুষম বেগ")),
             ("inclined_plane", ("আনত তল", "ঢালু তল", "আনত সমতল")),
             ("pendulum", ("সরল দোলক", "বিভব শক্তি", "গতিশক্তি", "দোলন")),
-            ("hydraulic_press", ("প্যাসকেল", "হাইড্রোলিক", "পিস্টন", "তরলের চাপ", "প্লবতা", "আর্কিমিডিস")),
+            ("hydraulic_press", ("প্যাসকেল", "হাইড্রোলিক", "পিস্টন")),
+            ("archimedes_buoyancy", ("আর্কিমিডিস", "প্লবতা", "নিমজ্জিত", "ভাসা", "ডুবে")),
+            ("liquid_pressure_depth", ("গভীরতা", "তরলের চাপ", "তরলের অভ্যন্তরে", "ঘনত্ব")),
+            ("barometer_torricelli", ("ব্যারোমিটার", "বায়ুমণ্ডলীয় চাপ", "বায়ুমণ্ডলীয় চাপ", "টোরিসেলি", "পারদস্তম্ভ")),
             ("temp_scale", ("সেলসিয়াস", "সেলসিয়াস", "ফারেনহাইট", "কেলভিন", "থার্মোমিটার", "তাপমাত্রা স্কেল")),
-            ("wave", ("তরঙ্গ", "তরঙ্গদৈর্ঘ্য", "কম্পাঙ্ক", "বিস্তার", "প্রতিধ্বনি")),
+            ("echo_reflection", ("প্রতিধ্বনি", "প্রতিফলক", "ন্যূনতম দূরত্ব")),
+            ("longitudinal_wave", ("অনুদৈর্ঘ্য", "সংকোচন", "প্রসারণ", "শব্দ তরঙ্গ")),
+            ("wave", ("তরঙ্গদৈর্ঘ্য", "কম্পাঙ্ক", "বিস্তার", "তরঙ্গ")),
             ("concave_mirror", ("অবতল দর্পণ", "উত্তল দর্পণ", "গোলীয় দর্পণ", "গোলীয় দর্পণ", "আলোর প্রতিফলন", "বক্রতার কেন্দ্র")),
             ("prism_refraction", ("প্রিজম", "প্রতিসরণ", "বিচ্ছুরণ", "আপতন কোণ", "সংকট কোণ")),
             ("convex_lens", ("উত্তল লেন্স", "অবতল লেন্স", "ফোকাস দূরত্ব", "লেন্সের ক্ষমতা")),
@@ -4339,20 +4423,47 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     return None
 
 
-def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 30) -> str | None:
-    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
-    if len(questions) < 20:
-        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে শেষ ব্যাচে যাচাই হবে
+def _required_diagram_count(total_q: int, subject_name: str) -> int:
+    """প্রশ্ন সংখ্যা ও বিষয় অনুযায়ী ন্যূনতম ভিন্ন চিত্রযুক্ত প্রশ্নের সংখ্যা নির্ধারণ করে:
+    - ২৫–৩০+ প্রশ্নে ৩টি ভিন্ন চিত্রযুক্ত প্রশ্ন
+    - ১৫–২৪ প্রশ্নে ২টি ভিন্ন চিত্রযুক্ত প্রশ্ন
+    - সাহিত্য/ইতিহাস/পৌরনীতি/ইংরেজিতে ০টি
+    """
+    subj = unicodedata.normalize("NFC", subject_name or "").lower()
+    if any(k in subj for k in ("বাংলা", "ইতিহাস", "পৌরনীতি", "সমাজ", "ইসলাম", "english", "ইংরেজি")):
+        return 0
+    if total_q >= 25:
+        return 3
+    if total_q >= 15:
+        return 2
+    return 1 if total_q >= 8 else 0
+
+
+def _validate_board_paper_blueprint(
+    questions: list[dict],
+    target_total: int = 30,
+    subject_name: str = "",
+) -> str | None:
+    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত ও ভিন্ন চিত্র সংখ্যা) যাচাই করে।
+    ১৫–২০ প্রশ্নে কমপক্ষে ২টি ভিন্ন চিত্র এবং ২৫–৩০ প্রশ্নে কমপক্ষে ৩টি ভিন্ন চিত্র বাধ্যতামূলক করে।
+    """
+    if len(questions) < 15:
+        return None
 
     roman_cnt = 0
     stimulus_cnt = 0
     unlinked_diag_qs = []
+    seen_preset_types: dict[str, list[str]] = {}
+    distinct_diag_cnt = 0
 
     for idx, q in enumerate(questions, start=1):
         qt = str(q.get("question_text") or "")
         st_title = str(q.get("stimulus_title") or "")
         st_text = str(q.get("stimulus_text") or "")
-        has_diag = bool(q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("book_figure"))
+        dt = str(q.get("diagram_type") or "").strip().lower()
+        dc = str(q.get("stimulus_diagram_code") or "").strip()
+        bf = q.get("book_figure") or q.get("book_figure_path")
+        has_diag = bool(dt or dc or bf)
 
         # ১. বহুপদী (i, ii, iii) গণনা
         if q.get("roman_statements") and len(q["roman_statements"]) >= 3:
@@ -4362,16 +4473,38 @@ def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 3
         if st_text or q.get("stimulus_table") or has_diag:
             stimulus_cnt += 1
 
-        # ৩. চিত্রের সাথে প্রশ্নের সংযোগ যাচাই (সংযোগহীন চিত্র আটকানো)
+        # ৩. চিত্রের বৈচিত্র্য ও প্রশ্নের সাথে সংযোগ যাচাই
         if has_diag:
+            if dt and not dc and not bf:
+                seen_preset_types.setdefault(dt, []).append(to_bn_num(idx))
+                if len(seen_preset_types[dt]) == 1:
+                    distinct_diag_cnt += 1
+            else:
+                distinct_diag_cnt += 1
+
             combined_ref = f"{st_title} {st_text} {qt}"
-            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম")):
+            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম", "A1", "A2", "F1", "F2", "ব্লক", "পিস্টন", "তরঙ্গ")):
                 unlinked_diag_qs.append(to_bn_num(idx))
 
     errors_list = []
-    min_roman = 4 if target_total >= 25 else 2
-    min_stim = 4 if target_total >= 25 else 2
+    effective_total = max(len(questions), target_total)
+    min_roman = 4 if effective_total >= 25 else 2
+    min_stim = 4 if effective_total >= 25 else 2
+    req_diags = _required_diagram_count(len(questions), subject_name)
 
+    dup_presets = [f"'{k}' (প্রশ্ন {', '.join(v)})" for k, v in seen_preset_types.items() if len(v) > 1]
+    if dup_presets:
+        errors_list.append(
+            f"একই প্রিসেট চিত্র একাধিকবার পুনরাবৃত্তি করা হয়েছে: {', '.join(dup_presets)}। "
+            "প্রতিটি চিত্রযুক্ত প্রশ্নে ভিন্ন ভিন্ন `diagram_type` অথবা কাস্টম `stimulus_diagram_code` ব্যবহার করো"
+        )
+    if req_diags > 0 and distinct_diag_cnt < req_diags:
+        errors_list.append(
+            f"{to_bn_num(len(questions))}টি প্রশ্নের সেটে কমপক্ষে {to_bn_num(req_diags)}টি ভিন্ন চিত্রযুক্ত প্রশ্ন থাকতে হবে "
+            f"(বর্তমানে রয়েছে মাত্র {to_bn_num(distinct_diag_cnt)}টি)। "
+            "ভিন্ন ভিন্ন `diagram_type` (যেমন hydraulic_press, archimedes_buoyancy, liquid_pressure_depth, barometer_torricelli, wave, echo_reflection, longitudinal_wave) "
+            "অথবা কাস্টম `stimulus_diagram_code` ব্যবহার করে চিত্রযুক্ত উদ্দীপক প্রশ্ন যুক্ত করো"
+        )
     if roman_cnt < min_roman:
         errors_list.append(
             f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
@@ -4380,11 +4513,12 @@ def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 3
     if stimulus_cnt < min_stim:
         errors_list.append(
             f"উদ্দীপকভিত্তিক (অভিন্ন তথ্যভিত্তিক) প্রশ্ন মাত্র {to_bn_num(stimulus_cnt)}টি; "
-            f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক (প্রতিটি থেকে ১–২টি প্রশ্ন) থাকতে হবে"
+            f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক থাকতে হবে"
         )
     if unlinked_diag_qs:
         errors_list.append(
-            f"প্রশ্ন নং ({', '.join(unlinked_diag_qs)})-এ চিত্র থাকলেও প্রশ্নের সাথে চিত্রের কোনো সংযোগ নেই"
+            f"প্রশ্ন নং ({', '.join(unlinked_diag_qs)})-এ চিত্র থাকলেও প্রশ্নের সাথে চিত্রের কোনো সংযোগ নেই "
+            "(প্রশ্নে অবশ্যই 'চিত্রে / চিত্রটি লক্ষ্য করে' উল্লেখ করে চিত্রের মান বা অংশ নিয়ে প্রশ্ন করতে হবে)"
         )
 
     if errors_list:
@@ -4570,12 +4704,17 @@ def create_board_exam_paper(
         log_tool("⛔ অধ্যায়-যাচাই হার্ড-ব্লক সক্রিয়: ভুল অধ্যায়ের প্রশ্ন আটকে দেওয়া হয়েছে")
         return grounding_err
 
-    # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (বহুপদী, উদ্দীপক ও সংযুক্ত চিত্র নিশ্চিতকরণ)
+    # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (বহুপদী, উদ্দীপক ও সংযুক্ত ভিন্ন চিত্র নিশ্চিতকরণ)
     if not st.session_state.get("_sr_direct"):
         combined_for_check = list(state["questions"]) + list(normalized_batch)
+        try:
+            _exp_total = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
+        except Exception:
+            _exp_total = len(combined_for_check)
         blueprint_err = _validate_board_paper_blueprint(
             combined_for_check,
-            target_total=max(len(combined_for_check), 30),
+            target_total=max(len(combined_for_check), _exp_total),
+            subject_name=state["subject_name"],
         )
         if blueprint_err:
             log_tool("⛔ বোর্ড ব্লুপ্রিন্ট যাচাই: বহুপদী/উদ্দীপক/চিত্র ঘাটতি থাকায় সংশোধন চাওয়া হয়েছে")
@@ -4602,19 +4741,21 @@ def create_board_exam_paper(
 
     total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
-    # জিরো-ইমেজ গার্ড: PDF বই আপলোড করা থাকলে বা _sr_direct মোডে কখনোই বানানো প্রিসেট বসানো হবে না
-    if rendered_imgs == 0 and not st.session_state.get("_sr_direct"):
+    # লো-ইমেজ গার্ড: ১৫–২০ প্রশ্নে কমপক্ষে ২টি এবং ২৫–৩০ প্রশ্নে কমপক্ষে ৩টি ভিন্ন চিত্র নিশ্চিত করা
+    req_diags_now = _required_diagram_count(total_now, state["subject_name"])
+    if rendered_imgs < req_diags_now and not st.session_state.get("_sr_direct"):
         if _find_pdf_doc() is not None:
-            if not _has_pypdfium2():
-                log_tool("⚠️ বইয়ের চিত্র ক্রপ ব্যর্থ: আপনার GitHub রিপোজিটরির requirements.txt-এ `pypdfium2` ও `Pillow` যুক্ত নেই।")
-            else:
-                log_tool("⚠️ পঠিত PDF পৃষ্ঠাগুলোতে কোনো স্পষ্ট চিত্র পাওয়া যায়নি বা ক্রপ করা যায়নি (বানানো প্রিসেট চিত্র বন্ধ রাখা হয়েছে)।")
+            if rendered_imgs == 0:
+                if not _has_pypdfium2():
+                    log_tool("⚠️ বইয়ের চিত্র ক্রপ ব্যর্থ: আপনার GitHub রিপোজিটরির requirements.txt-এ `pypdfium2` ও `Pillow` যুক্ত নেই।")
+                else:
+                    log_tool("⚠️ পঠিত PDF পৃষ্ঠাগুলোতে কোনো স্পষ্ট চিত্র পাওয়া যায়নি বা ক্রপ করা যায়নি (বানানো প্রিসেট চিত্র বন্ধ রাখা হয়েছে)।")
         else:
             fallback_added = _auto_attach_relevant_presets(
-                state["questions"], state["subject_name"], [], max_target=3
+                state["questions"], state["subject_name"], [], max_target=req_diags_now
             )
             if fallback_added > 0:
-                log_tool(f"🛡️ জিরো-ইমেজ গার্ড: {to_bn_num(fallback_added)}টি প্রাসঙ্গিক প্রিসেট চিত্র যুক্ত করা হয়েছে")
+                log_tool(f"🛡️ চিত্র-বৈচিত্র্য গার্ড: আরও {to_bn_num(fallback_added)}টি ভিন্ন প্রাসঙ্গিক চিত্র যুক্ত করা হয়েছে")
                 total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
     diag_count = rendered_imgs
@@ -6095,7 +6236,8 @@ agent_instruction = """
      - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
      - কেবল বইয়ে কোনো চিত্র না থাকলে বা বই ছাড়া সাধারণ প্রশ্নব্যাংক থেকে প্রশ্ন বানালে তখনই প্রিসেট `"diagram_type"` ব্যবহার করবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
-       * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (কেবল প্রশ্নে আনত/ঢালু তলের কথা থাকলে; সাধারণ বল বা নিউটনের সূত্রের প্রশ্নে নয়), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র/চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল/তাপ), ৭ম অধ্যায় `"wave"` (তরঙ্গ ও শব্দ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/বিদ্যুতের চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা ও ইলেকট্রনিকস)
+       * **চিত্র সংখ্যার কঠোর নিয়ম:** বিজ্ঞান/গণিত/অর্থনীতি/পরিসংখ্যান বিষয়ে **১৫–২০টি প্রশ্নে ঠিক ২টি ভিন্ন চিত্রযুক্ত প্রশ্ন** এবং **২৫–৩০টি প্রশ্নে ঠিক ৩টি ভিন্ন চিত্রযুক্ত প্রশ্ন** অবশ্যই রাখবে। কখনোই একই প্রিসেট চিত্র একই প্রশ্নপত্রে দুবার বসাবে না; বৈচিত্র্যের জন্য ভিন্ন `diagram_type` অথবা সরাসরি কাস্টম `stimulus_diagram_code` ব্যবহার করবে।
+       * পদার্থবিজ্ঞান (১৩টি অধ্যায়ের বহুবিধ প্রিসেট): ১ম অধ্যায় `"vernier_scale"` (ভার্নিয়ার স্কেল/পরিমাপ), ২য় অধ্যায় `"vt_graph"` / `"st_graph"` (কেবল গতি অধ্যায়), ৩য় অধ্যায় `"inclined_plane"` (কেবল আনত/ঢালু তলের প্রশ্নে), ৪র্থ অধ্যায় `"pendulum"` (সরল দোলক/কাজ-শক্তি), ৫ম অধ্যায় `"hydraulic_press"` (প্যাসকেলের সূত্র) / `"archimedes_buoyancy"` (আর্কিমিডিস ও প্লবতা) / `"liquid_pressure_depth"` (তরলের গভীরতা ও চাপ $P=h\rho g$) / `"barometer_torricelli"` (টোরিসেলির ব্যারোমিটার ও বায়ুমণ্ডলীয় চাপ), ৬ষ্ঠ অধ্যায় `"temp_scale"` (তাপমাত্রা স্কেল), ৭ম অধ্যায় `"wave"` (অনুপ্রস্থ তরঙ্গ ও $A, \lambda$) / `"echo_reflection"` (প্রতিধ্বনি ও প্রতিফলন) / `"longitudinal_wave"` (অনুদৈর্ঘ্য শব্দ তরঙ্গ: সংকোচন ও প্রসারণ), ৮ম অধ্যায় `"concave_mirror"` (দর্পণ/আলোর প্রতিফলন), ৯ম অধ্যায় `"prism_refraction"` / `"convex_lens"` (আলোর প্রতিসরণ/লেন্স), ১০ম অধ্যায় `"electric_field"` (আধান/স্থির বিদ্যুৎ), ১১শ অধ্যায় `"circuit_series"` / `"circuit_parallel"` (চল বিদ্যুৎ/বর্তনী), ১২শ অধ্যায় `"transformer"` (ট্রান্সফরমার/চৌম্বক ক্রিয়া), ১৩শ অধ্যায় `"pn_diode"` (p-n ডায়োড/তেজস্ক্রিয়তা)
        * গণিত: `"venn"`, `"arrow_mapping"`, `"func_graph"`, `"right_triangle"`, `"equilateral_triangle"`, `"circle"`, `"sector"`, `"rectangle"`, `"cylinder"`, `"cone"`, `"rhombus"`
        * পরিসংখ্যান: `"histogram"`, `"ogive"`
        * অর্থনীতি: `"demand_supply"`, `"demand_curve"`, `"supply_curve"`, `"ppc"`, `"tu_mu"`
@@ -6464,13 +6606,18 @@ def run_agent_turn(payload, display_user_text: str):
                         "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                     )
 
-            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
+            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে কাঙ্ক্ষিত সংখ্যা অনুযায়ী ২ ব্যাচে টুল কল করানো
             if send_succeeded and wants_board_paper and not st.session_state.current_docx:
-                for batch_no, mode_flag in ((1, False), (2, True)):
+                _fb_total = _extract_requested_q_count(user_req_str) or 25
+                _fb_b1 = min(15, _fb_total)
+                _fb_b2 = max(0, _fb_total - _fb_b1)
+                _fb_batches = [(1, False, _fb_b1)] + ([(2, True, _fb_b2)] if _fb_b2 > 0 else [])
+                for batch_no, mode_flag, b_sz in _fb_batches:
                     if batch_no == 2 and not st.session_state.current_docx:
                         break
                     batch_cmd = (
-                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের ১৫টি বহুনির্বাচনি প্রশ্ন "
+                        f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের {b_sz}টি বহুনির্বাচনি প্রশ্ন "
+                        f"(মোট {_fb_total}টি প্রশ্নের লক্ষ্যমাত্রা; ১৫–২০ প্রশ্নে ২টি ও ২৫–৩০ প্রশ্নে ৩টি ভিন্ন চিত্রযুক্ত প্রশ্নসহ) "
                         f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
                     )
                     try:
@@ -6511,9 +6658,13 @@ def run_agent_turn(payload, display_user_text: str):
                             1 for x in (st_obj.get("questions") or [])
                             if str(x.get("diagram_type") or "").strip() or str(x.get("stimulus_diagram_code") or "").strip()
                         )
+                        req_diag_target = _required_diagram_count(target_q_count, subj_hint)
+                        used_dts = [str(x.get("diagram_type") or "").strip() for x in (st_obj.get("questions") or []) if x.get("diagram_type")]
+                        need_more_diags = max(0, req_diag_target - cur_diag_cnt)
                         diag_push = (
-                            f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—তাই এই ব্যাচে অবশ্যই ২–৩টি প্রাসঙ্গিক প্রিসেট `diagram_type` যুক্ত প্রশ্ন রাখবে।"
-                            if cur_diag_cnt < 2
+                            f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে (মোট {target_q_count}টি প্রশ্নের জন্য {req_diag_target}টি ভিন্ন চিত্র প্রয়োজন)—"
+                            f"তাই এই ব্যাচে অবশ্যই আরও {need_more_diags}টি ভিন্ন চিত্রযুক্ত উদ্দীপক প্রশ্ন যুক্ত করবে (আগের ব্যবহৃত {used_dts} বাদে অন্য প্রিসেট `diagram_type` বা কাস্টম `stimulus_diagram_code` ব্যবহার করবে)।"
+                            if need_more_diags > 0
                             else ""
                         )
                         cont_cmd = (
