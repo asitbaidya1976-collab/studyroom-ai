@@ -250,8 +250,7 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-# gemini-2.5-* বন্ধ/সীমিত (নতুন প্রকল্পে 404/403), তাই বর্তমান মডেলগুলোই রাখা হলো
-FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
 load_dotenv()
 
 
@@ -273,7 +272,7 @@ def _generate_content_with_fallback(client, contents, config=None):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "403", "PERMISSION_DENIED", "400", "INVALID_ARGUMENT")):
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
                     break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
                 raise
     if last_err:
@@ -1164,31 +1163,6 @@ def _fix_bangla_glitches(text: str) -> str:
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
-    # বৈজ্ঞানিক বানান ও এককের অটো-সংশোধন
-    _science_fixes = {
-        "আর্কিমিসের": "আর্কিমিডিসের",
-        "আর্কিমিডিস এর": "আর্কিমিডিসের",
-        "ল্যাকটামিটার": "ল্যাকটোমিটার",
-        "ব্যারামিটার": "ব্যারোমিটার",
-        "ক্যালরিমিটার": "ক্যালোরিমিটার",
-        "পৃষ্ঠটানের একক Nm": "পৃষ্ঠটানের একক N/m",
-        "পৃষ্ঠটানের একক N m": "পৃষ্ঠটানের একক N/m",
-        "পৃষ্ঠটানের একক নিউটন-মিটার": "পৃষ্ঠটানের একক N/m",
-        "প্রবপ্লতা": "প্লবতা",
-        "প্লবপ্লতা": "প্লবতা",
-        "প্লাবতা": "প্লবতা",
-        "কম্পনাঙ্ক": "কম্পাঙ্ক",
-    }
-    for _wrong_s, _right_s in _science_fixes.items():
-        t = t.replace(_wrong_s, _right_s)
-    # প্লেইন টেক্সটে এককের ঘাত (cm2, cm3, g/cm3, m/s2, kg/m3, m-1) স্বয়ংক্রিয়ভাবে সুপারস্ক্রিপ্ট করা
-    if "$" not in t:
-        _sup_digits = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
-        t = re.sub(
-            r"\b(cm|mm|km|m|s|kg|g|N|Pa)(/(?:cm|mm|m|s))?(-?[23]|-1)\b",
-            lambda m: f"{m.group(1)}{m.group(2) or ''}{m.group(3).translate(_sup_digits)}",
-            t,
-        )
     # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
     if "\\" in t or "$" in t:
         for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
@@ -1698,8 +1672,8 @@ def _plain_math_to_latex(text: str) -> str:
         return _chem_formula_to_latex(t)
 
     # বৈজ্ঞানিক সংখ্যা যেমন 6.023x1023, 6.023 x 1023, 1.204×1024 -> 6.023 \times 10^{23}
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{\2}", t)
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{\2}", t)
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{}", t)
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{}", t)
 
     # cuberoot(...), 4throot(...), sqrt(...)
     t = re.sub(r"\bcuberoot\s*\(([^\)]+)\)", r"\\sqrt[3]{\1}", t)
@@ -1800,19 +1774,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             result.append((True, seg[1:-1]))
             continue
 
-        # সাধারণ SI একক (যেমন 350 m/s, 1000 kg/m³, N/m², m/s², g/cm³, km/h) ইনলাইন টেক্সট হিসেবে রাখা
-        _inline_unit_only_re = re.compile(
-            r"^\s*(?:[0-9০-৯]+(?:\.[0-9০-৯]+)?\s*)?"
-            r"(?:m/s[²³]?|km/h|cm/s|kg/m[²³]?|g/cm[²³]?|N/m[²³]?|J/kg|J/s|J/K|C/s|V/m|W/m[²³]?)\s*$"
-        )
-        _inline_unit_token_re = re.compile(
-            r"^(?:m/s[²³]?|km/h|cm/s|kg/m[²³]?|g/cm[²³]?|N/m[²³]?|J/kg|J/s|J/K|C/s|V/m|W/m[²³]?)$"
-        )
-
         if not re.search(r"[\u0980-\u09FF]", seg):
-            if _inline_unit_only_re.match(seg):
-                result.append((False, seg))
-                continue
             has_math = bool(
                 re.search(
                     r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|intersect|symmetric_diff|infinity|plus-minus|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
@@ -1830,10 +1792,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             if m.start() > pos:
                 result.append((False, seg[pos : m.start()]))
             math_cand = m.group(0).strip()
-            if _inline_unit_token_re.match(math_cand):
-                result.append((False, seg[m.start() : m.end()]))
-            else:
-                result.append((True, _plain_math_to_latex(math_cand)))
+            result.append((True, _plain_math_to_latex(math_cand)))
             pos = m.end()
         if pos < len(seg):
             result.append((False, seg[pos:]))
@@ -2022,25 +1981,16 @@ def _auto_generate_geometry_diagram(q: dict, out_png: str, q_index: int = 1) -> 
                 ax.set_ylim(-0.75, 2.5)
 
             elif "তরঙ্গ" in combined or "কম্পাঙ্ক" in combined or "বিস্তার" in combined:
-                x = np.linspace(0, 4 * np.pi, 300)
+                x = np.linspace(0, 4 * np.pi, 200)
                 y = np.sin(x)
                 ax.axhline(0, color="#111827", lw=1.2)
                 ax.axvline(0, color="#111827", lw=1.2)
                 ax.plot(x, y, color="#1E3A8A", lw=1.6)
                 ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
-                ax.text(np.pi / 2 + 0.25, 0.5, "A", fontsize=8, fontweight="bold", color="#DC2626")
-                # দুটি সমদশাসম্পন্ন তরঙ্গশীর্ষের মধ্যবর্তী দূরত্ব (λ) দ্বিমুখী তীরচিহ্নসহ
-                x1, x2, y_arr = np.pi / 2, 5 * np.pi / 2, 1.28
-                ax.plot([x1, x1], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
-                ax.plot([x2, x2], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
-                ax.annotate(
-                    "", xy=(x2, y_arr), xytext=(x1, y_arr),
-                    arrowprops=dict(arrowstyle="<->", color="#DC2626", lw=1.3),
-                )
-                ax.text((x1 + x2) / 2, y_arr + 0.08, r"$\lambda$", ha="center", va="bottom",
-                        fontsize=9, fontweight="bold", color="#DC2626")
+                ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
+                ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
                 ax.set_xlim(-0.5, 4 * np.pi + 0.5)
-                ax.set_ylim(-1.4, 1.65)
+                ax.set_ylim(-1.4, 1.4)
 
             elif "লেন্স" in combined or "দর্পণ" in combined:
                 ax.axhline(0, color="#111827", lw=1.2)
@@ -2524,25 +2474,16 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_ylim(-0.7, 2.6)
 
         elif dtype == "wave":
-            x = np.linspace(0, 4 * np.pi, 300)
+            x = np.linspace(0, 4 * np.pi, 200)
             y = np.sin(x)
             ax.axhline(0, color="#111827", lw=1.2)
             ax.axvline(0, color="#111827", lw=1.2)
             ax.plot(x, y, color="#1E3A8A", lw=1.6)
             ax.plot([np.pi / 2, np.pi / 2], [0, 1.0], color="#DC2626", ls="--", lw=1.1)
-            ax.text(np.pi / 2 + 0.25, 0.5, "A", fontsize=8, fontweight="bold", color="#DC2626")
-            # দুটি সমদশাসম্পন্ন তরঙ্গশীর্ষের মধ্যবর্তী দূরত্ব (λ) দ্বিমুখী তীরচিহ্নসহ
-            x1, x2, y_arr = np.pi / 2, 5 * np.pi / 2, 1.28
-            ax.plot([x1, x1], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
-            ax.plot([x2, x2], [1.0, y_arr + 0.05], color="#6B7280", ls="--", lw=0.8)
-            ax.annotate(
-                "", xy=(x2, y_arr), xytext=(x1, y_arr),
-                arrowprops=dict(arrowstyle="<->", color="#DC2626", lw=1.3),
-            )
-            ax.text((x1 + x2) / 2, y_arr + 0.08, r"$\lambda$", ha="center", va="bottom",
-                    fontsize=9, fontweight="bold", color="#DC2626")
+            ax.text(np.pi / 2 + 0.3, 0.55, "A", fontsize=8, fontweight="bold", color="#DC2626")
+            ax.text(2 * np.pi, -0.35, "λ", fontsize=8.5, fontweight="bold")
             ax.set_xlim(-0.5, 4 * np.pi + 0.5)
-            ax.set_ylim(-1.4, 1.65)
+            ax.set_ylim(-1.4, 1.4)
 
         elif dtype in ("convex_lens", "lens"):
             ax.axhline(0, color="#111827", lw=1.2)
@@ -3758,8 +3699,6 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
         "options": opt_vals,
         "correct_option": corr_bn,
         "explanation": expl,
-        "formula_code": str(q.get("formula_code") or "").strip(),
-        "diagram_values": q.get("diagram_values") if isinstance(q.get("diagram_values"), dict) else None,
     }
 
 
@@ -4226,34 +4165,28 @@ def _auto_attach_relevant_presets(
 
 
 def _shuffle_question_options(questions_batch: list[dict]) -> None:
-    """বহুপদীসহ (i ও ii) সব প্রশ্নের অপশন এমনভাবে শাফল করে যাতে পরপর ২টির বেশি
-    প্রশ্নের সঠিক উত্তর একই বর্ণ (ক/খ/গ/ঘ) না হয়।
+    """প্রতিটি সাধারণ প্রশ্নের (ক, খ, গ, ঘ) অপশনগুলো এলোমেলো (Shuffle) করে
+    সঠিক উত্তর (correct_option) আপডেট করে, যাতে সব প্রশ্নের উত্তর (ক) না হয়।
     """
     labels = ["ক", "খ", "গ", "ঘ"]
     lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
-    last_two: list[int] = []
     for q in questions_batch:
         opts = q.get("options") or []
         if len(opts) != 4:
             continue
+        # বহুপদী (i ও ii) বা 'উপরের সবগুলো' জাতীয় অপশন থাকলে শাফল না করা
         joined_o = " ".join(str(x) for x in opts)
-        # কেবল 'উপরের সবগুলো / কোনোটিই নয়' থাকলে শাফল বাদ দেওয়া (বহুপদী শাফল হবে)
-        if any(k in joined_o for k in ("সবগুলো", "সবকটি", "কোনোটিই নয়", "কোনটিই নয়")):
-            last_two.append(lbl_to_idx.get(q.get("correct_option") or "ক", 0))
+        if "i ও ii" in joined_o or "সবগুলো" in joined_o or "সবকটি" in joined_o or "কোনোটিই নয়" in joined_o or "কোনটিই নয়" in joined_o:
             continue
         corr_lbl = q.get("correct_option") or "ক"
         corr_idx = lbl_to_idx.get(corr_lbl, 0)
         paired = [(opts[i], i == corr_idx) for i in range(4)]
-        new_corr_idx = corr_idx
-        for _ in range(25):
-            random.shuffle(paired)
-            new_corr_idx = next(i for i, (_, is_c) in enumerate(paired) if is_c)
-            if len(last_two) >= 2 and last_two[-1] == new_corr_idx and last_two[-2] == new_corr_idx:
-                continue
-            break
+        random.shuffle(paired)
         q["options"] = [p[0] for p in paired]
-        q["correct_option"] = labels[new_corr_idx]
-        last_two.append(new_corr_idx)
+        for new_i, (_, is_corr) in enumerate(paired):
+            if is_corr:
+                q["correct_option"] = labels[new_i]
+                break
 
 
 def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) -> int:
@@ -4285,8 +4218,7 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         "১) নিচে পঠিত অধ্যায়ের পাঠ্যাংশ দেওয়া থাকলে সেটিকেই চূড়ান্ত প্রমাণ ধরবে। "
         "২) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
         "৩) কোনো অপশনে বইয়ের পরিভাষা ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা') অথবা সঠিক উত্তরের মান/একক ভুল থাকলে "
-        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa; পৃষ্ঠটানের একক N/m বা N m^-1, কখনোই Nm নয়; কাজের একক J বা Nm), তা `fix_opts` দিয়ে সংশোধন করবে। "
-        "৪) প্রতিটি গাণিতিক প্রশ্ন নিজে সূত্র বসিয়ে ধাপে ধাপে কষে সঠিক উত্তর নিশ্চিত করবে।\n\n"
+        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
@@ -4407,156 +4339,48 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     return None
 
 
-# প্রশ্নপত্রে উদ্দীপক/চিত্র-গ্রুপের সর্বোচ্চ সীমা (প্রতিটি গ্রুপে সাধারণত ২টি প্রশ্ন)। প্রয়োজনে এখানে বদলান।
-MAX_VISUAL_GROUPS = 4   # মোট উদ্দীপক + চিত্র-গ্রুপ
-MAX_FIGURE_GROUPS = 2   # এর মধ্যে চিত্রভিত্তিক গ্রুপ (ছবিসহ)
-
-
-def _q_visual_sig(q: dict) -> str:
-    """প্রশ্নের উদ্দীপক/চিত্রের পরিচয়-সংকেত (একই উদ্দীপক চেনার জন্য); কিছু না থাকলে ফাঁকা।"""
-    tbl = q.get("stimulus_table")
-    bf = q.get("book_figure")
-    bf_sig = f"bf:{bf.get('page')}:{bf.get('description')}" if isinstance(bf, dict) else ""
-    parts = [
-        str(q.get("stimulus_text") or "").strip(),
-        json.dumps(tbl, ensure_ascii=False) if tbl else "",
-        str(q.get("diagram_type") or "").strip(),
-        str(q.get("stimulus_diagram_code") or "").strip()[:200],
-        bf_sig,
-        str(q.get("book_figure_path") or "").strip(),
-    ]
-    return "|".join(x for x in parts if x)
-
-
-def _visual_groups(questions: list[dict]) -> list[tuple[int, int, bool]]:
-    """উদ্দীপক/চিত্রভিত্তিক গ্রুপ খুঁজে (শুরু-সূচক, শেষ-সূচক, চিত্রসহ কি না) ফেরত দেয়।"""
-    groups: list[tuple[int, int, bool]] = []
-    i = 0
-    n = len(questions)
-    while i < n:
-        q = questions[i]
-        sig = _q_visual_sig(q)
-        if not sig:
-            i += 1
-            continue
-        j = i
-        if i + 1 < n:
-            nxt = questions[i + 1]
-            nsig = _q_visual_sig(nxt)
-            lead_title = str(q.get("stimulus_title") or "")
-            title_claims_pair = bool(
-                re.search(r"[০-৯0-9]+\s*(?:ও|এবং|,|-|–|থেকে)\s*[০-৯0-9]+\s*নং", lead_title)
-                or re.search(r"পরবর্তী\s*(?:২|দুই|দুটি)", lead_title)
-            )
-            nxt_qtxt = str(nxt.get("question_text") or "")
-            refers = bool(re.search(r"উক্ত|উদ্দীপক|চিত্র|ওই|উপরোক্ত|প্রদত্ত", nxt_qtxt))
-            # উদ্দীপক/চিত্রের মূল শব্দ (যেমন পিস্টন, পাহাড়, লোকটি, তরঙ্গটি) পরের প্রশ্নে থাকলে সেটিও একই গ্রুপ
-            lead_kws = _extract_content_keywords(str(q.get("stimulus_text") or "") + " " + str(q.get("question_text") or ""))
-            nxt_kws = _extract_content_keywords(nxt_qtxt)
-            shared_context = len(lead_kws & nxt_kws) >= 1 and len(nxt_qtxt) < 120
-            if (nsig and nsig == sig) or (
-                not nsig and not nxt.get("stimulus_title") and (refers or title_claims_pair or shared_context)
-            ):
-                j = i + 1
-        has_fig = bool(
-            q.get("diagram_type") or q.get("stimulus_diagram_code")
-            or q.get("book_figure") or q.get("book_figure_path")
-        )
-        groups.append((i, j, has_fig))
-        i = j + 1
-    return groups
-
-
-_VIS_KEYS_TO_CLEAR = (
-    "stimulus_title", "stimulus_text", "stimulus_table", "stimulus_diagram_code",
-    "diagram_type", "book_figure", "book_figure_path",
-)
-_REF_PATTERN = re.compile(
-    r"(?:[০-৯0-9]+(?:\s*(?:ও|এবং|,|-|–|থেকে)\s*[০-৯0-9]+)?\s*)?নং\s*প্রশ্নের"
-)
-
-
-def _normalize_visual_groups(questions: list[dict]) -> int:
-    """(১) একই উদ্দীপক/চিত্র ২য় প্রশ্নে আবার ছাপা বন্ধ, (২) 'X ও Y নং প্রশ্নের' উল্লেখ প্রকৃত ক্রমিক
-    নম্বরে সংশোধন, (৩) 'উদ্দীপক N' ধারাবাহিকভাবে নম্বর করা। সংশোধিত গ্রুপ-সংখ্যা ফেরত দেয়।"""
-    groups = _visual_groups(questions)
-    txt_seq = 0
-    for a, b, _fig in groups:
-        lead = questions[a]
-        if b > a:
-            fol = questions[b]
-            if _q_visual_sig(fol):
-                for k in _VIS_KEYS_TO_CLEAR:
-                    fol[k] = None if k in ("stimulus_table", "book_figure") else ""
-        nums = f"{to_bn_num(a + 1)} ও {to_bn_num(b + 1)}" if b > a else to_bn_num(a + 1)
-        for key in ("stimulus_title", "question_text"):
-            val = str(lead.get(key) or "")
-            if _REF_PATTERN.search(val):
-                lead[key] = _REF_PATTERN.sub(f"{nums} নং প্রশ্নের", val)
-        title = str(lead.get("stimulus_title") or "")
-        # "উদ্দীপকটি" বা "উদ্দীপকের" যেন "উদ্দীপক ১টি" না হয়ে যায়
-        if re.match(r"^উদ্দীপক(?!টি|ের)\s*[০-৯0-9]*\b", title):
-            txt_seq += 1
-            lead["stimulus_title"] = re.sub(
-                r"^উদ্দীপক(?!টি|ের)\s*[০-৯0-9]*", f"উদ্দীপক {to_bn_num(txt_seq)}", title, count=1
-            )
-    return len(groups)
-
-
 def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 30) -> str | None:
-    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক/চিত্রের সীমা, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
-    # উদ্দীপক/চিত্রের সীমা (ব্যাচ যত ছোটই হোক, শুরু থেকেই প্রযোজ্য)
-    groups = _visual_groups(questions)
-    n_groups = len(groups)
-    n_fig = sum(1 for g in groups if g[2])
-    cap_errors = []
-    if n_groups > MAX_VISUAL_GROUPS:
-        cap_errors.append(
-            f"উদ্দীপক/চিত্র-গ্রুপ {to_bn_num(n_groups)}টি হয়ে গেছে; সব মিলিয়ে সর্বোচ্চ {to_bn_num(MAX_VISUAL_GROUPS)}টি রাখা যাবে"
-        )
-    if n_fig > MAX_FIGURE_GROUPS:
-        cap_errors.append(
-            f"চিত্রভিত্তিক গ্রুপ {to_bn_num(n_fig)}টি; সর্বোচ্চ {to_bn_num(MAX_FIGURE_GROUPS)}টি রাখা যাবে"
-        )
-    if cap_errors:
-        return (
-            "⛔ উদ্দীপক/চিত্রের সীমা অতিক্রান্ত: "
-            + "। ".join(cap_errors)
-            + "। অতিরিক্ত উদ্দীপক/চিত্র বাদ দিয়ে ওই প্রশ্নগুলো সাধারণ (উদ্দীপকহীন) প্রশ্ন বানিয়ে আবার `create_board_exam_paper` কল করো।"
-        )
-
+    """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত চিত্র ও পুনরাবৃত্তি রোধ) যাচাই করে।"""
     if len(questions) < 20:
-        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে বাকি যাচাই শেষ ব্যাচে হবে
+        return None  # ছোট ব্যাচ (যেমন ১০-১৫ প্রশ্নের ১ম ব্যাচ) হলে শেষ ব্যাচে যাচাই হবে
 
     roman_cnt = 0
+    stimulus_cnt = 0
     unlinked_diag_qs = []
+
     for idx, q in enumerate(questions, start=1):
         qt = str(q.get("question_text") or "")
         st_title = str(q.get("stimulus_title") or "")
         st_text = str(q.get("stimulus_text") or "")
         has_diag = bool(q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("book_figure"))
 
+        # ১. বহুপদী (i, ii, iii) গণনা
         if q.get("roman_statements") and len(q["roman_statements"]) >= 3:
             roman_cnt += 1
 
+        # ২. উদ্দীপকভিত্তিক প্রশ্ন গণনা
+        if st_text or q.get("stimulus_table") or has_diag:
+            stimulus_cnt += 1
+
+        # ৩. চিত্রের সাথে প্রশ্নের সংযোগ যাচাই (সংযোগহীন চিত্র আটকানো)
         if has_diag:
             combined_ref = f"{st_title} {st_text} {qt}"
-            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম")):
+            if not any(k in combined_ref for k in ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম")):
                 unlinked_diag_qs.append(to_bn_num(idx))
 
     errors_list = []
     min_roman = 4 if target_total >= 25 else 2
-    min_groups = 2 if target_total >= 25 else 1
+    min_stim = 4 if target_total >= 25 else 2
 
     if roman_cnt < min_roman:
         errors_list.append(
-            f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
-            f"বোর্ড স্ট্যান্ডার্ড অনুযায়ী কমপক্ষে {to_bn_num(min_roman)}–৫টি থাকতে হবে"
+            f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
+            f"বোর্ড স্ট্যান্ডার্ড অনুযায়ী কমপক্ষে {to_bn_num(min_roman)}–৫টি থাকতে হবে"
         )
-    if n_groups < min_groups:
+    if stimulus_cnt < min_stim:
         errors_list.append(
-            f"উদ্দীপক/চিত্রভিত্তিক গ্রুপ মাত্র {to_bn_num(n_groups)}টি; "
-            f"কমপক্ষে {to_bn_num(min_groups)}টি (সর্বোচ্চ {to_bn_num(MAX_VISUAL_GROUPS)}টি) থাকতে হবে"
+            f"উদ্দীপকভিত্তিক (অভিন্ন তথ্যভিত্তিক) প্রশ্ন মাত্র {to_bn_num(stimulus_cnt)}টি; "
+            f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক (প্রতিটি থেকে ১–২টি প্রশ্ন) থাকতে হবে"
         )
     if unlinked_diag_qs:
         errors_list.append(
@@ -4567,7 +4391,7 @@ def _validate_board_paper_blueprint(questions: list[dict], target_total: int = 3
         return (
             "⛔ বোর্ড স্ট্যান্ডার্ড মানদণ্ড অপূর্ণ: "
             + "। ".join(errors_list)
-            + "। দয়া করে এগুলো সংশোধন করে (পুনরাবৃত্তি বাদ দিয়ে) আবার `create_board_exam_paper` কল করো।"
+            + "। দয়া করে এগুলো সংশোধন করে (পুনরাবৃত্তি বাদ দিয়ে) আবার `create_board_exam_paper` কল করো।"
         )
     return None
 
@@ -4688,49 +4512,6 @@ def create_board_exam_paper(
             "সংশোধন করে আবার `create_board_exam_paper` কল করো।"
         )
 
-    # গাণিতিক উত্তর (formula_code) ও বীজগাণিতিক সমতুল্য অপশন (যেমন v=fλ বনাম v=λf) যাচাই
-    math_and_equiv_errs = []
-    for offset, norm_q in enumerate(normalized_batch):
-        q_s = to_bn_num(start_idx + offset)
-        opts = norm_q["options"]
-        corr_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}.get(norm_q["correct_option"], 0)
-
-        # ১) formula_code থাকলে পাইথনে অঙ্ক কষে উত্তরমালা যাচাই
-        f_code = (norm_q.get("formula_code") or "").strip()
-        if f_code:
-            try:
-                loc_env = {}
-                exec(f_code, {"__builtins__": {"round": round, "abs": abs, "pow": pow, "sqrt": math.sqrt, "pi": math.pi}}, loc_env)
-                if "ans" in loc_env:
-                    val = loc_env["ans"]
-                    ans_str = str(int(val)) if isinstance(val, float) and val.is_integer() else str(round(val, 4))
-                    ans_bn = to_bn_num(ans_str)
-                    corr_txt = str(opts[corr_idx])
-                    if ans_str not in corr_txt and ans_bn not in corr_txt:
-                        math_and_equiv_errs.append(
-                            f"প্রশ্ন {q_s}: পাইথনে সঠিক মান {ans_str}, কিন্তু উত্তরমালায় '{corr_txt}'"
-                        )
-            except Exception:
-                pass
-
-        # ২) সমতুল্য সমীকরণ (যেমন v = fλ বনাম v = λf) যাচাই
-        norm_eqs = []
-        for o_txt in opts:
-            clean_o = re.sub(r"[\s\$×*·\\]", "", str(o_txt)).lower().replace("lambda", "λ")
-            if "=" in clean_o:
-                lhs, rhs = clean_o.split("=", 1)
-                if "/" not in rhs and "+" not in rhs and "-" not in rhs and "frac" not in rhs:
-                    sig = f"{lhs}={''.join(sorted(rhs))}"
-                    if sig in norm_eqs:
-                        math_and_equiv_errs.append(f"প্রশ্ন {q_s}: দুটি অপশন গাণিতিকভাবে একই ('{o_txt}')")
-                    norm_eqs.append(sig)
-
-    if math_and_equiv_errs:
-        return (
-            "ত্রুটি (গাণিতিক/সমতুল্য অপশন): " + "; ".join(math_and_equiv_errs[:6])
-            + "। এগুলো সংশোধন করে আবার `create_board_exam_paper` কল করো।"
-        )
-
     missing_stim_qs = []
     missing_diag_qs = []
     for offset, norm_q in enumerate(normalized_batch):
@@ -4801,12 +4582,8 @@ def create_board_exam_paper(
             return blueprint_err
 
     # স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র স্বয়ংক্রিয়ভাবে যুক্ত করা
-    _grp_now = _visual_groups(list(state["questions"]) + list(normalized_batch))
-    _attach_cap = 0 if (
-        len(_grp_now) >= MAX_VISUAL_GROUPS or sum(1 for g in _grp_now if g[2]) >= MAX_FIGURE_GROUPS
-    ) else 2
     auto_book_figs = _auto_attach_book_figures(
-        normalized_batch, state["questions"], state["subject_name"], max_target=_attach_cap
+        normalized_batch, state["questions"], state["subject_name"], max_target=3
     )
     if auto_book_figs > 0:
         log_tool(f"🖼️ স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: মূল বই থেকে {to_bn_num(auto_book_figs)}টি আসল চিত্র যুক্ত করা হয়েছে")
@@ -4820,7 +4597,6 @@ def create_board_exam_paper(
     _shuffle_question_options(normalized_batch)
 
     state["questions"].extend(normalized_batch)
-    _normalize_visual_groups(state["questions"])  # একই চিত্র একবারই ছাপা + ঠিক ক্রমিক নম্বর
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
@@ -4834,14 +4610,11 @@ def create_board_exam_paper(
             else:
                 log_tool("⚠️ পঠিত PDF পৃষ্ঠাগুলোতে কোনো স্পষ্ট চিত্র পাওয়া যায়নি বা ক্রপ করা যায়নি (বানানো প্রিসেট চিত্র বন্ধ রাখা হয়েছে)।")
         else:
-            _fb_groups = _visual_groups(state["questions"])
             fallback_added = _auto_attach_relevant_presets(
-                state["questions"], state["subject_name"], [],
-                max_target=(0 if (len(_fb_groups) >= MAX_VISUAL_GROUPS or sum(1 for g in _fb_groups if g[2]) >= MAX_FIGURE_GROUPS) else 2),
+                state["questions"], state["subject_name"], [], max_target=3
             )
             if fallback_added > 0:
                 log_tool(f"🛡️ জিরো-ইমেজ গার্ড: {to_bn_num(fallback_added)}টি প্রাসঙ্গিক প্রিসেট চিত্র যুক্ত করা হয়েছে")
-                _normalize_visual_groups(state["questions"])
                 total_now, rendered_imgs = _render_board_docx_from_state(clean_name, state)
 
     diag_count = rendered_imgs
@@ -5469,26 +5242,6 @@ def search_pdf_topic(keyword: str, filename: str = "") -> str:
             end_idx = min(len(p_txt), pos + 260)
             snippet = p_txt[start_idx:end_idx].replace("\n", " ")
             matches.append(f"• **পৃষ্ঠা {idx}:** ...{snippet}...")
-
-    if not matches:
-        _n = _parse_chapter_number(kw)
-        if _n is not None:
-            _bn = "".join("০১২৩৪৫৬৭৮৯"[int(c)] for c in str(_n))
-            _ord = BN_ORDINAL_NAMES.get(_n, "").replace("অধ্যায়", "").strip()
-            _alts = []
-            if _ord:
-                _alts.append(rf"{re.escape(_ord)}\s*অধ্যায়")
-            _alts += [
-                rf"(?<![\d০-৯]){_bn}\s*(?:ম|য়|র্থ|ষ্ঠ|ষ্ট)?\s*অধ্যায়",
-                rf"অধ্যায়\s*[-–—:ঃ.]?\s*(?:{_bn}|{_n})(?![\d০-৯])",
-                rf"chapter\s*[-–:.]?\s*{_n}(?!\d)",
-            ]
-            _rx = re.compile(unicodedata.normalize("NFC", "|".join(_alts)), re.IGNORECASE)
-            for idx, p_txt in enumerate(pages_list, start=1):
-                _m = _rx.search(unicodedata.normalize("NFC", p_txt))
-                if _m:
-                    snippet = p_txt[max(0, _m.start() - 80): _m.start() + 260].replace("\n", " ")
-                    matches.append(f"• **পৃষ্ঠা {idx}:** ...{snippet}...")
 
     log_tool(
         f"🔎 PDF অধ্যায় অনুসন্ধান: '{kw}' ({len(matches)}টি পৃষ্ঠায় পাওয়া গেছে)"
@@ -6318,7 +6071,6 @@ agent_instruction = """
 - বাংলা মাধ্যমের যেকোনো বিষয়ে (যেমন পদার্থবিজ্ঞান, রসায়ন, জীববিজ্ঞান, গণিত, অর্থনীতি) **সব প্রশ্ন ও অপশন অবশ্যই ১০০% বাংলায়** লিখবে—কখনোই কোনো ব্যাচ ইংরেজিতে লিখবে না। গাণিতিক মানের সাথে অবশ্যই সঠিক একক (যেমন N, kg, m/s, m/s², Pa, J) উল্লেখ করবে।
 - **কঠোর Closed-Book (শুধু পঠিত পাঠ্যবই) নিয়ম:** পঠিত অধ্যায়ের টেক্সটে নেই এমন কোনো পরিভাষা, মডেল বা তথ্য (যেমন বইয়ে না থাকলে 'ফ্লুইড মোজাইক মডেল', 'পেপটিডোগ্লাইকান', 'আত্মঘাতী থলিকা', 'ক্রোমাটিন তন্তু'-র বদলে বইয়ের হুবহু 'ক্রোমাটিন জালিকা') বৈজ্ঞানিকভাবে সত্য হলেও প্রশ্ন বা অপশনে (distractor-এও) কখনোই ব্যবহার করবে না। সব প্রশ্ন ও পরিভাষা হুবহু পঠিত অধ্যায়ের ভেতর থেকেই হতে হবে।
 - কোনো Word (.docx) বা Excel (.xlsx) প্রশ্নপত্র বা ফাইল তৈরি হয়েছে বলে কখনোই মিথ্যা দাবি করবে না: প্রকৃতপক্ষে 'create_board_exam_paper' বা 'export_to_excel' টুল কল করে সফল হলে তবেই ফাইল তৈরির কথা বলবে, এবং ডাউনলোড বাটন দেখানোর কোনো সীমাবদ্ধতা নেই।
-- কখনোই চ্যাটে কাঁচা JSON কোড প্রিন্ট করে ব্যবহারকারীকে কপি করতে বলবে না; প্রশ্ন যোগ, সংশোধন বা রিফাইন করতে হলে সরাসরি `create_board_exam_paper` টুল কল করে ফাইল তৈরি বা আপডেট (`append_mode=True`) করে দেবে।
 - মডেল প্রশ্নপত্র বা টেস্ট পেপার Word (.docx) ফাইলে তৈরির নিয়ম (অত্যন্ত গুরুত্বপূর্ণ):
   ১) Word ফাইলে কখনোই <html>, <div>, <table>, <style> বা কোনো HTML ট্যাগ লিখবে না।
   ২) মডেল প্রশ্ন বা টেস্ট পেপার তৈরির জন্য অবশ্যই 'create_board_exam_paper' টুল ব্যবহার করবে।
@@ -6328,7 +6080,6 @@ agent_instruction = """
      - "options": {"ক": "প্রথম অপশনের লেখা", "খ": "দ্বিতীয় অপশনের লেখা", "গ": "তৃতীয় অপশনের লেখা", "ঘ": "চতুর্থ অপশনের লেখা"}
      - "correct_option": "ক" (বা খ/গ/ঘ)
      - "source_quote": "পঠিত অধ্যায়ের ঠিক কোন বাক্য বা তথ্য থেকে প্রশ্নটি করা হয়েছে (সংক্ষেপে; এটি শুধু যাচাইয়ের জন্য, Word ফাইলে ছাপা হবে না)"
-     - "formula_code": "গাণিতিক প্রশ্ন হলে পাইথন সমীকরণ লিখবে, যেমন 'ans = (10 / 2) * 20' (সাধারণ তাত্ত্বিক প্রশ্নে এটি দেবে না)"
      (নোট: options-এর ভেতরে কখনোই {'code': 'ক', 'text': '...'} জাতীয় নেস্টেড ডিকশনারি লিখবে না—সরাসরি সাধারণ স্ট্রিং লিখবে।)
   ৪) **বোর্ড ও পিডিএফ স্ট্যান্ডার্ড প্রশ্নপত্র ব্লুপ্রিন্ট (৩০ প্রশ্নের জন্য বাধ্যতামূলক):**
      - **দক্ষতার সুষম বণ্টন:** সব প্রশ্ন শুধু জ্ঞানমূলক বা একই তথ্যের পুনরাবৃত্তি হবে না। অবশ্যই জ্ঞানমূলক ~৪০% (১২টি), অনুধাবনমূলক ~৩০% (৯টি), প্রয়োগমূলক ~২০% (৬টি) এবং উচ্চতর দক্ষতা ~১০% (৩টি) বজায় রাখবে।
@@ -6337,10 +6088,10 @@ agent_instruction = """
      - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
      - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) **অভিন্ন তথ্যভিত্তিক উদ্দীপক ও সংযুক্ত চিত্রের নিয়ম:**
-      - ৩০ প্রশ্নের সেটে উদ্দীপক ও চিত্র মিলিয়ে **সর্বোচ্চ ৪টি গ্রুপ** রাখবে (প্রতিটি গ্রুপে ২টি করে প্রশ্ন; বাকি প্রশ্নগুলো সাধারণ, উদ্দীপক ছাড়া)। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে; ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে এবং ২য় প্রশ্নে উদ্দীপক বা চিত্র আবার দেবে না। প্রশ্নের ক্রমিক নম্বর নিজে হিসাব করে লিখবে না—'উদ্দীপকটি পড়ে নং প্রশ্নের উত্তর দাও:' ধাঁচে লিখবে, সিস্টেম নিজেই সঠিক নম্বর বসিয়ে দেবে।
-      - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে ১টি, প্রয়োজনে সর্বোচ্চ ২টি চিত্রভিত্তিক গ্রুপ রাখবে (যেমন `"stimulus_title": "চিত্রটি লক্ষ্য করে নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`), যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
+     - ৩০ প্রশ্নের সেটে **৪ থেকে ৫টি আলাদা উদ্দীপক** থাকবে, যেগুলো থেকে মোট ৮–১০টি প্রশ্ন হবে (যেমন: "উদ্দীপকটি পড়ে ১ ও ২ নং প্রশ্নের উত্তর দাও:", "উদ্দীপকটি পড়ে ৯ ও ১০ নং প্রশ্নের উত্তর দাও:")। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে এবং ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে।
+     - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে কমপক্ষে ১টি চিত্রভিত্তিক উদ্দীপক (যেমন ২৭ ও ২৮ নং প্রশ্নের জন্য `"stimulus_title": "চিত্রটি লক্ষ্য করে ২৭ ও ২৮ নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`) রাখবে, যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
   ৬) চিত্রযুক্ত প্রশ্নের নিয়ম (**আসল পাঠ্যবইয়ের চিত্রকে সর্বোচ্চ অগ্রাধিকার**):
-     - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **সর্বোচ্চ ২টি গ্রুপে (সব মিলিয়ে ৪টির বেশি প্রশ্নে নয়) বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
+     - আপলোড করা PDF বইয়ের পঠিত পৃষ্ঠাগুলোতে চিত্র/ডায়াগ্রাম থাকলে কখনোই বানানো বা একই ধরনের প্রিসেট চিত্র দেবে না—বরং **অবশ্যই কমপক্ষে ২–৪টি প্রশ্নে বইয়ের আসল চিত্র** ব্যবহার করতে `"book_figure": {"page": <PDF_পৃষ্ঠা_নম্বর>, "description": "<চিত্রের নাম বা নম্বর, যেমন চিত্র ৫.২: মানব পরিপাকতন্ত্র>"}` ফিল্ডটি দেবে! সিস্টেম নিজেই বইয়ের ওই পৃষ্ঠা থেকে আসল চিত্রটি ক্রপ করে প্রশ্নপত্রে বসিয়ে দেবে।
      - এবং যে প্রশ্নে চিত্র দেওয়া হবে, সেই প্রশ্নটি অবশ্যই ওই চিত্রের তথ্য/অংশবিশেষ নিয়েই করতে হবে (চিত্রের সাথে সম্পর্কহীন কোনো সাধারণ প্রশ্নে চিত্র বসাবে না)।
      - কেবল বইয়ে কোনো চিত্র না থাকলে বা বই ছাড়া সাধারণ প্রশ্নব্যাংক থেকে প্রশ্ন বানালে তখনই প্রিসেট `"diagram_type"` ব্যবহার করবে:
        * রসায়ন: `"heating_curve"` (তাপ প্রদানের বক্ররেখা), `"cooling_curve"` (শীতলীকরণ বক্ররেখা), `"particle_states"` (কঠিন-তরল-গ্যাসীয় কণার বিন্যাস), `"bohr_atom"` (পরমাণু শক্তিস্তর), `"activation_energy"` (বিক্রিয়া শক্তি লেখচিত্র)
@@ -6488,7 +6239,7 @@ def _send_chat_with_fallback(payload):
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "403", "PERMISSION_DENIED")):
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s or "404" in err_s or "NOT_FOUND" in err_s:
                     break  # পরের ব্যাকআপ মডেলে যাও
                 raise
 
@@ -6708,9 +6459,9 @@ def run_agent_turn(payload, display_user_text: str):
                     )
                 else:
                     reply = (
-                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে। "
-                        f"আসল কারণ: `{err_str[:350]}` — "
-                        "মডেল না পেলে (404/403) FALLBACK_MODELS তালিকা বদলাতে হবে; অন্যথায় সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
+                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
+                        "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
+                        "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                     )
 
             # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে ২টি ছোট ব্যাচে (১৫+১৫) টুল কল করানো
@@ -6761,8 +6512,8 @@ def run_agent_turn(payload, display_user_text: str):
                             if str(x.get("diagram_type") or "").strip() or str(x.get("stimulus_diagram_code") or "").strip()
                         )
                         diag_push = (
-                            f" এখন পর্যন্ত {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—প্রয়োজনে ১টি প্রাসঙ্গিক চিত্রভিত্তিক গ্রুপ (২টি প্রশ্ন) রাখতে পারো, তবে পুরো সেটে চিত্রভিত্তিক গ্রুপ ২টির বেশি নয়।"
-                            if cur_diag_cnt < 1
+                            f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে—তাই এই ব্যাচে অবশ্যই ২–৩টি প্রাসঙ্গিক প্রিসেট `diagram_type` যুক্ত প্রশ্ন রাখবে।"
+                            if cur_diag_cnt < 2
                             else ""
                         )
                         cont_cmd = (
@@ -7160,8 +6911,9 @@ with st.sidebar:
             st.session_state.pop(key, None)
         st.rerun()
 
-    # ২. লিংক আপলোড (Google Drive বই লাইব্রেরি)
-    with st.expander("🔗 লিংক আপলোড", expanded=False):
+    # ২. বই লোড (Google Drive লিংক) ও ১-ক্লিক প্রশ্নপত্র তৈরি (একীভূত)
+    with st.expander("📝 বই লোড ও ১-ক্লিক প্রশ্নপত্র", expanded=False):
+        st.markdown("**🔗 ধাপ ১: Google Drive থেকে বই লোড**")
         saved_books = load_drive_books()
         if saved_books:
             book_names = list(saved_books.keys())
@@ -7234,6 +6986,143 @@ with st.sidebar:
                     st.rerun()
                 else:
                     st.error(st_msg)
+
+        st.divider()
+        st.markdown("**✨ ধাপ ২: ১-ক্লিক প্রশ্নপত্র তৈরি**")
+        with st.form("one_click_board_paper_form"):
+            sb_school = st.text_input(
+                "প্রতিষ্ঠানের নাম",
+                value="",
+                placeholder="যেমন: কুমিল্লা হাই স্কুল",
+            )
+            sb_subject = st.text_input(
+                "বিষয় ও অভীক্ষা",
+                value="",
+                placeholder="যেমন: অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা",
+            )
+            col_a, col_b = st.columns(2)
+            sb_code = col_a.text_input(
+                "বিষয় কোড",
+                value="",
+                placeholder="যেমন: ১০৯",
+            )
+            sb_q_count = col_b.number_input(
+                "প্রশ্ন সংখ্যা",
+                min_value=1,
+                max_value=250,
+                value=30,
+                step=5,
+                help="১০, ২০, ৩০, ৫০ বা ১০০+ যেকোনো সংখ্যা লিখুন",
+            )
+            col_c, col_d = st.columns(2)
+            sb_duration = col_c.text_input(
+                "সময়",
+                value="",
+                placeholder="যেমন: ৩০ মিনিট",
+            )
+            sb_cols = col_d.selectbox(
+                "কলাম লেআউট",
+                options=[3, 2, 1],
+                index=0,
+                format_func=lambda c: f"{to_bn_num(c)} কলাম",
+            )
+
+            chapter_options = ["নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব"]
+            for ch in detected_pdf_chapters:
+                ct = f" — {ch['title']}" if ch.get("title") else ""
+                chapter_options.append(
+                    f"{ch['label']}{ct} (পৃষ্ঠা {ch['start_page']}–{ch['end_page']})"
+                )
+
+            sb_selected_ch = st.selectbox(
+                "শনাক্তকৃত অধ্যায় বাছাই (ঐচ্ছিক)",
+                options=chapter_options,
+            )
+            sb_custom_target = st.text_input(
+                "অধ্যায়ের নাম বা পৃষ্ঠা নম্বর",
+                value="",
+                placeholder="যেমন: দ্বিতীয় অধ্যায় বা পৃষ্ঠা ৪৫-৬০",
+            )
+            sb_output_mode = st.radio(
+                "আউটপুট ফরম্যাট",
+                options=[
+                    "শুধু Word প্রশ্নপত্র (.docx)",
+                    "Word (.docx) + StudyRoom Excel (.xlsx)",
+                ],
+                index=0,
+            )
+            generate_clicked = st.form_submit_button(
+                "✨ প্রশ্নপত্র তৈরি করুন",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if generate_clicked:
+            final_school = sb_school.strip() or "StudyRoom Model School"
+            final_subject = sb_subject.strip() or "বহুনির্বাচনি অভীক্ষা"
+            final_code = sb_code.strip() or "১১০"
+            q_total_int = int(sb_q_count)
+            q_bn = to_bn_num(q_total_int)
+            final_duration = sb_duration.strip() or f"{q_bn} মিনিট"
+
+            target_part = sb_custom_target.strip()
+            if not target_part and sb_selected_ch != "নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব":
+                target_part = sb_selected_ch
+            if not target_part:
+                target_part = "প্রথম অধ্যায়"
+
+            col_bn = to_bn_num(int(sb_cols))
+            also_excel = "Excel" in sb_output_mode
+            excel_clause = (
+                " পাশাপাশি একই প্রশ্নগুলো দিয়ে StudyRoom প্রশ্নব্যাংক ফরম্যাটে "
+                "('Questions' ও 'Groups' শিটসহ) export_to_excel টুল দিয়ে একটি Excel (.xlsx) ফাইলও তৈরি করবে।"
+                if also_excel
+                else ""
+            )
+
+            batch_clause = (
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
+                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
+                if q_total_int > 30
+                else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
+            )
+
+            auto_prompt = (
+                f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, "
+                f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{q_total_int}টি ({q_bn}টি)** "
+                f"সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো এবং `create_board_exam_paper` টুল "
+                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও (columns={int(sb_cols)}, full_marks='{q_bn}' দেবে)।\n\n"
+                f"শর্তসমূহ:\n"
+                f"১. প্রতিষ্ঠানের নাম: {final_school} | বিষয়: {final_subject} | "
+                f"বিষয় কোড: {final_code} | সময়: {final_duration} | পূর্ণমান: {q_bn} | কলাম: {int(sb_cols)}।\n"
+                f"২. প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text' লিখবে এবং 'options' হবে "
+                f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
+                f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
+                f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
+                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) এবং **কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (stimulus_title ও stimulus_text/stimulus_table/diagram_type-সহ) রাখবে। "
+                f"যদি নির্বাচিত অধ্যায়ে চিত্র/রেখাচিত্র/গ্রাফ থাকে, তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** প্রিসেট `diagram_type` (যেমন heating_curve, cooling_curve, particle_states, bohr_atom, vt_graph, circuit_series, venn, arrow_mapping, demand_supply, ppc ইত্যাদি) ব্যবহার করবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
+                f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
+                f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
+                f"৫ক. গ্রাফ/চিত্রসহ গণনার প্রশ্ন অবশ্যই সমাধানযোগ্য হবে: প্রয়োজনীয় সব মান প্রশ্নে বা চিত্রের অক্ষে দেখাবে (vt_graph-এ `diagram_values` বা stimulus_diagram_code-এ মান লেবেল), অংশ বোঝাতে বিন্দু O, A, B, C চিহ্নিত করে 'BC অংশ' লিখবে, এবং লেখার আগে নিজে সমাধান করে দেখবে সঠিক উত্তর অপশনে আছে। বহুপদী প্রশ্নে প্রতিটি বিবৃতি আলাদা যাচাই করবে, কোনো দুটি অপশন একই রাখবে না এবং একই ঘটনা থেকে ২টির বেশি প্রশ্ন করবে না।\n"
+                f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
+                f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
+            )
+            short_badge = (
+                f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
+                f"{target_part} ({q_bn}টি প্রশ্ন)"
+            )
+            # নতুন প্রশ্নপত্রের আগে পুরোনো অধ্যায়ের ক্যাশ পরিষ্কার করা (যাতে ভুল অধ্যায়ের প্রশ্ন না আসে)
+            st.session_state.pop("sr_scope", None)  # ১-ক্লিক ফর্ম আলাদা অধ্যায় ব্যবহার করে; ব্যাংকের সীমা মুছে দেওয়া হলো
+            st.session_state["last_read_chapter_text"] = ""
+            st.session_state["last_read_chapter_label"] = target_part
+            st.session_state["last_read_pages_range"] = None
+            st.session_state["requested_chapter_target"] = target_part
+            st.session_state["pending_sidebar_prompt"] = (
+                auto_prompt,
+                short_badge,
+            )
+            st.rerun()
 
     # ৩. StudyRoom প্রশ্নব্যাংক (API থেকে ব্যাংক › বিষয় › অধ্যায় › টপিক ড্রপডাউন)
     with st.expander("📚 StudyRoom প্রশ্নব্যাংক", expanded=False):
@@ -7396,15 +7285,11 @@ with st.sidebar:
 
                             if len(_multi) < 2 and st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
                                 _sr_set_scope(_scope)
-                                _sch_v = _sr_school.strip() or "StudyRoom"
-                                _sub_v = _sr_subj.strip() or _path_str
-                                _cod_v = _sr_code.strip() or "১১০"
-                                _dur_v = _sr_dur.strip() or (q_bn + " মিনিট")
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
                                     f"প্রথমে {_fetch_hint} দিয়ে {q_n}টি প্রশ্ন সংগ্রহ করো। এরপর **নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—"
                                     "আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
-                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sch_v}', subject_name='{_sub_v}', subject_code='{_cod_v}', duration='{_dur_v}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
+                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or "StudyRoom"}', subject_name='{_sr_subj.strip() or _path_str}', subject_code='{_sr_code.strip() or "১১০"}', duration='{_sr_dur.strip() or q_bn + " মিনিট"}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
                                     "ব্যাংকে প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
                                     f"📚 ব্যাংক থেকে প্রশ্নপত্র: **{_path_str}** ({q_bn}টি)",
                                 )
@@ -7457,143 +7342,6 @@ with st.sidebar:
                                     f"📚 নতুন প্রশ্ন আপলোড: **{_path_str}** ({q_bn}টি)",
                                 )
                                 st.rerun()
-
-    # ৪. ১-ক্লিক প্রশ্নপত্র তৈরি
-    with st.expander("📝 ১-ক্লিক প্রশ্নপত্র তৈরি", expanded=False):
-        with st.form("one_click_board_paper_form"):
-            sb_school = st.text_input(
-                "প্রতিষ্ঠানের নাম",
-                value="",
-                placeholder="যেমন: কুমিল্লা হাই স্কুল",
-            )
-            sb_subject = st.text_input(
-                "বিষয় ও অভীক্ষা",
-                value="",
-                placeholder="যেমন: অর্থনীতি ১ম পত্র • বহুনির্বাচনি অভীক্ষা",
-            )
-            col_a, col_b = st.columns(2)
-            sb_code = col_a.text_input(
-                "বিষয় কোড",
-                value="",
-                placeholder="যেমন: ১০৯",
-            )
-            sb_q_count = col_b.number_input(
-                "প্রশ্ন সংখ্যা",
-                min_value=1,
-                max_value=250,
-                value=30,
-                step=5,
-                help="১০, ২০, ৩০, ৫০ বা ১০০+ যেকোনো সংখ্যা লিখুন",
-            )
-            col_c, col_d = st.columns(2)
-            sb_duration = col_c.text_input(
-                "সময়",
-                value="",
-                placeholder="যেমন: ৩০ মিনিট",
-            )
-            sb_cols = col_d.selectbox(
-                "কলাম লেআউট",
-                options=[3, 2, 1],
-                index=0,
-                format_func=lambda c: f"{to_bn_num(c)} কলাম",
-            )
-
-            chapter_options = ["নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব"]
-            for ch in detected_pdf_chapters:
-                ct = f" — {ch['title']}" if ch.get("title") else ""
-                chapter_options.append(
-                    f"{ch['label']}{ct} (পৃষ্ঠা {ch['start_page']}–{ch['end_page']})"
-                )
-
-            sb_selected_ch = st.selectbox(
-                "শনাক্তকৃত অধ্যায় বাছাই (ঐচ্ছিক)",
-                options=chapter_options,
-            )
-            sb_custom_target = st.text_input(
-                "অধ্যায়ের নাম বা পৃষ্ঠা নম্বর",
-                value="",
-                placeholder="যেমন: দ্বিতীয় অধ্যায় বা পৃষ্ঠা ৪৫-৬০",
-            )
-            sb_output_mode = st.radio(
-                "আউটপুট ফরম্যাট",
-                options=[
-                    "শুধু Word প্রশ্নপত্র (.docx)",
-                    "Word (.docx) + StudyRoom Excel (.xlsx)",
-                ],
-                index=0,
-            )
-            generate_clicked = st.form_submit_button(
-                "✨ প্রশ্নপত্র তৈরি করুন",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if generate_clicked:
-            final_school = sb_school.strip() or "StudyRoom Model School"
-            final_subject = sb_subject.strip() or "বহুনির্বাচনি অভীক্ষা"
-            final_code = sb_code.strip() or "১১০"
-            q_total_int = int(sb_q_count)
-            q_bn = to_bn_num(q_total_int)
-            final_duration = sb_duration.strip() or f"{q_bn} মিনিট"
-
-            target_part = sb_custom_target.strip()
-            if not target_part and sb_selected_ch != "নিচের ঘরে অধ্যায়/পৃষ্ঠা লিখব":
-                target_part = sb_selected_ch
-            if not target_part:
-                target_part = "প্রথম অধ্যায়"
-
-            col_bn = to_bn_num(int(sb_cols))
-            also_excel = "Excel" in sb_output_mode
-            excel_clause = (
-                " পাশাপাশি একই প্রশ্নগুলো দিয়ে StudyRoom প্রশ্নব্যাংক ফরম্যাটে "
-                "('Questions' ও 'Groups' শিটসহ) export_to_excel টুল দিয়ে একটি Excel (.xlsx) ফাইলও তৈরি করবে।"
-                if also_excel
-                else ""
-            )
-
-            batch_clause = (
-                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
-                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
-                f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
-                if q_total_int > 30
-                else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
-            )
-
-            auto_prompt = (
-                f"আপলোড করা বইয়ের **{target_part}** অংশটি পড়ে, "
-                f"**{col_bn}-কলাম ({int(sb_cols)} column)** বোর্ড লেআউটে **{q_total_int}টি ({q_bn}টি)** "
-                f"সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো এবং `create_board_exam_paper` টুল "
-                f"দিয়ে একটি Word (.docx) প্রশ্নপত্র বানাও (columns={int(sb_cols)}, full_marks='{q_bn}' দেবে)।\n\n"
-                f"শর্তসমূহ:\n"
-                f"১. প্রতিষ্ঠানের নাম: {final_school} | বিষয়: {final_subject} | "
-                f"বিষয় কোড: {final_code} | সময়: {final_duration} | পূর্ণমান: {q_bn} | কলাম: {int(sb_cols)}।\n"
-                f"২. প্রতিটি প্রশ্নে অবশ্যই পূর্ণাঙ্গ 'question_text' লিখবে এবং 'options' হবে "
-                f"{{'ক': '...', 'খ': '...', 'গ': '...', 'ঘ': '...'}} (কোনো dict নেস্টিং নয়)।\n"
-                f"৩. কোনো নমুনা ছবি আপলোড করা থাকলে কেবল সেটির ডিজাইন ও বিন্যাস অনুসরণ করবে—"
-                f"পুরনো প্রশ্ন কপি করবে না; সবগুলো প্রশ্ন আমার বইয়ের '{target_part}' অংশ থেকেই তৈরি করবে।\n"
-                f"৪. প্রশ্নের মধ্যে বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii) **৩ থেকে ৫টি** (এর বেশি নয়) এবং **কমপক্ষে ২টি উদ্দীপকভিত্তিক প্রশ্ন** (stimulus_title ও stimulus_text/stimulus_table/diagram_type-সহ) রাখবে। "
-                f"যদি নির্বাচিত অধ্যায়ে চিত্র/রেখাচিত্র/গ্রাফ থাকে, তবে **অবশ্যই কমপক্ষে ২টি এবং সর্বোচ্চ ৫টি প্রশ্নে** প্রিসেট `diagram_type` (যেমন heating_curve, cooling_curve, particle_states, bohr_atom, vt_graph, circuit_series, venn, arrow_mapping, demand_supply, ppc ইত্যাদি) ব্যবহার করবে; আর অধ্যায়ে কোনো চিত্র/রেখাচিত্র/গ্রাফ না থাকলে চিত্র দেওয়ার দরকার নেই।\n"
-                f"৫. সব গাণিতিক সূত্র, ভগ্নাংশ ও চিহ্ন অবশ্যই '$ ... $'-এর ভেতরে নির্ভুল LaTeX-এ লিখবে "
-                f"(যেমন $\\frac{{\\sqrt{{3}}}}{{4}}a^2$, $2\\pi r$, $6\\sqrt{{3}}$—কখনোই root3 বা pi লিখবে না)।\n"
-                f"৫ক. গ্রাফ/চিত্রসহ গণনার প্রশ্ন অবশ্যই সমাধানযোগ্য হবে: প্রয়োজনীয় সব মান প্রশ্নে বা চিত্রের অক্ষে দেখাবে (vt_graph-এ `diagram_values` বা stimulus_diagram_code-এ মান লেবেল), অংশ বোঝাতে বিন্দু O, A, B, C চিহ্নিত করে 'BC অংশ' লিখবে, এবং লেখার আগে নিজে সমাধান করে দেখবে সঠিক উত্তর অপশনে আছে। বহুপদী প্রশ্নে প্রতিটি বিবৃতি আলাদা যাচাই করবে, কোনো দুটি অপশন একই রাখবে না এবং একই ঘটনা থেকে ২টির বেশি প্রশ্ন করবে না।\n"
-                f"৬. ১ থেকে {q_bn} পর্যন্ত কোনো প্রশ্ন বাদ না দিয়ে ক্রমানুসারে সাজাবে, "
-                f"নিচে OMR বৃত্ত সারি রাখবে এবং শেষ পৃষ্ঠায় উত্তরমালা দেবে।{batch_clause}{excel_clause}"
-            )
-            short_badge = (
-                f"📝 ১-ক্লিক প্রশ্নপত্র ({col_bn} কলাম): **{final_school}** — "
-                f"{target_part} ({q_bn}টি প্রশ্ন)"
-            )
-            # নতুন প্রশ্নপত্রের আগে পুরোনো অধ্যায়ের ক্যাশ পরিষ্কার করা (যাতে ভুল অধ্যায়ের প্রশ্ন না আসে)
-            st.session_state.pop("sr_scope", None)  # ১-ক্লিক ফর্ম আলাদা অধ্যায় ব্যবহার করে; ব্যাংকের সীমা মুছে দেওয়া হলো
-            st.session_state["last_read_chapter_text"] = ""
-            st.session_state["last_read_chapter_label"] = target_part
-            st.session_state["last_read_pages_range"] = None
-            st.session_state["requested_chapter_target"] = target_part
-            st.session_state["pending_sidebar_prompt"] = (
-                auto_prompt,
-                short_badge,
-            )
-            st.rerun()
 
     # ৫. OMR মূল্যায়ন
     with st.expander("📊 OMR মূল্যায়ন", expanded=False):
