@@ -1174,6 +1174,8 @@ def _fix_bangla_glitches(text: str) -> str:
         "পৃষ্ঠটানের একক Nm": "পৃষ্ঠটানের একক N/m",
         "পৃষ্ঠটানের একক N m": "পৃষ্ঠটানের একক N/m",
         "পৃষ্ঠটানের একক নিউটন-মিটার": "পৃষ্ঠটানের একক N/m",
+        "প্রবপ্লতা": "প্লবতা",
+        "প্লবপ্লতা": "প্লবতা",
     }
     for _wrong_s, _right_s in _science_fixes.items():
         t = t.replace(_wrong_s, _right_s)
@@ -1694,8 +1696,8 @@ def _plain_math_to_latex(text: str) -> str:
         return _chem_formula_to_latex(t)
 
     # বৈজ্ঞানিক সংখ্যা যেমন 6.023x1023, 6.023 x 1023, 1.204×1024 -> 6.023 \times 10^{23}
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{}", t)
-    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{}", t)
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10(\d{2}|-\d{1,2})\b", r"\1 \\times 10^{\2}", t)
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*[xX×]\s*10\^\{?(-?\d+)\}?", r"\1 \\times 10^{\2}", t)
 
     # cuberoot(...), 4throot(...), sqrt(...)
     t = re.sub(r"\bcuberoot\s*\(([^\)]+)\)", r"\\sqrt[3]{\1}", t)
@@ -1796,7 +1798,19 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             result.append((True, seg[1:-1]))
             continue
 
+        # সাধারণ SI একক (যেমন 350 m/s, 1000 kg/m³, N/m², m/s², g/cm³, km/h) ইনলাইন টেক্সট হিসেবে রাখা
+        _inline_unit_only_re = re.compile(
+            r"^\s*(?:[0-9০-৯]+(?:\.[0-9০-৯]+)?\s*)?"
+            r"(?:m/s[²³]?|km/h|cm/s|kg/m[²³]?|g/cm[²³]?|N/m[²³]?|J/kg|J/s|J/K|C/s|V/m|W/m[²³]?)\s*$"
+        )
+        _inline_unit_token_re = re.compile(
+            r"^(?:m/s[²³]?|km/h|cm/s|kg/m[²³]?|g/cm[²³]?|N/m[²³]?|J/kg|J/s|J/K|C/s|V/m|W/m[²³]?)$"
+        )
+
         if not re.search(r"[\u0980-\u09FF]", seg):
+            if _inline_unit_only_re.match(seg):
+                result.append((False, seg))
+                continue
             has_math = bool(
                 re.search(
                     r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|intersect|symmetric_diff|infinity|plus-minus|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
@@ -1814,7 +1828,10 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             if m.start() > pos:
                 result.append((False, seg[pos : m.start()]))
             math_cand = m.group(0).strip()
-            result.append((True, _plain_math_to_latex(math_cand)))
+            if _inline_unit_token_re.match(math_cand):
+                result.append((False, seg[m.start() : m.end()]))
+            else:
+                result.append((True, _plain_math_to_latex(math_cand)))
             pos = m.end()
         if pos < len(seg):
             result.append((False, seg[pos:]))
@@ -4424,8 +4441,20 @@ def _visual_groups(questions: list[dict]) -> list[tuple[int, int, bool]]:
         if i + 1 < n:
             nxt = questions[i + 1]
             nsig = _q_visual_sig(nxt)
-            refers = re.search(r"উক্ত|উদ্দীপক|চিত্র", str(nxt.get("question_text") or ""))
-            if (nsig and nsig == sig) or (not nsig and refers and not nxt.get("stimulus_title")):
+            lead_title = str(q.get("stimulus_title") or "")
+            title_claims_pair = bool(
+                re.search(r"[০-৯0-9]+\s*(?:ও|এবং|,|-|–|থেকে)\s*[০-৯0-9]+\s*নং", lead_title)
+                or re.search(r"পরবর্তী\s*(?:২|দুই|দুটি)", lead_title)
+            )
+            nxt_qtxt = str(nxt.get("question_text") or "")
+            refers = bool(re.search(r"উক্ত|উদ্দীপক|চিত্র|ওই|উপরোক্ত|প্রদত্ত", nxt_qtxt))
+            # উদ্দীপক/চিত্রের মূল শব্দ (যেমন পিস্টন, পাহাড়, লোকটি, তরঙ্গটি) পরের প্রশ্নে থাকলে সেটিও একই গ্রুপ
+            lead_kws = _extract_content_keywords(str(q.get("stimulus_text") or "") + " " + str(q.get("question_text") or ""))
+            nxt_kws = _extract_content_keywords(nxt_qtxt)
+            shared_context = len(lead_kws & nxt_kws) >= 1 and len(nxt_qtxt) < 120
+            if (nsig and nsig == sig) or (
+                not nsig and not nxt.get("stimulus_title") and (refers or title_claims_pair or shared_context)
+            ):
                 j = i + 1
         has_fig = bool(
             q.get("diagram_type") or q.get("stimulus_diagram_code")
@@ -4463,10 +4492,11 @@ def _normalize_visual_groups(questions: list[dict]) -> int:
             if _REF_PATTERN.search(val):
                 lead[key] = _REF_PATTERN.sub(f"{nums} নং প্রশ্নের", val)
         title = str(lead.get("stimulus_title") or "")
-        if re.match(r"^উদ্দীপক\s*[০-৯0-9]*", title):
+        # "উদ্দীপকটি" বা "উদ্দীপকের" যেন "উদ্দীপক ১টি" না হয়ে যায়
+        if re.match(r"^উদ্দীপক(?!টি|ের)\s*[০-৯0-9]*\b", title):
             txt_seq += 1
             lead["stimulus_title"] = re.sub(
-                r"^উদ্দীপক\s*[০-৯0-9]*", f"উদ্দীপক {to_bn_num(txt_seq)}", title, count=1
+                r"^উদ্দীপক(?!টি|ের)\s*[০-৯0-9]*", f"উদ্দীপক {to_bn_num(txt_seq)}", title, count=1
             )
     return len(groups)
 
