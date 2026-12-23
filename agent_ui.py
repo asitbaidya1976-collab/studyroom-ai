@@ -1174,11 +1174,17 @@ def _fix_bangla_glitches(text: str) -> str:
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
     t = t.replace("অপরাপর থাকে", "অপরিবর্তিত থাকে").replace("অপরাপর", "অপরিবর্তিত")
-    # পদার্থবিজ্ঞানের ভাঙা একক (যেমন 400kgm³, 400 kg m³ -> 400 kg/m³ এবং বেগ ৩৪০ ms -> বেগ ৩৪০ m/s) সংশোধন
+    t = t.replace("চার尔স", "চার্লস").replace("尔", "্ল")
+    # পদার্থবিজ্ঞানের ভাঙা একক ও সূচক (যেমন 400kgm³, N/m2, N·m2, m/s2, বেগ ৩৪০ ms) সংশোধন
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m[³3]\b", r"\1 kg/m³", t)
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m\s*(?:\^-?3|⁻³)", r"\1 kg/m³", t)
     t = re.sub(r"(বেগ[^0-9০-৯\n]{0,20}[0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms\b", r"\1 m/s", t)
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?:\^-1|-1|⁻¹)\b", r"\1 m/s", t)
+    t = re.sub(r"\bN/m2\b", "N/m²", t)
+    t = re.sub(r"\bN\s*[·\.]\s*m2\b", "N·m²", t)
+    t = re.sub(r"\bm/s2\b", "m/s²", t)
+    t = re.sub(r"\b(cm|m)2\b", r"\1²", t)
+    t = re.sub(r"\b(cm|m)3\b", r"\1³", t)
     # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
     if "\\" in t or "$" in t:
         for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
@@ -1186,11 +1192,12 @@ def _fix_bangla_glitches(text: str) -> str:
     # অসম্পূর্ণ বা বিজোড় '$' চিহ্ন থাকলে তা পরিষ্কার করা যাতে ভাঙা সূত্র না দেখায়
     if t.count("$") % 2 == 1 and "$$" not in t:
         t = t.replace("$", "")
-    # ভাঙা বৈজ্ঞানিক সংখ্যা (যেমন 3\times108ms বা 3×108 m/s) স্বয়ংক্রিয়ভাবে ঠিক করা
+    # ভাঙা বৈজ্ঞানিক সংখ্যা (যেমন 3\times108ms বা 1.013×105 N/m²) স্বয়ংক্রিয়ভাবে ঠিক করা
     t = re.sub(
-        r"(?<!\$)\b(\d+(?:\.\d+)?)\s*(?:\\times|×|[xX])\s*10(-?\d{1,2})\s*(m/s|ms-1|ms\^-1|ms|m|Hz|N|Pa|J)?\b",
+        r"(?<!\$)\b(\d+(?:\.\d+)?)\s*(?:\\times|×|[xX])\s*10(-?\d{1,2})(?!\^)\s*(N/m²|N/m2|m/s²|m/s|ms-1|ms\^-1|ms|kg/m³|Pa|Hz|m|N|J)?",
         lambda m: f"${m.group(1)} \\times 10^{{{m.group(2)}}}$" + (
-            " m/s" if (m.group(3) or "") in ("ms", "m/s", "ms-1", "ms^-1") else (f" {m.group(3)}" if m.group(3) else "")
+            " m/s" if (m.group(3) or "") in ("ms", "m/s", "ms-1", "ms^-1")
+            else (" N/m²" if (m.group(3) or "") in ("N/m2", "N/m²") else (f" {m.group(3)}" if m.group(3) else ""))
         ),
         t,
     )
@@ -4569,10 +4576,15 @@ def _validate_board_paper_blueprint(
                 unlinked_diag_qs.append(to_bn_num(idx))
 
     errors_list = []
-    effective_total = max(len(questions), target_total)
+    is_partial = len(questions) < target_total
+    effective_total = len(questions) if is_partial else max(len(questions), target_total)
     min_roman = 4 if effective_total >= 25 else 2
     min_stim = 4 if effective_total >= 25 else 2
-    req_diags = _required_diagram_count(len(questions), subject_name)
+    req_diags = (
+        max(1, _required_diagram_count(len(questions), subject_name) - 1)
+        if is_partial and _required_diagram_count(len(questions), subject_name) >= 2
+        else _required_diagram_count(len(questions), subject_name)
+    )
 
     dup_presets = [f"'{k}' (প্রশ্ন {', '.join(v)})" for k, v in seen_preset_types.items() if len(v) > 1]
     if dup_presets:
@@ -4712,6 +4724,40 @@ def create_board_exam_paper(
             "সবগুলো প্রশ্ন ও অপশন অবশ্যই বিশুদ্ধ বাংলায় লিখে আবার `create_board_exam_paper` কল করো।"
         )
 
+    # চীনা/রুশ/হিন্দি/আরবি অক্ষর বিভ্রাট (যেমন চার尔সের) শনাক্ত করে আটকে দেওয়া
+    foreign_script_qs = []
+    _foreign_re = re.compile(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u097f\u0600-\u06ff]")
+    for offset, norm_q in enumerate(normalized_batch):
+        blob_f = " ".join([
+            str(norm_q.get("stimulus_text") or ""),
+            str(norm_q.get("question_text") or ""),
+            " ".join(str(x) for x in (norm_q.get("options") or [])),
+        ])
+        if _foreign_re.search(blob_f):
+            foreign_script_qs.append(to_bn_num(start_idx + offset))
+    if foreign_script_qs:
+        return (
+            f"ত্রুটি: প্রশ্ন নং ({', '.join(foreign_script_qs[:6])})-এ বাংলা লেখার ভেতরে অ-বাংলা (চীনা/হিন্দি/রুশ) অক্ষর ঢুকে পড়েছে। "
+            "সব শব্দ বিশুদ্ধ বাংলায় সংশোধন করে আবার `create_board_exam_paper` কল করো।"
+        )
+
+    # প্রথম ব্যাচেই অসম্পূর্ণ (যেমন ২৫ প্রশ্নের পরীক্ষায় মাত্র ১০টি প্রশ্ন) পাঠানো আটকানো
+    if not append_mode and not st.session_state.get("_sr_direct"):
+        try:
+            _req_marks = int(str(full_marks or "").translate(_BN_DIGITS_MAP))
+        except Exception:
+            _req_marks = len(normalized_batch)
+        _dur_m = re.search(r"([০-৯0-9]+)", str(duration or ""))
+        _dur_num = int(_dur_m.group(1).translate(_BN_DIGITS_MAP)) if _dur_m else 0
+        _expected_q = max(_req_marks, _dur_num if 15 <= _dur_num <= 50 else 0)
+        state["expected_total"] = _expected_q
+        if _expected_q >= 15 and len(normalized_batch) < 15:
+            return (
+                f"⛔ অসম্পূর্ণ ব্যাচ: পরীক্ষার লক্ষ্যমাত্রা {_expected_q}টি প্রশ্ন হলেও তুমি মাত্র {to_bn_num(len(normalized_batch))}টি প্রশ্ন পাঠিয়েছ! "
+                f"একবারে কমপক্ষে ১৫টি (অথবা {_expected_q}টি ≤ ৩০ হলে একবারেই পুরো {_expected_q}টি) প্রশ্ন—"
+                "যার মধ্যে বহুপদী (i, ii, iii), অভিন্ন তথ্যভিত্তিক উদ্দীপক ও ভিন্ন ভিন্ন চিত্রযুক্ত প্রশ্ন থাকবে—দিয়ে `create_board_exam_paper` কল করো।"
+            )
+
     # একই প্রশ্নে দুই বা তার বেশি অপশন হুবহু এক হলে ব্যাচ ফেরত দেওয়া
     dup_opt_qs = []
     for offset, norm_q in enumerate(normalized_batch):
@@ -4790,9 +4836,10 @@ def create_board_exam_paper(
     if not st.session_state.get("_sr_direct"):
         combined_for_check = list(state["questions"]) + list(normalized_batch)
         try:
-            _exp_total = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
+            _fm_int = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
         except Exception:
-            _exp_total = len(combined_for_check)
+            _fm_int = len(combined_for_check)
+        _exp_total = max(_fm_int, int(state.get("expected_total") or 0))
         blueprint_err = _validate_board_paper_blueprint(
             combined_for_check,
             target_total=max(len(combined_for_check), _exp_total),
