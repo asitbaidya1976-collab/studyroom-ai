@@ -250,7 +250,7 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 load_dotenv()
 
 
@@ -740,7 +740,7 @@ def _find_youtube_video(query: str) -> tuple[str | None, str]:
     try:
         client = st.session_state.client
         res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash-lite",
             contents=f"Find one YouTube watch URL for: {search_term}",
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -5146,7 +5146,7 @@ def batch_evaluate_omr_sheets(
             try:
                 part = types.Part.from_bytes(data=cand["bytes"], mime_type=cand["mime"])
                 res = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
+                    model="gemini-2.5-flash-lite",
                     contents=[part, check_prompt],
                     config=types.GenerateContentConfig(temperature=0.05),
                 )
@@ -5206,7 +5206,7 @@ def batch_evaluate_omr_sheets(
         for attempt in range(1, 3):
             try:
                 res = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
+                    model="gemini-2.5-flash-lite",
                     contents=parts,
                     config=types.GenerateContentConfig(temperature=0.05),
                 )
@@ -6090,7 +6090,7 @@ def search_live_web(query: str) -> str:
     for attempt in range(1, 3):
         try:
             res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model="gemini-2.5-flash-lite",
                 contents=f"নিচের বিষয়ে নির্ভরযোগ্য ও সাম্প্রতিক তথ্য দাও: {query}",
                 config=types.GenerateContentConfig(
                     tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -6523,7 +6523,18 @@ def _send_chat_with_fallback(payload):
             try:
                 st.session_state.chat = _create_agent_chat(m_name, history=None)
                 st.session_state["active_model_name"] = m_name
-                log_tool(f"🔄 অটো-ফলব্যাক (হিস্ট্রি-সুরক্ষাসহ): `{m_name}` মডেলে সুইচ করা হয়েছে")
+                _err_tag = "সার্ভার ব্যস্ত (503)"
+                if last_err is not None:
+                    _es = str(last_err)
+                    if "429" in _es or "RESOURCE_EXHAUSTED" in _es:
+                        _err_tag = "কোটা/রেট লিমিট (429)"
+                    elif "404" in _es or "NOT_FOUND" in _es:
+                        _err_tag = "মডেল পাওয়া যায়নি (404)"
+                    elif "503" in _es or "UNAVAILABLE" in _es:
+                        _err_tag = "সার্ভার ব্যস্ত (503)"
+                    else:
+                        _err_tag = _es[:60]
+                log_tool(f"🔄 অটো-ফলব্যাক ({_err_tag}): `{m_name}` মডেলে সুইচ করা হয়েছে")
                 ctx_banner = _build_preserved_context_banner()
                 if ctx_banner:
                     if isinstance(payload, list):
