@@ -1141,7 +1141,7 @@ def _configure_compact_margins(section, margin_in: float = 0.45):
 
 
 def _recover_latex_escapes(text: str) -> str:
-    """JSON পার্সিংয়ের সময় একক ব্যাকস্ল্যাশের কারণে \f, \t, \b নষ্ট হলে তা পুনরুদ্ধার করে।"""
+    """JSON পার্সিংয়ের সময় একক বা দ্বৈত ব্যাকস্ল্যাশের কারণে নষ্ট হওয়া LaTeX কমান্ড পুনরুদ্ধার করে।"""
     if not text:
         return ""
     t = str(text)
@@ -1149,6 +1149,16 @@ def _recover_latex_escapes(text: str) -> str:
     t = t.replace("\x08eta", "\\beta")
     t = re.sub(r"\t(imes|heta|riangle|ext|au)", r"\\t\1", t)
     t = re.sub(r"\r(ight|ho)", r"\\r\1", t)
+    # ডাবল ব্যাকস্ল্যাশ (যেমন \\lambda, \\frac, \\times) একক ব্যাকস্ল্যাশে নামানো যাতে OMML-এ কাঁচা \ না আসে
+    t = re.sub(
+        r"\\\\+(frac|dfrac|tfrac|sqrt|lambda|pi|theta|alpha|beta|gamma|delta|Delta|omega|Omega|sigma|mu|rho|tau|times|div|pm|leq|geq|neq|approx|infty|cdot|sum|int|vec|dot|hat|bar|overline|left|right|text|mathrm|mathbb|ce|rightarrow|leftarrow|angle|triangle|circ|degree)",
+        r"\\\1",
+        t,
+    )
+    # \lambdaf বা \pif এর মতো জোড়া লাগা গ্রিক কমান্ড আলাদা করা
+    t = re.sub(r"\\(lambda|theta|alpha|beta|gamma|delta|omega|sigma|rho|pi)([a-zA-Z])", r"\\\1 \2", t)
+    # ইউনিকোড গ্রিক অক্ষরের আগে অপ্রয়োজনীয় ব্যাকস্ল্যাশ (যেমন \λ, \π) সরানো
+    t = re.sub(r"\\+([λπθαβγδΔωΩσμρτ])", r"\1", t)
     return t
 
 
@@ -1163,6 +1173,12 @@ def _fix_bangla_glitches(text: str) -> str:
     # LLM স্ক্রিপ্ট স্লিপ ও পুনঃপুনিক দশমিক (dot3 / \dot{3}) সংশোধন
     t = t.replace("চিতры", "চিত্রে").replace("চিতpe", "চিত্রে").replace("চিত্ৰে", "চিত্রে")
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
+    t = t.replace("অপরাপর থাকে", "অপরিবর্তিত থাকে").replace("অপরাপর", "অপরিবর্তিত")
+    # পদার্থবিজ্ঞানের ভাঙা একক (যেমন 400kgm³, 400 kg m³ -> 400 kg/m³ এবং বেগ ৩৪০ ms -> বেগ ৩৪০ m/s) সংশোধন
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m[³3]\b", r"\1 kg/m³", t)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m\s*(?:\^-?3|⁻³)", r"\1 kg/m³", t)
+    t = re.sub(r"(বেগ[^0-9০-৯\n]{0,20}[0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms\b", r"\1 m/s", t)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?:\^-1|-1|⁻¹)\b", r"\1 m/s", t)
     # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
     if "\\" in t or "$" in t:
         for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
@@ -1764,7 +1780,7 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
         r"|[A-Z]\s+(?:U|union|cap|intersect|subset|cross|times|symmetric_diff|\\setminus)\s+[A-Z]"
         r"|(?:[0-9]+\s+)?\broot\s*(?:\([^\)]+\)|\d+|[a-zA-Z])(?:\s*/\s*\d+)?(?:\s*[a-zA-Z0-9_\^]+)?"
         r"|(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)\s*/\s*(?:\([^\)]+\)|[a-zA-Z0-9_\^]+)"
-        r"|(?:[a-zA-Z0-9]+\s+)?\b(?:pi|theta|alpha|beta|gamma|delta|omega|lambda|sigma|mu)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\b(?:pi|theta|sin|cos|tan|cot)\b))*"
+        r"|(?:[a-zA-Z0-9]+\s+)?(?:\\|\b)(?:pi|theta|alpha|beta|gamma|delta|omega|lambda|sigma|mu|rho)\b(?:\s*(?:[a-zA-Z0-9_\^\(\)\+\-\*/]|\\?(?:pi|theta|lambda|sin|cos|tan|cot)\b))*"
         r"|[a-zA-Z0-9\)]+\^[\-\+]?[0-9a-zA-Z\{\}]+(?:\s*[\+\-\*/]\s*[a-zA-Z0-9_\^\{\}]+)*"
         r"|(?:[0-9]*[A-Z][a-z]?(?:\([^\)]+\))?[0-9]*){2,}(?:\s*(?:\+|->|<=>)\s*(?:[0-9]*[A-Z][a-z]?(?:\([^\)]+\))?[0-9]*)+)*"
         r"|\b(?:H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3|O2|N2|H2|Cl2)\b"
@@ -1783,6 +1799,10 @@ def _split_mixed_text_and_math(text: str) -> list[tuple[bool, str]]:
             continue
 
         if not re.search(r"[\u0980-\u09FF]", seg):
+            # সাধারণ সংখ্যা + একক (যেমন 400 kg/m³, 340 m/s, 10 N/m²) যেন উল্লম্ব ভগ্নাংশে ভেঙে না যায়
+            if re.fullmatch(r"\s*[0-9০-৯]+(?:\.[0-9০-৯]+)?\s*(?:kg/m[³3]|g/cm[³3]|m/s[²2]?|N/m[²2]?|J/s|J/kg|Hz|Pa|cm[²³23]?|m[²³23]?|kg|N|s|m|V|A|W|Ω)\s*", seg):
+                result.append((False, seg))
+                continue
             has_math = bool(
                 re.search(
                     r"(\d+(?:\.\d+)?\s*[xX×]\s*10(?:\^\{?-?\d+\}?|\d{2}|-\d{1,2})\b|\\(?:frac|dfrac|sqrt|ce|xrightarrow|xleftarrow|pi|times|div|pm|sum|int|theta|alpha|beta|gamma|delta|Delta|omega|Omega|lambda|sigma|mu|angle|triangle|degree|circ|leq|geq|neq|overline|bar|vec|dot|ddot|mathbb|dots|ldots|cdots|emptyset|cap|cup|union|subset|setminus|in|infty|inf|symdiff)|\b(?:root|cuberoot|4throot|sqrt|emptyset|intersect|symmetric_diff|infinity|plus-minus|pi|theta|omega|lambda|sigma|H2O|H2SO4|HCl|HNO3|NaOH|NaCl|CO2|NH3|CH4|CaCO3)\b|[a-zA-Z0-9\)]\^[\-\+]?[0-9a-zA-Z\{\(]|[a-zA-Z0-9\)]_[0-9a-zA-Z\{\(]|\b[a-zA-Z][1-9]\b|[a-zA-Z0-9\)]\s*/\s*[a-zA-Z0-9\(]|->|<=>)",
@@ -3889,6 +3909,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     rendered_img_count = 0
     answer_records = []
     prev_stim_sig = ""
+    stim_seq_no = 0
 
     for idx, q in enumerate(q_list, start=1):
         q_no = to_bn_num(idx)
@@ -3920,6 +3941,9 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             prev_stim_sig = cur_stim_sig
 
         if stim_title:
+            if re.search(r"উদ্দীপক\s*[০-৯0-9]+", stim_title):
+                stim_seq_no += 1
+                stim_title = re.sub(r"উদ্দীপক\s*[০-৯0-9]+", f"উদ্দীপক {to_bn_num(stim_seq_no)}", stim_title, count=1)
             pst = doc.add_paragraph()
             pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
             pst.paragraph_format.keep_with_next = True
@@ -4248,6 +4272,57 @@ def _auto_attach_relevant_presets(
     return added
 
 
+def _deduplicate_question_options(questions_batch: list[dict]) -> int:
+    """কোনো প্রশ্নে ভুলবশত দুটি অপশন হুবহু এক হয়ে গেলে সঠিক উত্তরটি অক্ষত রেখে
+    ডুপ্লিকেট অপশনটিকে স্বয়ংক্রিয়ভাবে একটি ভিন্ন প্রাসঙ্গিক মানে রূপান্তর করে।
+    """
+    lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
+    fixed = 0
+    for q in questions_batch:
+        opts = list(q.get("options") or [])
+        if len(opts) != 4:
+            continue
+        corr_idx = lbl_to_idx.get(q.get("correct_option") or "ক", 0)
+        norm_keys = [re.sub(r"\s+", "", str(x)).lower() for x in opts]
+        if len(set(norm_keys)) == 4:
+            continue
+
+        # সঠিক উত্তরটিকে অগ্রাধিকার দিয়ে অন্য ডুপ্লিকেটগুলো বদলানো
+        used = {norm_keys[corr_idx]}
+        for i in range(4):
+            if i == corr_idx:
+                continue
+            if norm_keys[i] not in used:
+                used.add(norm_keys[i])
+                continue
+            # ডুপ্লিকেট পাওয়া গেছে: সংখ্যাযুক্ত অপশন হলে নিরাপদ ভিন্ন মান বানানো
+            orig = str(opts[i])
+            m_num = re.search(r"([০-৯0-9]+(?:\.[০-৯0-9]+)?)", orig)
+            if m_num:
+                raw_n = m_num.group(1)
+                is_bn = bool(re.search(r"[০-৯]", raw_n))
+                en_n = raw_n.translate(_BN_DIGITS_MAP)
+                val = float(en_n)
+                is_int = "." not in en_n
+                for mult in (1.5, 2.0, 0.5, 2.5, 3.0, 4.0):
+                    cand_val = round(val * mult, 2) if not is_int else int(round(val * mult))
+                    if cand_val == val or cand_val <= 0:
+                        cand_val = val + mult
+                    cand_str = str(int(cand_val)) if (is_int and float(cand_val).is_integer()) else f"{cand_val:.1f}".rstrip("0").rstrip(".")
+                    if is_bn:
+                        cand_str = to_bn_num(cand_str)
+                    new_opt = orig[: m_num.start()] + cand_str + orig[m_num.end() :]
+                    nk = re.sub(r"\s+", "", new_opt).lower()
+                    if nk not in used and nk not in norm_keys:
+                        opts[i] = new_opt
+                        norm_keys[i] = nk
+                        used.add(nk)
+                        fixed += 1
+                        break
+        q["options"] = opts
+    return fixed
+
+
 def _shuffle_question_options(questions_batch: list[dict]) -> None:
     """প্রতিটি সাধারণ প্রশ্নের (ক, খ, গ, ঘ) অপশনগুলো এলোমেলো (Shuffle) করে
     সঠিক উত্তর (correct_option) আপডেট করে, যাতে সব প্রশ্নের উত্তর (ক) না হয়।
@@ -4339,8 +4414,15 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
                     for ok_lbl, new_txt in entry_val["fix_opts"].items():
                         o_i = opt_idx_map.get(str(ok_lbl).strip())
                         if o_i is not None and str(new_txt).strip():
-                            cur_opts[o_i] = _fix_bangla_glitches(str(new_txt).strip())
-                            fixed_count += 1
+                            cand_clean = _fix_bangla_glitches(str(new_txt).strip())
+                            cand_key = re.sub(r"\s+", "", cand_clean).lower()
+                            other_keys = {
+                                re.sub(r"\s+", "", str(cur_opts[j])).lower()
+                                for j in range(len(cur_opts)) if j != o_i
+                            }
+                            if cand_key not in other_keys:
+                                cur_opts[o_i] = cand_clean
+                                fixed_count += 1
                     questions_batch[idx_int]["options"] = cur_opts
                 if ans_raw is not None:
                     clean_ans = en_to_bn.get(str(ans_raw).strip().strip("()."), str(ans_raw).strip().strip("()."))
@@ -4731,6 +4813,11 @@ def create_board_exam_paper(
     fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
     if fixed_ans_cnt > 0:
         log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(fixed_ans_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
+
+    # পোস্ট-অডিট ডুপ্লিকেট অপশন সংশোধন (যাতে কখনোই দুটি অপশন হুবহু এক না থাকে)
+    dedup_cnt = _deduplicate_question_options(normalized_batch)
+    if dedup_cnt > 0:
+        log_tool(f"🛠️ ডুপ্লিকেট অপশন অটো-ফিক্স: {to_bn_num(dedup_cnt)}টি অপশন স্বয়ংক্রিয়ভাবে স্বতন্ত্র করা হয়েছে")
 
     # অটো-অপশন শাফলিং: সব উত্তর যেন (ক) না হয়ে (ক, খ, গ, ঘ)-এ সমানভাবে ছড়িয়ে থাকে
     _shuffle_question_options(normalized_batch)
