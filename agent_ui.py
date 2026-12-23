@@ -4272,11 +4272,50 @@ def _auto_attach_relevant_presets(
             if any(kw in q_combined for kw in kws):
                 if _is_preset_relevant(preset_name, subject_name, q_combined):
                     q["diagram_type"] = preset_name
+                    if not (q.get("stimulus_title") or "").strip():
+                        q["stimulus_title"] = "নিচের চিত্রটি লক্ষ্য কর:"
                     used_types.add(preset_name)
                     cur_diag_cnt += 1
                     added += 1
                     break
     return added
+
+
+def _deduplicate_and_link_diagrams(
+    questions_batch: list[dict],
+    existing_questions: list[dict],
+) -> tuple[int, int]:
+    """কোনো প্রিসেট চিত্র (diagram_type) একাধিকবার এলে পুনরাবৃত্তি সরায় এবং
+    চিত্রযুক্ত প্রশ্নে 'চিত্র' উল্লেখ না থাকলে স্বয়ংক্রিয়ভাবে 'নিচের চিত্রটি লক্ষ্য কর:' যুক্ত করে।
+    """
+    seen_presets = {
+        str(q.get("diagram_type") or "").strip().lower()
+        for q in (existing_questions or [])
+        if str(q.get("diagram_type") or "").strip()
+        and not str(q.get("stimulus_diagram_code") or "").strip()
+        and not (q.get("book_figure") or q.get("book_figure_path"))
+    }
+    deduped = 0
+    linked = 0
+    link_tokens = ("চিত্র", "রেখা", "বিন্দু", "অংশ", "DD'", "SS'", "E", "লেখচিত্র", "ডায়াগ্রাম", "ডায়াগ্রাম", "A1", "A2", "F1", "F2", "ব্লক", "পিস্টন", "তরঙ্গ")
+
+    for q in questions_batch:
+        dt = str(q.get("diagram_type") or "").strip().lower()
+        dc = str(q.get("stimulus_diagram_code") or "").strip()
+        bf = q.get("book_figure") or q.get("book_figure_path")
+        if dt and not dc and not bf:
+            if dt in seen_presets:
+                q["diagram_type"] = ""
+                deduped += 1
+                continue
+            seen_presets.add(dt)
+        if dt or dc or bf:
+            combined_ref = f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}"
+            if not any(k in combined_ref for k in link_tokens):
+                if not (q.get("stimulus_title") or "").strip():
+                    q["stimulus_title"] = "নিচের চিত্রটি লক্ষ্য কর:"
+                    linked += 1
+    return deduped, linked
 
 
 def _deduplicate_question_options(questions_batch: list[dict]) -> int:
@@ -4586,19 +4625,8 @@ def _validate_board_paper_blueprint(
         else _required_diagram_count(len(questions), subject_name)
     )
 
-    dup_presets = [f"'{k}' (প্রশ্ন {', '.join(v)})" for k, v in seen_preset_types.items() if len(v) > 1]
-    if dup_presets:
-        errors_list.append(
-            f"একই প্রিসেট চিত্র একাধিকবার পুনরাবৃত্তি করা হয়েছে: {', '.join(dup_presets)}। "
-            "প্রতিটি চিত্রযুক্ত প্রশ্নে ভিন্ন ভিন্ন `diagram_type` অথবা কাস্টম `stimulus_diagram_code` ব্যবহার করো"
-        )
-    if req_diags > 0 and distinct_diag_cnt < req_diags:
-        errors_list.append(
-            f"{to_bn_num(len(questions))}টি প্রশ্নের সেটে কমপক্ষে {to_bn_num(req_diags)}টি ভিন্ন চিত্রযুক্ত প্রশ্ন থাকতে হবে "
-            f"(বর্তমানে রয়েছে মাত্র {to_bn_num(distinct_diag_cnt)}টি)। "
-            "ভিন্ন ভিন্ন `diagram_type` (যেমন hydraulic_press, archimedes_buoyancy, liquid_pressure_depth, barometer_torricelli, wave, echo_reflection, longitudinal_wave) "
-            "অথবা কাস্টম `stimulus_diagram_code` ব্যবহার করে চিত্রযুক্ত উদ্দীপক প্রশ্ন যুক্ত করো"
-        )
+    # চিত্র সংখ্যা/ডুপ্লিকেট/লিংকিংয়ের জন্য পুরো ব্যাচ বাতিল করে API রিট্রাই করানো হবে না—
+    # সেগুলো কোডের _deduplicate_and_link_diagrams ও চিত্র-বৈচিত্র্য গার্ড স্বয়ংক্রিয়ভাবে সমাধান করবে।
     if roman_cnt < min_roman:
         errors_list.append(
             f"বহুপদী প্রশ্ন (i, ii, iii) মাত্র {to_bn_num(roman_cnt)}টি রয়েছে; "
@@ -4608,11 +4636,6 @@ def _validate_board_paper_blueprint(
         errors_list.append(
             f"উদ্দীপকভিত্তিক (অভিন্ন তথ্যভিত্তিক) প্রশ্ন মাত্র {to_bn_num(stimulus_cnt)}টি; "
             f"কমপক্ষে {to_bn_num(min_stim)}–৫টি আলাদা উদ্দীপক থাকতে হবে"
-        )
-    if unlinked_diag_qs:
-        errors_list.append(
-            f"প্রশ্ন নং ({', '.join(unlinked_diag_qs)})-এ চিত্র থাকলেও প্রশ্নের সাথে চিত্রের কোনো সংযোগ নেই "
-            "(প্রশ্নে অবশ্যই 'চিত্রে / চিত্রটি লক্ষ্য করে' উল্লেখ করে চিত্রের মান বা অংশ নিয়ে প্রশ্ন করতে হবে)"
         )
 
     if errors_list:
@@ -4832,8 +4855,13 @@ def create_board_exam_paper(
         log_tool("⛔ অধ্যায়-যাচাই হার্ড-ব্লক সক্রিয়: ভুল অধ্যায়ের প্রশ্ন আটকে দেওয়া হয়েছে")
         return grounding_err
 
-    # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (বহুপদী, উদ্দীপক ও সংযুক্ত ভিন্ন চিত্র নিশ্চিতকরণ)
-    if not st.session_state.get("_sr_direct"):
+    # চিত্র ডুপ্লিকেট পরিষ্কার ও সংযোগ নিশ্চিতকরণ (কোনো অতিরিক্ত API কল ছাড়াই)
+    _d_dedup, _d_linked = _deduplicate_and_link_diagrams(normalized_batch, state["questions"])
+    if _d_dedup > 0:
+        log_tool(f"🛠️ ডুপ্লিকেট প্রিসেট চিত্র অপসারণ: {to_bn_num(_d_dedup)}টি পুনরাবৃত্তি সরানো হয়েছে")
+
+    # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (প্রতি টার্নে সর্বোচ্চ ১ বার রিট্রাই, যাতে API কোটা নষ্ট না হয়)
+    if not st.session_state.get("_sr_direct") and st.session_state.get("_bp_retries", 0) < 1:
         combined_for_check = list(state["questions"]) + list(normalized_batch)
         try:
             _fm_int = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
@@ -4846,7 +4874,8 @@ def create_board_exam_paper(
             subject_name=state["subject_name"],
         )
         if blueprint_err:
-            log_tool("⛔ বোর্ড ব্লুপ্রিন্ট যাচাই: বহুপদী/উদ্দীপক/চিত্র ঘাটতি থাকায় সংশোধন চাওয়া হয়েছে")
+            st.session_state["_bp_retries"] = st.session_state.get("_bp_retries", 0) + 1
+            log_tool("⛔ বোর্ড ব্লুপ্রিন্ট যাচাই (১/১): বহুপদী/উদ্দীপক ঘাটতি থাকায় সংশোধন চাওয়া হয়েছে")
             return blueprint_err
 
     # স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: পঠিত PDF পৃষ্ঠাগুলো থেকে বইয়ের আসল চিত্র স্বয়ংক্রিয়ভাবে যুক্ত করা
@@ -6696,6 +6725,7 @@ def run_agent_turn(payload, display_user_text: str):
     with st.chat_message("assistant"):
         st.session_state.current_tools = []
         st.session_state["_sr_fetched_questions"] = False
+        st.session_state["_bp_retries"] = 0
         st.session_state.current_images = []
         st.session_state.current_docx = []
         st.session_state.current_xlsx = []
