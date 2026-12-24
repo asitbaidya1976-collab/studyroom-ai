@@ -336,6 +336,20 @@ def _evict_404_model(bad_model: str) -> None:
             st.session_state["active_model_name"] = updated[0]
 
 
+def _deprioritize_429_model(quota_model: str) -> None:
+    """যে মডেলে 429 (কোটা শেষ) আসবে সেটিকে সেশন তালিকার একদম শেষে পাঠিয়ে দেয়,
+    যাতে পরের ধাপে সরাসরি সচল মডেল ব্যবহৃত হয়।
+    """
+    if not quota_model:
+        return
+    cached = st.session_state.get("available_models")
+    if isinstance(cached, list) and quota_model in cached and len(cached) > 1:
+        updated = [m for m in cached if m != quota_model] + [quota_model]
+        st.session_state["available_models"] = updated
+        if st.session_state.get("active_model_name") == quota_model:
+            st.session_state["active_model_name"] = updated[0]
+
+
 def _get_fallback_models(client=None) -> list[str]:
     """সেশনের জন্য অটো-ডিটেক্টেড সচল মডেলের তালিকা রিটার্ন করে।"""
     cached = st.session_state.get("available_models")
@@ -371,7 +385,10 @@ def _generate_content_with_fallback(client, contents, config=None):
                 if "404" in err_s or "NOT_FOUND" in err_s:
                     _evict_404_model(m_name)
                     break
-                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "400", "INVALID_ARGUMENT")):
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
+                    _deprioritize_429_model(m_name)
+                    break
+                if "400" in err_s or "INVALID_ARGUMENT" in err_s:
                     break  # পরের ব্যাকআপ মডেলে যাও
                 raise
     if last_err:
@@ -1274,6 +1291,9 @@ def _fix_bangla_glitches(text: str) -> str:
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
     t = t.replace("অপরাপর থাকে", "অপরিবর্তিত থাকে").replace("অপরাপর", "অপরিবর্তিত")
     t = t.replace("চার尔স", "চার্লস").replace("尔", "্ল")
+    # বাংলা বাক্যের ভেতরে লাইট মডেলের ১-২টি অবাঞ্ছিত চীনা/হিন্দি/রুশ/আরবি অক্ষর ঢুকে পড়লে স্বয়ংক্রিয়ভাবে পরিষ্কার করা
+    if re.search(r"[\u0980-\u09FF]", t):
+        t = re.sub(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u097f\u0600-\u06ff]+", "", t)
     # পদার্থবিজ্ঞানের ভাঙা একক ও সূচক (যেমন 400kgm³, N/m2, N·m2, m/s2, বেগ ৩৪০ ms) সংশোধন
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m[³3]\b", r"\1 kg/m³", t)
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m\s*(?:\^-?3|⁻³)", r"\1 kg/m³", t)
@@ -6662,6 +6682,7 @@ def _send_chat_with_fallback(payload):
                     _evict_404_model(m_name)
                     break
                 if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
+                    _deprioritize_429_model(m_name)
                     break  # পরের ব্যাকআপ মডেলে যাও
                 raise
 
@@ -6798,15 +6819,21 @@ def _extract_requested_q_count(req_text: str) -> int | None:
     return None
 
 
+def _count_total_stored_paper_questions() -> int:
+    papers = st.session_state.get("active_exam_papers") or {}
+    return sum(len(v.get("questions") or []) for v in papers.values() if isinstance(v, dict))
+
+
 def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
     """মডেল টুল কল না করে নকল ডাউনলোড লিংক লিখে দিলে FunctionCallingConfig(mode='ANY')
-    দিয়ে সরাসরি `create_board_exam_paper` টুল কল করতে বাধ্য করে।
+    দিয়ে সরাসরি `create_board_exam_paper` টুল কল করতে বাধ্য করে এবং কোনো ভ্যালিডেশন ত্রুটি এলে
+    স্বয়ংক্রিয়ভাবে সংশোধনসহ পুনরায় চেষ্টা করে।
     """
     client = st.session_state.get("client")
     if client is None:
         return ""
     ctx_banner = _build_preserved_context_banner()
-    full_prompt = (
+    base_prompt = (
         (f"{ctx_banner}\n\n" if ctx_banner else "")
         + f"=== ব্যবহারকারীর মূল অনুরোধ ===\n{user_req_str[:4000]}\n\n"
         + f"=== বাধ্যতামূলক নির্দেশনা ===\n{batch_cmd}"
@@ -6822,11 +6849,18 @@ def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
         ),
         temperature=0.2,
     )
-    resp = _generate_content_with_fallback(client, contents=full_prompt, config=force_cfg)
-    # SDK নিজে ফাংশন না চালালে function_calls থেকে সরাসরি create_board_exam_paper চালানো
-    fcs = getattr(resp, "function_calls", None) or []
-    tool_outputs = []
-    if fcs and not st.session_state.current_docx:
+
+    attempt_prompt = base_prompt
+    last_out = ""
+    for tool_try in range(1, 4):
+        before_q = _count_total_stored_paper_questions()
+        resp = _generate_content_with_fallback(client, contents=attempt_prompt, config=force_cfg)
+        after_sdk_q = _count_total_stored_paper_questions()
+        if after_sdk_q > before_q:
+            return f"সফলভাবে মোট {to_bn_num(after_sdk_q)}টি প্রশ্ন Word (.docx) ফাইলে সংরক্ষিত হয়েছে।"
+
+        fcs = getattr(resp, "function_calls", None) or []
+        tool_outputs = []
         for fc in fcs:
             if getattr(fc, "name", "") == "create_board_exam_paper":
                 fc_args = dict(getattr(fc, "args", None) or {})
@@ -6834,10 +6868,24 @@ def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
                     out_msg = create_board_exam_paper(**fc_args)
                     tool_outputs.append(str(out_msg))
                 except Exception as te:
-                    tool_outputs.append(f"টুল কল ত্রুটি: {te}")
-    if tool_outputs:
-        return "\n".join(tool_outputs)
-    return (getattr(resp, "text", None) or "").strip()
+                    tool_outputs.append(f"ত্রুটি: {te}")
+
+        after_manual_q = _count_total_stored_paper_questions()
+        last_out = "\n".join(tool_outputs) if tool_outputs else (getattr(resp, "text", None) or "").strip()
+        if after_manual_q > before_q:
+            return last_out
+
+        # টুল ভ্যালিডেশন ত্রুটি দিলে সংশোধন নির্দেশনাসহ রিট্রাই করা
+        if tool_try < 3 and last_out:
+            attempt_prompt = (
+                f"{base_prompt}\n\n"
+                f"=== পূর্ববর্তী প্রচেষ্টার ত্রুটি (অবশ্যই সংশোধন করে আবার টুল কল করো) ===\n{last_out}"
+            )
+            time.sleep(1.0)
+        else:
+            break
+
+    return last_out
 
 
 def run_agent_turn(payload, display_user_text: str):
