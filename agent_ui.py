@@ -1294,16 +1294,30 @@ def _fix_bangla_glitches(text: str) -> str:
     # বাংলা বাক্যের ভেতরে লাইট মডেলের ১-২টি অবাঞ্ছিত চীনা/হিন্দি/রুশ/আরবি অক্ষর ঢুকে পড়লে স্বয়ংক্রিয়ভাবে পরিষ্কার করা
     if re.search(r"[\u0980-\u09FF]", t):
         t = re.sub(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u097f\u0600-\u06ff]+", "", t)
-    # পদার্থবিজ্ঞানের ভাঙা একক ও সূচক (যেমন 400kgm³, N/m2, N·m2, m/s2, বেগ ৩৪০ ms) সংশোধন
-    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m[³3]\b", r"\1 kg/m³", t)
-    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*m\s*(?:\^-?3|⁻³)", r"\1 kg/m³", t)
-    t = re.sub(r"(বেগ[^0-9০-৯\n]{0,20}[0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms\b", r"\1 m/s", t)
-    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?:\^-1|-1|⁻¹)\b", r"\1 m/s", t)
-    t = re.sub(r"\bN/m2\b", "N/m²", t)
-    t = re.sub(r"\bN\s*[·\.]\s*m2\b", "N·m²", t)
-    t = re.sub(r"\bm/s2\b", "m/s²", t)
-    t = re.sub(r"\b(cm|m)2\b", r"\1²", t)
-    t = re.sub(r"\b(cm|m)3\b", r"\1³", t)
+    # পদার্থবিজ্ঞানের ভাঙা একক, সূচক ও পরিভাষা সংশোধন (Unicode ²/³-এর পরে \b ব্যর্থ হয় তাই negative lookahead ব্যবহার)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*/?\s*m\s*(?:[³3]|\^-?3|⁻³)(?![0-9০-৯a-zA-Z])", r"\1 kg/m³", t)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*g\s*/?\s*cm\s*(?:[³3]|\^-?3|⁻³)(?![0-9০-৯a-zA-Z])", r"\1 g/cm³", t)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?:\^-1|-1|⁻¹)(?![0-9০-৯a-zA-Z])", r"\1 m/s", t)
+    # 'সময় ১০ ms' বা 'পর্যায়কাল ২০ ms' ছাড়া সংখ্যা + ms হলে তা বেগের ভাঙা একক (m/s) হিসেবে সংশোধন
+    def _fix_ms_unit(m):
+        prefix_ctx = t[max(0, m.start() - 18) : m.start()]
+        if re.search(r"(?:সময়|পর্যায়কাল|কাল)\s*$", prefix_ctx):
+            return m.group(0)
+        return f"{m.group(1)} m/s"
+
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?![a-zA-Z²³23])", _fix_ms_unit, t)
+    t = re.sub(r"\bW\s*/?\s*m\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "W/m²", t)
+    t = re.sub(r"\bN\s*/?\s*m\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "N/m²", t)
+    t = re.sub(r"\bN\s*[·\.]\s*m\s*[²2](?![0-9০-৯a-zA-Z])", "N·m²", t)
+    t = re.sub(r"\bm\s*/\s*s\s*[²2](?![0-9০-৯a-zA-Z])", "m/s²", t)
+    t = re.sub(r"\b(cm|m)2(?![0-9০-৯a-zA-Z])", r"\1²", t)
+    t = re.sub(r"\b(cm|m)3(?![0-9০-৯a-zA-Z])", r"\1³", t)
+    # সমীকরণে ছোট হাতের চলকের পর বাদ পড়া বর্গ চিহ্ন (যেমন v=f2λ -> v=f²λ, E=mc2 -> E=mc²) ঠিক করা
+    t = re.sub(r"(?<![A-Za-z0-9])([fvuatsrxycm])2([a-zA-Zλπθ])", r"\1²\2", t)
+    t = re.sub(r"([=+\-*/\(]\s*[fvuatsrxycm])2(?![0-9a-zA-Z])", r"\1²", t)
+    # প্লবতা (Fb = Vρg) প্রশ্নে 'বস্তুর ঘনত্ব ρ' ভুল থাকলে 'তরলের ঘনত্ব ρ' করা
+    if "প্লবতা" in t and re.search(r"বস্তুর\s+ঘনত্ব\s*(?:\$\\rho\$|ρ)", t):
+        t = re.sub(r"বস্তুর\s+ঘনত্ব(\s*(?:\$\\rho\$|ρ))", r"তরলের ঘনত্ব\1", t)
     # ভাঙা LaTeX-এ ব্যাকস্ল্যাশবিহীন গ্রিক অক্ষর (যেমন \frac{rho}{hg}) ঠিক করা
     if "\\" in t or "$" in t:
         for g_sym in ("rho", "theta", "alpha", "beta", "gamma", "delta", "Delta", "omega", "Omega", "lambda", "sigma", "mu", "pi"):
@@ -2451,13 +2465,19 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
         return False
 
     q = q or {}
-    combined = unicodedata.normalize(
+    stim_body_only = unicodedata.normalize(
         "NFC",
-        f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}",
+        f"{q.get('stimulus_text', '')} {q.get('question_text', '')}",
+    ).strip()
+    clean_title_no_qno = re.sub(
+        r"[০-৯0-9]+\s*(?:ও|থেকে|-|–)\s*[০-৯0-9]+\s*নং",
+        "",
+        unicodedata.normalize("NFC", q.get("stimulus_title", "")),
     )
+    combined = f"{clean_title_no_qno} {stim_body_only}".strip()
     if not _is_preset_relevant(dtype, subject_name, combined):
         return False
-    nums = _extract_en_numbers(combined)
+    nums = _extract_en_numbers(stim_body_only if stim_body_only else combined)
 
     plt.close("all")
     fig, ax = plt.subplots(figsize=(2.6, 2.05), dpi=180)
@@ -2640,8 +2660,10 @@ def _render_preset_diagram(diagram_type: str, out_png: str, q: dict | None = Non
             ax.set_ylim(-1.4, 1.4)
 
         elif dtype in ("echo_reflection", "echo", "sound_reflection"):
-            # প্রতিধ্বনি ও শব্দের প্রতিফলন (৭ম অধ্যায়: তরঙ্গ ও শব্দ)
-            d_val = nums[0] if len(nums) >= 1 else "16.6"
+            # প্রতিধ্বনি ও শব্দের প্রতিফলন (৭ম অধ্যায়: তরঙ্গ ও শব্দ) — বেগ (m/s) নয়, দূরত্ব (m) নেওয়া
+            body_en_digits = (stim_body_only or combined).translate(_BN_DIGITS_MAP)
+            m_dist = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:m|মিটার)(?!\s*/\s*s)", body_en_digits)
+            d_val = m_dist.group(1) if m_dist else (nums[-1] if nums else "16.6")
             ax.add_patch(patches.Circle((0.4, 1.2), 0.28, facecolor="#DBEAFE", edgecolor="#1E3A8A", lw=1.4))
             ax.text(0.4, 1.2, "S", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#1E3A8A")
             ax.add_patch(patches.Rectangle((3.5, 0.2), 0.32, 2.0, facecolor="#CBD5E1", edgecolor="#111827", lw=1.4))
@@ -3893,8 +3915,10 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
     expl = _fix_bangla_glitches(str(q.get("explanation") or q.get("explain") or "").strip())
 
-    # বহুপদী প্রশ্নের ভুল শিরোনাম ("নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?") স্বয়ংক্রিয়ভাবে সংশোধন
+    # বহুপদী প্রশ্নের ভুল বা পুনরাবৃত্ত শিরোনাম স্বয়ংক্রিয়ভাবে সংশোধন
     if "বহুপদী সমাপ্তিসূচক প্রশ্ন" in q_text:
+        q_text = "নিচের তথ্যগুলো লক্ষ কর:"
+    elif romans and (not q_text.strip() or re.fullmatch(r"(?:নিচের\s+কোনটি\s+সঠিক\??|কোনটি\s+সঠিক\??)", q_text.strip())):
         q_text = "নিচের তথ্যগুলো লক্ষ কর:"
 
     # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
@@ -4070,16 +4094,48 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             if re.search(r"উদ্দীপক\s*[০-৯0-9]+", stim_title):
                 stim_seq_no += 1
                 stim_title = re.sub(r"উদ্দীপক\s*[০-৯0-9]+", f"উদ্দীপক {to_bn_num(stim_seq_no)}", stim_title, count=1)
+            # উদ্দীপক শিরোনামের প্রশ্ন নম্বর (যেমন '২৪ ও ২৫ নং') প্রকৃত ক্রমিক নম্বরের (idx ও idx+1) সাথে মেলানো
+            if re.search(r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং", stim_title):
+                if idx + 1 <= len(q_list):
+                    stim_title = re.sub(
+                        r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং",
+                        f"{to_bn_num(idx)} ও {to_bn_num(idx + 1)} নং",
+                        stim_title,
+                        count=1,
+                    )
+                else:
+                    stim_title = re.sub(
+                        r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং",
+                        f"{to_bn_num(idx)} নং",
+                        stim_title,
+                        count=1,
+                    )
+            elif re.search(r"[০-৯0-9]+\s*(?:থেকে|-|–)\s*[০-৯0-9]+\s*নং", stim_title):
+                m_rng = re.search(r"([০-৯0-9]+)\s*(?:থেকে|-|–)\s*([০-৯0-9]+)\s*নং", stim_title)
+                if m_rng:
+                    n1 = int(m_rng.group(1).translate(_BN_DIGITS_MAP))
+                    n2 = int(m_rng.group(2).translate(_BN_DIGITS_MAP))
+                    span = max(1, n2 - n1)
+                    end_q_real = min(len(q_list), idx + span)
+                    stim_title = re.sub(
+                        r"[০-৯0-9]+\s*(?:থেকে|-|–)\s*[০-৯0-9]+\s*নং",
+                        f"{to_bn_num(idx)} থেকে {to_bn_num(end_q_real)} নং",
+                        stim_title,
+                        count=1,
+                    )
             pst = doc.add_paragraph()
             pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
             pst.paragraph_format.keep_with_next = True
             _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
 
         if stim_text:
+            stx_clean = stim_text.strip()
+            if stx_clean and stx_clean[-1] not in ("।", "?", "!", ":", ".", ";"):
+                stx_clean += "।"
             pstx = doc.add_paragraph()
             pstx.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             pstx.paragraph_format.keep_with_next = True
-            _add_styled_run(pstx, stim_text, size_pt=body_pt)
+            _add_styled_run(pstx, stx_clean, size_pt=body_pt)
 
         # যদি stimulus_text-এর ভেতরে Markdown পাইপ টেবিল (| col1 | col2 |) থাকে, তবে সেটিকেও নেটিভ Word টেবিলে রূপান্তর করা
         if (not stim_table) and stim_text and "|" in stim_text:
@@ -4522,11 +4578,24 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
 
     chapter_ctx = (st.session_state.get("last_read_chapter_text") or "")[:14000]
     compact_qs = []
+    carried_stim = ""
+    carried_remain = 0
     for i, q in enumerate(questions_batch):
+        cur_st = (q.get("stimulus_text") or "").strip()
+        cur_title = (q.get("stimulus_title") or "").strip()
+        if cur_st:
+            carried_stim = cur_st[:350]
+            carried_remain = 1 if ("ও" in cur_title or "নং" in cur_title) else 0
+            stim_for_audit = carried_stim
+        elif carried_remain > 0 and carried_stim:
+            stim_for_audit = f"[পূর্ববর্তী উদ্দীপক থেকে প্রযোজ্য] {carried_stim}"
+            carried_remain -= 1
+        else:
+            stim_for_audit = ""
         opts = q.get("options") or ["", "", "", ""]
         compact_qs.append({
             "idx": i,
-            "stimulus": (q.get("stimulus_text") or "")[:300],
+            "stimulus": stim_for_audit,
             "q": q.get("question_text") or "",
             "romans": q.get("roman_statements") or [],
             "ক": opts[0] if len(opts) > 0 else "",
@@ -4540,9 +4609,10 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         f"তুমি একজন অভিজ্ঞ বোর্ড পরীক্ষক ({subject_name})। নিচে দেওয়া প্রতিটি বহুনির্বাচনি প্রশ্নের "
         "সঠিক উত্তর (ক, খ, গ অথবা ঘ) এবং পাঠ্যবইয়ের হুবহু পরিভাষা/মান অত্যন্ত সতর্কতার সাথে যাচাই করো। "
         "১) নিচে পঠিত অধ্যায়ের পাঠ্যাংশ দেওয়া থাকলে সেটিকেই চূড়ান্ত প্রমাণ ধরবে। "
-        "২) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
-        "৩) কোনো অপশনে বইয়ের পরিভাষা ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা') অথবা সঠিক উত্তরের মান/একক ভুল থাকলে "
-        "(যেমন 1.013 Pa -> $1.013 \\times 10^5$ Pa), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
+        "২) গাণিতিক ও পদার্থবিজ্ঞানের প্রতিটি প্রশ্ন নিজে ধাপে ধাপে হিসাব করে উত্তর মেলাবে (যেমন প্রতিধ্বনির ক্ষেত্রে $t = 2d/v$; "
+        "$v = 340\\text{ m/s}$ ও $d = 17\\text{ m}$ হলে $t = 0.1\\text{ s}$ যা শব্দানুভূতির স্থায়িত্বকালের সমান, তাই প্রতিধ্বনি শোনা যাবে এবং সময় অর্ধেক হবে)। "
+        "৩) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
+        "৪) কোনো অপশনে বইয়ের পরিভাষা বা একক ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²'), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
@@ -4837,6 +4907,11 @@ def create_board_exam_paper(
         re.sub(r"\s+", "", (x.get("question_text") or "")).lower()
         for x in state["questions"]
     }
+    existing_struct_sigs = {
+        re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", sig)
+        for sig in existing_q_norms
+        if len(sig) >= 24
+    }
     for offset, item in enumerate(q_raw):
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
@@ -4851,12 +4926,15 @@ def create_board_exam_paper(
             en_letters = len(re.findall(r"[A-Za-z]", qt_check))
             if not has_bn and en_letters >= 18:
                 english_only_qs.append(to_bn_num(q_serial))
-        # হুবহু একই প্রশ্ন পুনরাবৃত্তি এড়ানো
+        # হুবহু একই প্রশ্ন বা কেবল সংখ্যা বদলে একই কাঠামোর পুনরাবৃত্তি এড়ানো (যেমন ৪ ও ২৪ নং প্লবতা বিয়োগ)
         q_sig = re.sub(r"\s+", "", qt_check).lower()
-        if q_sig and q_sig in existing_q_norms:
+        q_struct = re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", q_sig) if len(q_sig) >= 24 else ""
+        if q_sig and (q_sig in existing_q_norms or (q_struct and q_struct in existing_struct_sigs)):
             continue
         if q_sig:
             existing_q_norms.add(q_sig)
+        if q_struct:
+            existing_struct_sigs.add(q_struct)
         normalized_batch.append(norm_q)
 
     if english_only_qs:
@@ -7029,7 +7107,8 @@ def run_agent_turn(payload, display_user_text: str):
                         next_batch = min(remaining, 20)
                         subj_hint = st_obj.get("subject_name", "")
                         existing_qs_preview = "; ".join(
-                            (x.get("question_text") or "")[:45] for x in (st_obj.get("questions") or [])[:15]
+                            f"{to_bn_num(qi)}. {(x.get('question_text') or '')[:55]}"
+                            for qi, x in enumerate(st_obj.get("questions") or [], start=1)
                         )
                         cached_ch_txt = (st.session_state.get("last_read_chapter_text") or "")[:12000]
                         ch_grounding = (
@@ -7823,7 +7902,7 @@ with st.sidebar:
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
                                     f"প্রথমে {_fetch_hint} দিয়ে {q_n}টি প্রশ্ন সংগ্রহ করো। এরপর **নিজে কোনো প্রশ্ন বানাবে বা বদলাবে না**—"
                                     "আনা প্রশ্নগুলো হুবহু (শুধু ফরম্যাট মিলিয়ে: options={'ক','খ','গ','ঘ'}, correct_option A→ক, B→খ, C→গ, D→ঘ, উদ্দীপক থাকলে stimulus_text-এ) "
-                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or "StudyRoom"}', subject_name='{_sr_subj.strip() or _path_str}', subject_code='{_sr_code.strip() or "১১০"}', duration='{_sr_dur.strip() or q_bn + " মিনিট"}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
+                                    f"`create_board_exam_paper` টুলে দিয়ে Word (.docx) প্রশ্নপত্র বানাও (school_name='{_sr_school.strip() or 'StudyRoom'}', subject_name='{_sr_subj.strip() or _path_str}', subject_code='{_sr_code.strip() or '১১০'}', duration='{_sr_dur.strip() or q_bn + ' মিনিট'}', columns={int(_sr_cols)}, full_marks='{q_bn}')। "
                                     "ব্যাংকে প্রশ্ন কম থাকলে যতটি আছে ততটি দিয়েই বানিয়ে প্রকৃত সংখ্যা জানাবে; ঘাটতি পূরণে নিজে প্রশ্ন লিখবে না।",
                                     f"📚 ব্যাংক থেকে প্রশ্নপত্র: **{_path_str}** ({q_bn}টি)",
                                 )
