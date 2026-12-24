@@ -250,23 +250,25 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"]
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"]
 load_dotenv()
 
 
 def _discover_available_models(client) -> list[str]:
-    """API Key-তে বর্তমানে সচল ও generateContent সমর্থিত Gemini Flash মডেলগুলো স্বয়ংক্রিয়ভাবে খুঁজে বের করে।"""
+    """API Key-তে বর্তমানে সচল ও generateContent সমর্থিত Gemini Flash মডেলগুলো স্বয়ংক্রিয়ভাবে খুঁজে বের করে।
+    পূর্ণাঙ্গ Flash মডেলকে সর্বদা Flash-Lite-এর আগে অগ্রাধিকার দেয়।
+    """
     blocked_tokens = (
         "tts", "image", "audio", "embedding", "embed", "aqa", "imagen", "veo",
         "learnlm", "gemma", "robotics", "computer-use", "deep-research", "live", "native-audio",
     )
     preferred_order = [
         "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
         "gemini-3-flash-preview",
         "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
         "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash-lite",
         "gemini-flash-lite-latest",
     ]
     found_names: list[str] = []
@@ -294,7 +296,11 @@ def _discover_available_models(client) -> list[str]:
     for p in preferred_order:
         if p in found_names and p not in ordered:
             ordered.append(p)
-    # তালিকায় থাকা অন্য যেকোনো সচল flash মডেল যোগ করা
+    # তালিকায় থাকা অন্য পূর্ণাঙ্গ flash মডেল আগে এবং flash-lite পরে যোগ করা
+    for fn in found_names:
+        low_fn = fn.lower()
+        if "flash" in low_fn and "lite" not in low_fn and fn not in ordered:
+            ordered.append(fn)
     for fn in found_names:
         if "flash" in fn.lower() and fn not in ordered:
             ordered.append(fn)
@@ -6761,6 +6767,48 @@ def _extract_requested_q_count(req_text: str) -> int | None:
     return None
 
 
+def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
+    """মডেল টুল কল না করে নকল ডাউনলোড লিংক লিখে দিলে FunctionCallingConfig(mode='ANY')
+    দিয়ে সরাসরি `create_board_exam_paper` টুল কল করতে বাধ্য করে।
+    """
+    client = st.session_state.get("client")
+    if client is None:
+        return ""
+    ctx_banner = _build_preserved_context_banner()
+    full_prompt = (
+        (f"{ctx_banner}\n\n" if ctx_banner else "")
+        + f"=== ব্যবহারকারীর মূল অনুরোধ ===\n{user_req_str[:4000]}\n\n"
+        + f"=== বাধ্যতামূলক নির্দেশনা ===\n{batch_cmd}"
+    )
+    force_cfg = types.GenerateContentConfig(
+        system_instruction=agent_instruction,
+        tools=[create_board_exam_paper],
+        tool_config=types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode="ANY",
+                allowed_function_names=["create_board_exam_paper"],
+            )
+        ),
+        temperature=0.2,
+    )
+    resp = _generate_content_with_fallback(client, contents=full_prompt, config=force_cfg)
+    # SDK নিজে ফাংশন না চালালে function_calls থেকে সরাসরি create_board_exam_paper চালানো
+    fcs = getattr(resp, "function_calls", None) or []
+    tool_outputs = []
+    if fcs and not st.session_state.current_docx:
+        for fc in fcs:
+            if getattr(fc, "name", "") == "create_board_exam_paper":
+                fc_args = dict(getattr(fc, "args", None) or {})
+                try:
+                    out_msg = create_board_exam_paper(**fc_args)
+                    tool_outputs.append(str(out_msg))
+                except Exception as te:
+                    tool_outputs.append(f"টুল কল ত্রুটি: {te}")
+    if tool_outputs:
+        return "\n".join(tool_outputs)
+    return (getattr(resp, "text", None) or "").strip()
+
+
 def run_agent_turn(payload, display_user_text: str):
     st.session_state.messages.append(
         {"role": "user", "content": display_user_text}
@@ -6861,25 +6909,26 @@ def run_agent_turn(payload, display_user_text: str):
                         "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                     )
 
-            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে কাঙ্ক্ষিত সংখ্যা অনুযায়ী ২ ব্যাচে টুল কল করানো
+            # প্রথম কল সফল হওয়ার পরও যদি প্রশ্নপত্র তৈরির ক্ষেত্রে টুল কল না হয়ে থাকে, তবে mode="ANY" দিয়ে বাধ্যতামূলকভাবে টুল কল করানো
             if send_succeeded and wants_board_paper and not st.session_state.current_docx:
                 _fb_total = _extract_requested_q_count(user_req_str) or 25
                 _fb_b1 = min(15, _fb_total)
                 _fb_b2 = max(0, _fb_total - _fb_b1)
                 _fb_batches = [(1, False, _fb_b1)] + ([(2, True, _fb_b2)] if _fb_b2 > 0 else [])
+                log_tool("⚙️ টুল-কল নিশ্চিতকরণ: সরাসরি Word (.docx) ফাইল তৈরির জন্য টুল কল করা হচ্ছে...")
                 for batch_no, mode_flag, b_sz in _fb_batches:
                     if batch_no == 2 and not st.session_state.current_docx:
                         break
                     batch_cmd = (
                         f"এখনই 'create_board_exam_paper' টুল কল করে এই ব্যাচের {b_sz}টি বহুনির্বাচনি প্রশ্ন "
                         f"(মোট {_fb_total}টি প্রশ্নের লক্ষ্যমাত্রা; ১৫–২০ প্রশ্নে ২টি ও ২৫–৩০ প্রশ্নে ৩টি ভিন্ন চিত্রযুক্ত প্রশ্নসহ) "
-                        f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো HTML ট্যাগ লিখবে না; শুধু টুল কল করবে)।"
+                        f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো নকল লিংক বা HTML লিখবে না; সরাসরি টুল কল করবে)।"
                     )
                     try:
                         time.sleep(1.0)
-                        b_resp = _send_chat_with_fallback(batch_cmd)
-                        if b_resp and b_resp.text:
-                            reply = b_resp.text
+                        forced_out = _force_board_paper_tool_call(batch_cmd, user_req_str)
+                        if forced_out:
+                            reply = forced_out
                     except (errors.ServerError, errors.ClientError):
                         time.sleep(2)
                         break
