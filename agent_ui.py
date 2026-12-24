@@ -250,14 +250,79 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"]
 load_dotenv()
 
 
+def _discover_available_models(client) -> list[str]:
+    """API Key-তে বর্তমানে সচল ও generateContent সমর্থিত Gemini Flash মডেলগুলো স্বয়ংক্রিয়ভাবে খুঁজে বের করে।"""
+    blocked_tokens = (
+        "tts", "image", "audio", "embedding", "embed", "aqa", "imagen", "veo",
+        "learnlm", "gemma", "robotics", "computer-use", "deep-research", "live", "native-audio",
+    )
+    preferred_order = [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+    ]
+    found_names: list[str] = []
+    try:
+        for m in client.models.list():
+            raw_name = getattr(m, "name", "") or ""
+            short_name = raw_name.removeprefix("models/").strip()
+            low = short_name.lower()
+            if not low.startswith("gemini-"):
+                continue
+            if any(bt in low for bt in blocked_tokens):
+                continue
+            actions = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None)
+            if actions and not any("generatecontent" in str(a).lower() for a in actions):
+                continue
+            if short_name not in found_names:
+                found_names.append(short_name)
+    except Exception:
+        return list(FALLBACK_MODELS)
+
+    if not found_names:
+        return list(FALLBACK_MODELS)
+
+    ordered: list[str] = []
+    for p in preferred_order:
+        if p in found_names and p not in ordered:
+            ordered.append(p)
+    # তালিকায় থাকা অন্য যেকোনো সচল flash মডেল যোগ করা
+    for fn in found_names:
+        if "flash" in fn.lower() and fn not in ordered:
+            ordered.append(fn)
+    # একেবারে শেষ ব্যাকআপ হিসেবে pro মডেল যোগ করা
+    for fn in found_names:
+        if "pro" in fn.lower() and fn not in ordered:
+            ordered.append(fn)
+    return ordered[:6] if ordered else list(FALLBACK_MODELS)
+
+
+def _get_fallback_models(client=None) -> list[str]:
+    """সেশনের জন্য অটো-ডিটেক্টেড সচল মডেলের তালিকা রিটার্ন করে।"""
+    cached = st.session_state.get("available_models")
+    if isinstance(cached, list) and cached:
+        return cached
+    cl = client or st.session_state.get("client")
+    if cl is not None:
+        discovered = _discover_available_models(cl)
+        st.session_state["available_models"] = discovered
+        return discovered
+    return list(FALLBACK_MODELS)
+
+
 def _generate_content_with_fallback(client, contents, config=None):
-    """প্রাথমিক মডেলে 503/429 ত্রুটি এলে স্বয়ংক্রিয়ভাবে ব্যাকআপ মডেলে (Auto-Fallback) অনুরোধ সম্পন্ন করে।"""
+    """প্রাথমিক মডেলে 503/429/404 ত্রুটি এলে স্বয়ংক্রিয়ভাবে সচল ব্যাকআপ মডেলে অনুরোধ সম্পন্ন করে।"""
     last_err = None
-    for m_idx, m_name in enumerate(FALLBACK_MODELS):
+    models_to_try = _get_fallback_models(client)
+    for m_idx, m_name in enumerate(models_to_try):
         for attempt in range(1, 3):
             try:
                 return client.models.generate_content(
@@ -273,7 +338,7 @@ def _generate_content_with_fallback(client, contents, config=None):
                 last_err = e
                 err_s = str(e)
                 if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "400", "INVALID_ARGUMENT")):
-                    break  # পরের ব্যাকআপ মডেলে পরিষ্কার সেশনে যাও
+                    break  # পরের ব্যাকআপ মডেলে যাও
                 raise
     if last_err:
         raise last_err
@@ -740,7 +805,7 @@ def _find_youtube_video(query: str) -> tuple[str | None, str]:
     try:
         client = st.session_state.client
         res = client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model=_get_fallback_models(client)[0],
             contents=f"Find one YouTube watch URL for: {search_term}",
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -5146,7 +5211,7 @@ def batch_evaluate_omr_sheets(
             try:
                 part = types.Part.from_bytes(data=cand["bytes"], mime_type=cand["mime"])
                 res = client.models.generate_content(
-                    model="gemini-2.5-flash-lite",
+                    model=_get_fallback_models(client)[0],
                     contents=[part, check_prompt],
                     config=types.GenerateContentConfig(temperature=0.05),
                 )
@@ -5206,7 +5271,7 @@ def batch_evaluate_omr_sheets(
         for attempt in range(1, 3):
             try:
                 res = client.models.generate_content(
-                    model="gemini-2.5-flash-lite",
+                    model=_get_fallback_models(client)[0],
                     contents=parts,
                     config=types.GenerateContentConfig(temperature=0.05),
                 )
@@ -6090,7 +6155,7 @@ def search_live_web(query: str) -> str:
     for attempt in range(1, 3):
         try:
             res = client.models.generate_content(
-                model="gemini-2.5-flash-lite",
+                model=_get_fallback_models(client)[0],
                 contents=f"নিচের বিষয়ে নির্ভরযোগ্য ও সাম্প্রতিক তথ্য দাও: {query}",
                 config=types.GenerateContentConfig(
                     tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -6511,9 +6576,13 @@ def _build_preserved_context_banner() -> str:
 
 
 def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429 ত্রুটি এলে হিস্ট্রি ও পঠিত অধ্যায়ের টেক্সট সুরক্ষিত রেখে ব্যাকআপ মডেলে সুইচ করে।"""
-    cur_model = st.session_state.get("active_model_name", FALLBACK_MODELS[0])
-    ordered_models = [cur_model] + [m for m in FALLBACK_MODELS if m != cur_model]
+    """বর্তমান মডেলে 503/429/404 ত্রুটি এলে হিস্ট্রি ও পঠিত অধ্যায়ের টেক্সট সুরক্ষিত রেখে সচল ব্যাকআপ মডেলে সুইচ করে।"""
+    avail_models = _get_fallback_models(st.session_state.get("client"))
+    cur_model = st.session_state.get("active_model_name")
+    if not cur_model or cur_model not in avail_models:
+        cur_model = avail_models[0]
+        st.session_state["active_model_name"] = cur_model
+    ordered_models = [cur_model] + [m for m in avail_models if m != cur_model]
     last_err = None
 
     for m_idx, m_name in enumerate(ordered_models):
@@ -6565,7 +6634,7 @@ def _send_chat_with_fallback(payload):
 
 
 if "active_model_name" not in st.session_state:
-    st.session_state["active_model_name"] = FALLBACK_MODELS[0]
+    st.session_state["active_model_name"] = _get_fallback_models(st.session_state.client)[0]
 
 if "chat" not in st.session_state:
     st.session_state.chat = _create_agent_chat(st.session_state["active_model_name"])
@@ -6769,15 +6838,26 @@ def run_agent_turn(payload, display_user_text: str):
                 )
             except errors.ClientError as e:
                 err_str = str(e)
+                avail_str = ", ".join(_get_fallback_models(st.session_state.get("client")))
                 if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                     reply = (
                         "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
-                        "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।"
+                        "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।\n\n"
+                        f"**বিস্তারিত:** `{err_str[:300]}`"
+                    )
+                elif "404" in err_str or "NOT_FOUND" in err_str:
+                    # নতুন করে মডেল তালিকা রিফ্রেশ করার সুযোগ রাখা
+                    st.session_state.pop("available_models", None)
+                    reply = (
+                        "⚠️ নির্বাচিত Gemini মডেলটি এই API Key-তে পাওয়া যায়নি (404 NOT_FOUND)।\n\n"
+                        f"**চেষ্টা করা মডেলসমূহ:** `{avail_str}`\n"
+                        f"**বিস্তারিত:** `{err_str[:350]}`\n\n"
+                        "সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চেপে আবার চেষ্টা করুন।"
                     )
                 else:
                     reply = (
-                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে "
-                        "(সম্ভবত টুল প্যারামিটার বা ইনপুটের ফরম্যাটজনিত সমস্যা)। "
+                        "⚠️ অনুরোধটি প্রক্রিয়া করার সময় একটি ClientError ঘটেছে:\n\n"
+                        f"`{err_str[:450]}`\n\n"
                         "দয়া করে সংক্ষেপে বা নতুন সেশনে আবার চেষ্টা করুন।"
                     )
 
