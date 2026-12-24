@@ -250,90 +250,38 @@ st.markdown(
 NOTES_FILE = "study_notes.json"
 CONTACTS_FILE = "whatsapp_contacts.json"
 DRIVE_BOOKS_FILE = "drive_books.json"
-FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
+FALLBACK_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.1-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+]
 load_dotenv()
-
-
-# --- মডেল-স্বাস্থ্য রেজিস্ট্রি: ব্যর্থ মডেল মনে রাখা, যাতে একই মৃত/ব্যস্ত মডেল বারবার চেষ্টা না হয় ---
-@st.cache_resource
-def _model_health() -> dict:
-    return {}  # মডেল -> {"dead_until": ts, "cool_until": ts} (সব সেশনে শেয়ার্ড)
-
-
-def _mh_mark(name: str, kind: str, retry_s: float | None = None) -> None:
-    e = _model_health().setdefault(name, {})
-    now = time.time()
-    if kind == "404":
-        e["dead_until"] = now + 12 * 3600  # models.list()-এ থাকলেও এই Key-তে generateContent চলে না
-    elif kind == "429":
-        e["cool_until"] = now + min(max(retry_s or 60.0, 15.0), 900.0)
-    elif kind == "503":
-        e["cool_until"] = now + 20.0
-
-
-def _mh_is_dead(name: str) -> bool:
-    return _model_health().get(name, {}).get("dead_until", 0) > time.time()
-
-
-def _mh_usable(name: str) -> bool:
-    e = _model_health().get(name, {})
-    now = time.time()
-    return e.get("dead_until", 0) <= now and e.get("cool_until", 0) <= now
-
-
-def _retry_delay_from(err_s: str) -> float | None:
-    m = re.search(r"retry in ([0-9.]+)\s*s", err_s, flags=re.I) or re.search(r"retryDelay['\"]?\s*:\s*['\"]?([0-9.]+)s", err_s)
-    try:
-        return float(m.group(1)) if m else None
-    except Exception:
-        return None
-
-
-def _explain_model_failures(e) -> str | None:
-    """সব মডেল ব্যর্থ হলে আসল কারণ (404/429/503) মডেলভিত্তিক দেখায়।"""
-    summ = getattr(e, "_model_summary", None)
-    if not summ:
-        return None
-    kinds = summ.get("kinds") or {}
-    lab = {"404": "এই API Key-তে অনুপলব্ধ (404)", "429": "কোটা/রেট লিমিট (429)", "503": "Google সার্ভার ব্যস্ত (503)"}
-    lines = "\n".join(f"- `{m}`: {lab.get(k, k)}" for m, k in kinds.items())
-    tips = []
-    if "429" in kinds.values():
-        w = int(summ.get("wait") or 60)
-        tips.append(
-            f"• কোটা/রেট লিমিট: প্রায় {w} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন। দ্রুত বারবার চাপলে সীমা আরও দেরিতে খোলে। "
-            "প্রতিদিনের কোটা শেষ হলে Google AI Studio-তে Billing চালু করুন বা অন্য API Key দিন।"
-        )
-    if "503" in kinds.values():
-        tips.append("• Google-এর সার্ভার সাময়িক ব্যস্ত; এক-দুই মিনিট পরে আবার চেষ্টা করুন।")
-    if "404" in kinds.values():
-        tips.append(
-            "• 404 পাওয়া মডেলগুলো সিস্টেম মনে রেখেছে, কয়েক ঘণ্টা আর চেষ্টা করবে না। নির্দিষ্ট মডেল চাইলে Secrets-এ "
-            "`GEMINI_MODELS = \"gemini-3.5-flash-lite,gemini-3.8-flash\"` দিন।"
-        )
-    return "⚠️ কোনো মডেল থেকে উত্তর পাওয়া যায়নি:\n\n" + lines + "\n\n" + "\n".join(tips)
 
 
 def _discover_available_models(client) -> list[str]:
     """API Key-তে বর্তমানে সচল ও generateContent সমর্থিত Gemini Flash মডেলগুলো স্বয়ংক্রিয়ভাবে খুঁজে বের করে।
-    পূর্ণাঙ্গ Flash মডেলকে সর্বদা Flash-Lite-এর আগে অগ্রাধিকার দেয়।
+    omni/অডিও/ইমেজ মডেল বাদ দিয়ে পূর্ণাঙ্গ Flash মডেলকে সর্বদা Flash-Lite-এর আগে অগ্রাধিকার দেয়।
     """
     blocked_tokens = (
-        "tts", "image", "audio", "embedding", "embed", "aqa", "imagen", "veo",
+        "omni", "tts", "image", "audio", "embedding", "embed", "aqa", "imagen", "veo",
         "learnlm", "gemma", "robotics", "computer-use", "deep-research", "live", "native-audio",
     )
     preferred_order = [
-        "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash",
         "gemini-3-flash-preview",
+        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash-lite",
         "gemini-flash-lite-latest",
     ]
-    _override = get_secret("GEMINI_MODELS")
-    if _override:
-        return [x.strip() for x in _override.split(",") if x.strip()]
     found_names: list[str] = []
     try:
         for m in client.models.list():
@@ -352,9 +300,8 @@ def _discover_available_models(client) -> list[str]:
     except Exception:
         return list(FALLBACK_MODELS)
 
-    found_names = [n for n in found_names if not _mh_is_dead(n)]  # আগে 404 দেওয়া মডেল বাদ
     if not found_names:
-        return [m for m in FALLBACK_MODELS if not _mh_is_dead(m)] or list(FALLBACK_MODELS)
+        return list(FALLBACK_MODELS)
 
     ordered: list[str] = []
     for p in preferred_order:
@@ -372,9 +319,21 @@ def _discover_available_models(client) -> list[str]:
     for fn in found_names:
         if "pro" in fn.lower() and fn not in ordered:
             ordered.append(fn)
-    # স্থিতিশীল মডেল আগে; preview/exp/omni পরীক্ষামূলক মডেল সবার শেষে (এগুলো প্রায়ই 503/429 দেয়)
-    ordered.sort(key=lambda n: 1 if any(t in n.lower() for t in ("preview", "exp", "omni")) else 0)
-    return ordered[:6] if ordered else list(FALLBACK_MODELS)
+    return ordered[:8] if ordered else list(FALLBACK_MODELS)
+
+
+def _evict_404_model(bad_model: str) -> None:
+    """যে মডেল একবার 404 (NOT_FOUND) দেবে সেটিকে সেশন ক্যাশ থেকে স্থায়ীভাবে বাদ দেয়,
+    যাতে পরবর্তী অনুরোধে আর 404 ফলব্যাক না ঘটে।
+    """
+    if not bad_model:
+        return
+    cached = st.session_state.get("available_models")
+    if isinstance(cached, list) and bad_model in cached and len(cached) > 1:
+        updated = [m for m in cached if m != bad_model]
+        st.session_state["available_models"] = updated
+        if st.session_state.get("active_model_name") == bad_model:
+            st.session_state["active_model_name"] = updated[0]
 
 
 def _get_fallback_models(client=None) -> list[str]:
@@ -391,31 +350,28 @@ def _get_fallback_models(client=None) -> list[str]:
 
 
 def _generate_content_with_fallback(client, contents, config=None):
-    """প্রাথমিক মডেলে 503/429/404 ত্রুটি এলে স্বয়ংক্রিয়ভাবে সচল ব্যাকআপ মডেলে অনুরোধ সম্পন্ন করে।
-    ব্যর্থ মডেল মনে রাখে (404 → ১২ ঘণ্টা বাদ, 429/503 → সাময়িক বিরতি)।"""
+    """প্রাথমিক মডেলে 503/429/404 ত্রুটি এলে স্বয়ংক্রিয়ভাবে সচল ব্যাকআপ মডেলে অনুরোধ সম্পন্ন করে।"""
     last_err = None
-    all_models = _get_fallback_models(client)
-    models_to_try = [m for m in all_models if _mh_usable(m)] or [m for m in all_models if not _mh_is_dead(m)] or all_models
-    for m_name in models_to_try:
-        for attempt in range(1, 3):
+    models_to_try = list(_get_fallback_models(client))
+    for m_idx, m_name in enumerate(models_to_try):
+        for attempt in range(1, 4):
             try:
-                return client.models.generate_content(model=m_name, contents=contents, config=config)
+                return client.models.generate_content(
+                    model=m_name,
+                    contents=contents,
+                    config=config,
+                )
             except errors.ServerError as e:
                 last_err = e
-                if attempt < 2:
-                    time.sleep(1.5)
-                else:
-                    _mh_mark(m_name, "503")
+                if attempt < 3:
+                    time.sleep(2.5 * attempt)
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
-                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
-                    _mh_mark(m_name, "429", _retry_delay_from(err_s))
-                    break
                 if "404" in err_s or "NOT_FOUND" in err_s:
-                    _mh_mark(m_name, "404")
+                    _evict_404_model(m_name)
                     break
-                if any(tok in err_s for tok in ("400", "INVALID_ARGUMENT")):
+                if any(tok in err_s for tok in ("429", "RESOURCE_EXHAUSTED", "400", "INVALID_ARGUMENT")):
                     break  # পরের ব্যাকআপ মডেলে যাও
                 raise
     if last_err:
@@ -6392,33 +6348,6 @@ def fetch_studyroom_data(
     return "\n\n".join(lines)[:30000] + extra
 
 
-_QB_SCOPE_IGNORE = {"অধ্যায়", "প্রশ্ন", "প্রশ্নের", "সংক্রান্ত", "বিষয়", "অনুশীলনীর"}
-
-
-def _qb_label_keywords(text: str) -> set:
-    norm = unicodedata.normalize("NFC", text or "").lower()
-    toks = re.findall(r"[\u0980-\u09FF]{3,}|[a-z]{3,}", norm)
-    return {t for t in toks if t not in _QB_SCOPE_IGNORE}
-
-
-def _qb_tag_matches(tag: str, allowed: list) -> bool:
-    """প্রশ্নের 'source_topic' নির্বাচিত টপিক/উপ-টপিকের কোনো একটির সাথে মেলে কি না (নাম বা মূল শব্দ দিয়ে)।"""
-    tag_n = unicodedata.normalize("NFC", tag or "").strip().lower()
-    if not tag_n:
-        return False
-    tag_kw = _qb_label_keywords(tag)
-    for lab in allowed:
-        lab_n = unicodedata.normalize("NFC", lab or "").strip().lower()
-        if not lab_n:
-            continue
-        if tag_n == lab_n or tag_n in lab_n or lab_n in tag_n:
-            return True
-        if tag_kw & _qb_label_keywords(lab):
-            return True
-    return False
-
-
-
 def upload_to_studyroom(
     bank_name: str,
     questions_json: str,
@@ -6433,7 +6362,6 @@ def upload_to_studyroom(
     topic_name দিতে হবে 'বিষয় — অধ্যায়' পথসহ (যেমন 'অর্থনীতি ১ম পত্র — ২য় অধ্যায়'), অথবা
     fetch_studyroom_data(resource='topics') থেকে পাওয়া can_upload=true টপিকের topic_id।
     টপিক কখনো আন্দাজ করবে না। একবারে সর্বোচ্চ ২০০টি প্রশ্ন।
-    সাইডবারে সীমা (sr_scope) সক্রিয় থাকলে প্রতিটি প্রশ্নের JSON-এ 'source_topic' দিতে হবে (নির্বাচিত টপিক/উপ-টপিকের লেবেল); না মিললে আপলোড বাতিল হয়।
     """
     bank = (bank_name or "").strip()
     _scope = st.session_state.get("sr_scope")
@@ -6459,20 +6387,6 @@ def upload_to_studyroom(
         return f"questions_json সঠিক JSON নয়: {str(e)}"
     if len(raw) > 200:
         return "একবারে সর্বোচ্চ ২০০টি প্রশ্ন আপলোড করা যায়। ব্যাচে ভাগ করে আবার চালাও।"
-    _sc_allowed = [a for a in ((_scope or {}).get("allowed") or []) if a]
-    if _scope and _sc_allowed:
-        _bad_idx = [
-            str(i) for i, it in enumerate(raw, start=1)
-            if not (isinstance(it, dict) and _qb_tag_matches(str(it.get("source_topic") or ""), _sc_allowed))
-        ]
-        if _bad_idx:
-            log_tool("⛔ সীমা-যাচাই: নির্বাচিত টপিকের বাইরের/ট্যাগহীন প্রশ্ন আটকানো হয়েছে")
-            return (
-                f"⛔ সীমা-যাচাই: প্রশ্ন নং ({', '.join(_bad_idx[:10])})-এ 'source_topic' নেই অথবা তা নির্বাচিত টপিকের সাথে মেলেনি। "
-                "শুধু নিচের লেবেলের বিষয় থেকেই প্রশ্ন হবে এবং প্রতিটি প্রশ্নের 'source_topic'-এ একটি লেবেল অবিকল লিখতে হবে:\n"
-                + "\n".join(f"- {a}" for a in _sc_allowed)
-                + "\nবাইরের বিষয়ের প্রশ্ন বাদ দিয়ে সঠিক ট্যাগসহ আবার `upload_to_studyroom` চালাও। কিছু আপলোড হয়নি।"
-            )
 
     bn_to_en = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
     payload_qs, problems, figure_qs = [], [], []
@@ -6573,9 +6487,9 @@ agent_instruction = """
   ৪) **বোর্ড ও পিডিএফ স্ট্যান্ডার্ড প্রশ্নপত্র ব্লুপ্রিন্ট (৩০ প্রশ্নের জন্য বাধ্যতামূলক):**
      - **দক্ষতার সুষম বণ্টন:** সব প্রশ্ন শুধু জ্ঞানমূলক বা একই তথ্যের পুনরাবৃত্তি হবে না। অবশ্যই জ্ঞানমূলক ~৪০% (১২টি), অনুধাবনমূলক ~৩০% (৯টি), প্রয়োগমূলক ~২০% (৬টি) এবং উচ্চতর দক্ষতা ~১০% (৩টি) বজায় রাখবে।
      - **বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii):** ৩০ বা ২৫ প্রশ্নের সেটে **ঠিক ৪ থেকে ৫টি** বহুপদী প্রশ্ন রাখবে (যেমন ১, ১৩, ২০, ২৫, ২৮ নং)। প্রতিটি বহুপদী প্রশ্নে অবশ্যই `"roman_statements": ["i. ...", "ii. ...", "iii. ..."]` এবং `"options": {"ক": "i ও ii", "খ": "ii ও iii", "গ": "i ও iii", "ঘ": "i, ii ও iii"}` দেবে। বিবৃতিগুলো কখনোই `question_text`-এ `\n` দিয়ে লিখবে না।
-  ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
-     - প্রশ্ন সংখ্যা ৩০ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
-     - প্রশ্ন সংখ্যা ৩০-এর বেশি (যেমন ৫০, ১০০, ১৫০টি) হলে আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে ২৫–৩০টি করে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+  ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ২৫, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
+     - প্রশ্ন সংখ্যা ১৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ১৫-এর বেশি (যেমন ২৫, ৩০, ৫০, ১০০টি) হলে সার্ভার টাইমআউট (503) ও আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে **১৫টি করে প্রশ্ন** তৈরি করবে (যেমন ২৫টি হলে প্রথম ব্যাচে ১৫টি ও দ্বিতীয় ব্যাচে ১০টি): প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) **অভিন্ন তথ্যভিত্তিক উদ্দীপক ও সংযুক্ত চিত্রের নিয়ম:**
      - ৩০ প্রশ্নের সেটে **৪ থেকে ৫টি আলাদা উদ্দীপক** থাকবে, যেগুলো থেকে মোট ৮–১০টি প্রশ্ন হবে (যেমন: "উদ্দীপকটি পড়ে ১ ও ২ নং প্রশ্নের উত্তর দাও:", "উদ্দীপকটি পড়ে ৯ ও ১০ নং প্রশ্নের উত্তর দাও:")। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে এবং ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে।
      - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে কমপক্ষে ১টি চিত্রভিত্তিক উদ্দীপক (যেমন ২৭ ও ২৮ নং প্রশ্নের জন্য `"stimulus_title": "চিত্রটি লক্ষ্য করে ২৭ ও ২৮ নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`) রাখবে, যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
@@ -6607,7 +6521,6 @@ agent_instruction = """
 - StudyRoom প্রশ্নব্যাংক (অত্যন্ত গুরুত্বপূর্ণ):
   ১) ব্যবহারকারী StudyRoom/প্রশ্নব্যাংকের কোনো ব্যাংক, অধ্যায় বা টপিকের প্রশ্ন দেখতে চাইলে 'fetch_studyroom_data' চালাবে। টপিক জানা না থাকলে আগে resource='topics' দিয়ে সঠিক topic_id বা path খুঁজবে।
   ২) নতুন প্রশ্ন আপলোড করতে হলে 'upload_to_studyroom' চালাবে। topic_name অবশ্যই 'বিষয় — অধ্যায়' পথসহ হবে অথবা can_upload=true টপিকের topic_id দেবে; টপিক নিজে আন্দাজ বা তৈরি করবে না। ব্যবহারকারীর বলা অধ্যায়/টপিকের বাইরের প্রশ্ন বানাবে না।
-  ২ক) সাইডবারে টপিক-সীমা সক্রিয় থাকলে আপলোডের প্রতিটি প্রশ্নের JSON-এ 'source_topic' দেবে (সীমার টপিক/উপ-টপিকের লেবেল অবিকল)। সীমার বাইরের কোনো বিষয়ের প্রশ্ন রাখবে না; টুল তা আটকে দেবে।
   ৩) আপলোডের পর স্পষ্ট জানাবে যে প্রশ্নগুলো অ্যাডমিন অনুমোদনের আগে লাইভ হবে না; ডুপ্লিকেট বাদ পড়লে বা চিত্র বাদ গেলে সেটিও জানাবে। টুল সফল না হলে আপলোড হয়েছে বলে দাবি করবে না।
 """
 
@@ -6697,87 +6610,62 @@ def _build_preserved_context_banner() -> str:
 
 
 def _send_chat_with_fallback(payload):
-    """বর্তমান মডেলে 503/429/404 ত্রুটি এলে হিস্ট্রি ও পঠিত অধ্যায়ের টেক্সট সুরক্ষিত রেখে সচল ব্যাকআপ মডেলে সুইচ করে।
-    404 মডেল ১২ ঘণ্টা বাদ থাকে; 429/503 মডেল সাময়িক বিরতিতে থাকে; সব ব্যস্ত হলে অল্প অপেক্ষা করে একবার আবার চেষ্টা হয়।"""
+    """বর্তমান মডেলে 503/429/404 ত্রুটি এলে হিস্ট্রি ও পঠিত অধ্যায়ের টেক্সট সুরক্ষিত রেখে সচল ব্যাকআপ মডেলে সুইচ করে।"""
     avail_models = _get_fallback_models(st.session_state.get("client"))
-    built_for = st.session_state.get("_chat_model_name") or st.session_state.get("active_model_name")
     cur_model = st.session_state.get("active_model_name")
     if not cur_model or cur_model not in avail_models:
         cur_model = avail_models[0]
         st.session_state["active_model_name"] = cur_model
     ordered_models = [cur_model] + [m for m in avail_models if m != cur_model]
-    pool = [m for m in ordered_models if _mh_usable(m)] or [m for m in ordered_models if not _mh_is_dead(m)] or ordered_models
     last_err = None
-    kinds: dict = {}
-    waits: list = []
-    waits_429: list = []
 
-    for round_no in range(2):
-        for m_name in pool:
-            send_payload = payload
-            if last_err is not None and m_name != built_for:
-                # ভিন্ন মডেলে সুইচ করলে thought_signature ত্রুটি এড়িয়ে টেক্সট-হিস্ট্রি ও পঠিত অধ্যায় সুরক্ষিত রাখা
-                try:
-                    st.session_state.chat = _create_agent_chat(m_name, history=None)
-                    st.session_state["active_model_name"] = m_name
-                    st.session_state["_chat_model_name"] = m_name
-                    built_for = m_name
-                    _lab = {"404": "মডেল পাওয়া যায়নি (404)", "429": "কোটা/রেট লিমিট (429)", "503": "সার্ভার ব্যস্ত (503)"}
-                    _prev_kind = list(kinds.values())[-1] if kinds else "503"
-                    log_tool(f"🔄 অটো-ফলব্যাক ({_lab.get(_prev_kind, _prev_kind)}): `{m_name}` মডেলে সুইচ করা হয়েছে")
-                    ctx_banner = _build_preserved_context_banner()
-                    if ctx_banner:
-                        if isinstance(payload, list):
-                            send_payload = [ctx_banner + "\n\n=== বর্তমান অনুরোধ ==="] + list(payload)
-                        else:
-                            send_payload = f"{ctx_banner}\n\n=== বর্তমান অনুরোধ ===\n{payload}"
-                except Exception as ce:
-                    last_err = ce
-                    continue
-
-            for attempt in range(1, 3):
-                try:
-                    return st.session_state.chat.send_message(send_payload)
-                except errors.ServerError as e:
-                    last_err = e
-                    if attempt < 2:
-                        time.sleep(1.5)
+    for m_idx, m_name in enumerate(ordered_models):
+        send_payload = payload
+        if m_idx > 0:
+            # ভিন্ন মডেলে সুইচ করলে thought_signature ত্রুটি এড়িয়ে টেক্সট-হিস্ট্রি ও পঠিত অধ্যায় সুরক্ষিত রাখা
+            try:
+                st.session_state.chat = _create_agent_chat(m_name, history=None)
+                st.session_state["active_model_name"] = m_name
+                _err_tag = "সার্ভার ব্যস্ত (503)"
+                if last_err is not None:
+                    _es = str(last_err)
+                    if "429" in _es or "RESOURCE_EXHAUSTED" in _es:
+                        _err_tag = "কোটা/রেট লিমিট (429)"
+                    elif "404" in _es or "NOT_FOUND" in _es:
+                        _err_tag = "মডেল পাওয়া যায়নি (404)"
+                    elif "503" in _es or "UNAVAILABLE" in _es:
+                        _err_tag = "সার্ভার ব্যস্ত (503)"
                     else:
-                        kinds[m_name] = "503"
-                        waits.append(6.0)
-                        _mh_mark(m_name, "503")
-                except errors.ClientError as e:
-                    last_err = e
-                    err_s = str(e)
-                    if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
-                        d = _retry_delay_from(err_s)
-                        kinds[m_name] = "429"
-                        waits.append(d if d else 60.0)
-                        waits_429.append(d if d else 60.0)
-                        _mh_mark(m_name, "429", d)
-                        break
-                    if "404" in err_s or "NOT_FOUND" in err_s:
-                        kinds[m_name] = "404"
-                        _mh_mark(m_name, "404")
-                        break
-                    raise
+                        _err_tag = _es[:60]
+                log_tool(f"🔄 অটো-ফলব্যাক ({_err_tag}): `{m_name}` মডেলে সুইচ করা হয়েছে")
+                ctx_banner = _build_preserved_context_banner()
+                if ctx_banner:
+                    if isinstance(payload, list):
+                        send_payload = [ctx_banner + "\n\n=== বর্তমান অনুরোধ ==="] + list(payload)
+                    else:
+                        send_payload = f"{ctx_banner}\n\n=== বর্তমান অনুরোধ ===\n{payload}"
+            except Exception as ce:
+                last_err = ce
+                continue
 
-        # সব মডেল ব্যর্থ: কেবল সাময়িক (429/503) হলে ও অপেক্ষা ছোট হলে একবার আবার চেষ্টা
-        transient = [k for k in kinds.values() if k in ("429", "503")]
-        if round_no == 0 and transient and waits and min(waits) <= 25:
-            wait_s = min(max(min(waits), 4.0), 25.0)
-            log_tool(f"⏳ সব মডেল ব্যস্ত/সীমিত; {int(wait_s)} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করা হচ্ছে")
-            time.sleep(wait_s)
-            _p2 = [m for m in ordered_models if not _mh_is_dead(m) and kinds.get(m) != "429"]
-            pool = _p2 or [m for m in ordered_models if not _mh_is_dead(m)] or pool
-            continue
-        break
+        for attempt in range(1, 4):
+            try:
+                return st.session_state.chat.send_message(send_payload)
+            except errors.ServerError as e:
+                last_err = e
+                if attempt < 3:
+                    time.sleep(2.5 * attempt)
+            except errors.ClientError as e:
+                last_err = e
+                err_s = str(e)
+                if "404" in err_s or "NOT_FOUND" in err_s:
+                    _evict_404_model(m_name)
+                    break
+                if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
+                    break  # পরের ব্যাকআপ মডেলে যাও
+                raise
 
     if last_err:
-        try:
-            last_err._model_summary = {"kinds": kinds, "wait": (min(waits_429) if waits_429 else None)}
-        except Exception:
-            pass
         raise last_err
     raise RuntimeError("All models failed.")
 
@@ -7022,18 +6910,15 @@ def run_agent_turn(payload, display_user_text: str):
                 response = _send_chat_with_fallback(final_payload)
                 reply = response.text or ""
                 send_succeeded = True
-            except errors.ServerError as _se:
-                reply = _explain_model_failures(_se) or (
+            except errors.ServerError:
+                reply = (
                     "⚠️ সবগুলো সার্ভার (প্রাথমিক ও ব্যাকআপ) সাময়িকভাবে ব্যস্ত আছে (503)। "
                     "কয়েক সেকেন্ড পর বা **'🔄 নতুন সেশন শুরু করুন'** চেপে আবার চেষ্টা করুন।"
                 )
             except errors.ClientError as e:
                 err_str = str(e)
                 avail_str = ", ".join(_get_fallback_models(st.session_state.get("client")))
-                _expl_ce = _explain_model_failures(e)
-                if _expl_ce:
-                    reply = _expl_ce
-                elif "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                     reply = (
                         "⚠️ API কোটা বা রিকোয়েস্ট সীমা (429 / RESOURCE_EXHAUSTED) সাময়িকভাবে পূর্ণ হয়েছে। "
                         "একটু অপেক্ষা করে বা সাইডবারের **'🔄 নতুন সেশন শুরু করুন'** চাপুন।\n\n"
@@ -7400,55 +7285,45 @@ def _sr_get_topics(bank_title: str, refresh: bool = False) -> tuple[list[dict], 
 def _sr_build_multi_paper(multi: list, total: int, header: dict) -> tuple[str, str]:
     """AI মডেল ছাড়াই ব্যাংকের প্রশ্ন দিয়ে সমান ভাগে প্রশ্নপত্র বানায়। (ফাইলের নাম, বার্তা) ফেরত দেয়।"""
     pools, seen = [], set()
-    _calls = 0  # API রেট-লিমিট (৬০/মিনিট) এড়াতে মোট কল সীমিত
     for m in multi:
         pool = []
         for tid in m["ids"]:
-            for _pg in range(1, 4):  # প্রতি টপিকে সর্বোচ্চ ১৫০টি প্রশ্ন (৫০ × ৩ পৃষ্ঠা) থেকে বাছাই
-                if _calls >= 45:
-                    break
-                data, err = _sr_call("GET", "fetch", params={"resource": "questions", "bank_name": m["bank"], "topic_id": int(tid), "limit": 50, "page": _pg})
-                _calls += 1
-                if err:
-                    if pool or _pg > 1:
-                        break  # যা পাওয়া গেছে তা দিয়েই চলুক
-                    return "", err
-                if not isinstance(data, dict) or data.get("status") != "success":
-                    return "", "StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে।"
-                _rows = data.get("data") or []
-                for q in _rows:
-                    item = {
-                        "question_text": _sr_plain(q.get("question_text")),
-                        "stimulus_text": _sr_plain(q.get("stimulus")),
-                        "options": {k: _sr_plain(q.get("option_" + e)) for k, e in zip("কখগঘ", "abcd")},
-                        "correct_option": str(q.get("correct_option") or "").strip(),
-                        "explanation": _sr_plain(q.get("explanation")),
-                    }
-                    # ইনলাইন বহুপদী বিবৃতি (i. ... ii. ... iii. ...) থাকলে স্বয়ংক্রিয়ভাবে roman_statements-এ আলাদা করা
-                    qt_raw = item["question_text"]
-                    if not item.get("roman_statements") and re.search(r"(?:^|\s)i\.\s+.+?\s+ii\.\s+", qt_raw, re.DOTALL):
-                        m_inline = re.split(r"(?=\b(?:i|ii|iii)\.\s+)", qt_raw)
-                        if len(m_inline) >= 4:
-                            item["question_text"] = m_inline[0].strip()
-                            item["roman_statements"] = [p.strip() for p in m_inline[1:4] if p.strip()]
-                            if len(m_inline) > 4:
-                                tail_p = m_inline[4].strip()
-                                if "নিচের কোনটি" in tail_p:
-                                    item["roman_prompt"] = tail_p
-                    n = _normalize_question_dict(item, 1)
-                    text, opts = n["question_text"], [str(x) for x in n["options"]]
-                    keys = {re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", x)).lower() for x in opts}
-                    sig = re.sub(r"\s+", "", item["question_text"]).lower()
-                    # কেবল অসম্পূর্ণ বা ছবিহীন ত্রুটিপূর্ণ প্রশ্ন বাদ (সঠিক বহুপদী ও উদ্দীপক প্রশ্ন সংরক্ষিত থাকবে)
-                    if (not text or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
-                            or "[ছবি]" in json.dumps(item, ensure_ascii=False)
-                            or ("উদ্দীপক" in text and not n["stimulus_text"])
-                            or not re.search(r"[\u0980-\u09FF]", text)):
-                        continue
-                    seen.add(sig)
-                    pool.append(item)
-                if len(_rows) < 50:
-                    break
+            data, err = _sr_call("GET", "fetch", params={"resource": "questions", "bank_name": m["bank"], "topic_id": int(tid), "limit": 50, "page": 1})
+            if err:
+                return "", err
+            if not isinstance(data, dict) or data.get("status") != "success":
+                return "", "StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে।"
+            for q in data.get("data") or []:
+                item = {
+                    "question_text": _sr_plain(q.get("question_text")),
+                    "stimulus_text": _sr_plain(q.get("stimulus")),
+                    "options": {k: _sr_plain(q.get("option_" + e)) for k, e in zip("কখগঘ", "abcd")},
+                    "correct_option": str(q.get("correct_option") or "").strip(),
+                    "explanation": _sr_plain(q.get("explanation")),
+                }
+                # ইনলাইন বহুপদী বিবৃতি (i. ... ii. ... iii. ...) থাকলে স্বয়ংক্রিয়ভাবে roman_statements-এ আলাদা করা
+                qt_raw = item["question_text"]
+                if not item.get("roman_statements") and re.search(r"(?:^|\s)i\.\s+.+?\s+ii\.\s+", qt_raw, re.DOTALL):
+                    m_inline = re.split(r"(?=\b(?:i|ii|iii)\.\s+)", qt_raw)
+                    if len(m_inline) >= 4:
+                        item["question_text"] = m_inline[0].strip()
+                        item["roman_statements"] = [p.strip() for p in m_inline[1:4] if p.strip()]
+                        if len(m_inline) > 4:
+                            tail_p = m_inline[4].strip()
+                            if "নিচের কোনটি" in tail_p:
+                                item["roman_prompt"] = tail_p
+                n = _normalize_question_dict(item, 1)
+                text, opts = n["question_text"], [str(x) for x in n["options"]]
+                keys = {re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", x)).lower() for x in opts}
+                sig = re.sub(r"\s+", "", item["question_text"]).lower()
+                # কেবল অসম্পূর্ণ বা ছবিহীন ত্রুটিপূর্ণ প্রশ্ন বাদ (সঠিক বহুপদী ও উদ্দীপক প্রশ্ন সংরক্ষিত থাকবে)
+                if (not text or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
+                        or "[ছবি]" in json.dumps(item, ensure_ascii=False)
+                        or ("উদ্দীপক" in text and not n["stimulus_text"])
+                        or not re.search(r"[\u0980-\u09FF]", text)):
+                    continue
+                seen.add(sig)
+                pool.append(item)
         random.shuffle(pool)
         pools.append(pool)
 
@@ -7692,10 +7567,10 @@ with st.sidebar:
             )
 
             batch_clause = (
-                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (৩০-এর বেশি), তাই আউটপুট কেটে যাওয়া রোধ করতে "
-                f"২৫–৩০টি করে ব্যাচে প্রশ্ন তৈরি করবে: প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
+                f" যেহেতু মোট প্রশ্ন সংখ্যা {q_total_int}টি (১৫-এর বেশি), তাই সার্ভার টাইমআউট (503) এড়াতে "
+                f"প্রতি ব্যাচে ১৫টি করে প্রশ্ন তৈরি করবে (যেমন ২৫টি হলে ১৫ + ১০টি): প্রথম ব্যাচে append_mode=False এবং পরবর্তী ব্যাচগুলোতে "
                 f"একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না পুরো {q_total_int}টি প্রশ্ন সম্পন্ন হয়।"
-                if q_total_int > 30
+                if q_total_int > 15
                 else " একবারেই সবগুলো প্রশ্ন append_mode=False দিয়ে তৈরি করবে।"
             )
 
@@ -7874,20 +7749,12 @@ with st.sidebar:
                                 f"fetch_studyroom_data(resource='questions', topic_id=<id>, limit=50) "
                                 f"— topic_id: {_ids_txt} (প্রতিটির জন্য আলাদা কল; ৫০-এর বেশি হলে page=2, ৩...)"
                             )
-                            _sub_titles = list(dict.fromkeys(
-                                _p[len(_prefix)] for _p, _t in _matched if len(_p) > len(_prefix)
-                            ))[:40]
-                            _allowed = [_prefix[-1]] + _sub_titles
-                            if len(_prefix) >= 2 and "প্রশ্ন" in _prefix[-1]:
-                                _allowed.append(_prefix[-2])  # 'বহুনির্বাচনী প্রশ্ন'-এর মতো সাধারণ নাম হলে অধ্যায়ের নামও গ্রহণযোগ্য
-                            _allowed = list(dict.fromkeys(_allowed))
                             _scope = {
                                 "bank": sr_bank,
                                 "path": _path_str,
                                 "topic_id": _node.get("id") if (_node and _can_up) else None,
                                 "topic_ids": _ids[:60],
                                 "can_upload": _can_up,
-                                "allowed": _allowed,
                             }
                             q_n = int(sr_n)
                             q_bn = to_bn_num(q_n)
@@ -7902,32 +7769,7 @@ with st.sidebar:
                                 )
                                 st.rerun()
 
-                            if len(_multi) < 2:
-                                if st.button("✨ প্রশ্ন তৈরি করুন (সরাসরি ব্যাংক থেকে)", type="primary", use_container_width=True, key="sr_btn_paper_direct", help="AI ছাড়াই ব্যাংকের আসল প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে; কোটা বা সার্ভার-ব্যস্ততার সমস্যা হয় না"):
-                                    _sr_set_scope(_scope)
-                                    with st.spinner("ব্যাংক থেকে প্রশ্নপত্র তৈরি হচ্ছে..."):
-                                        st.session_state["sr_direct_result"] = _sr_build_multi_paper(
-                                            [{"bank": sr_bank, "path": _path_str, "ids": _cur_ids}], q_n, {
-                                                "school_name": _sr_school.strip() or "StudyRoom",
-                                                "subject_name": _sr_subj.strip() or _prefix[0],
-                                                "subject_code": _sr_code.strip() or "১১০",
-                                                "duration": _sr_dur.strip() or q_bn + " মিনিট",
-                                                "columns": int(_sr_cols),
-                                            })
-                                    st.session_state["sr_direct_for"] = _path_str
-                                _res1 = st.session_state.get("sr_direct_result")
-                                if _res1 and st.session_state.get("sr_direct_for") == _path_str:
-                                    _f1, _m1 = _res1
-                                    if _f1 and os.path.exists(_f1):
-                                        st.success(_m1)
-                                        with open(_f1, "rb") as _fh1:
-                                            st.download_button("📥 প্রশ্নপত্র ডাউনলোড করুন", data=_fh1.read(), file_name=_f1,
-                                                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                               use_container_width=True, key="sr_direct_dl_single")
-                                    elif _m1:
-                                        st.error(_m1)
-
-                            if len(_multi) < 2 and st.button("🤖 AI দিয়ে সাজিয়ে প্রশ্নপত্র (বিকল্প)", use_container_width=True, key="sr_btn_paper_ai", help="মডেলের মাধ্যমে ব্যাংকের প্রশ্ন সাজানো হবে (কোটা/সার্ভার ব্যস্ত থাকলে ব্যর্থ হতে পারে)"):
+                            if len(_multi) < 2 and st.button("✨ প্রশ্ন তৈরি করুন", type="primary", use_container_width=True, key="sr_btn_paper", help="এই অধ্যায়ের ব্যাংক-প্রশ্ন থেকে Word প্রশ্নপত্র তৈরি হবে"):
                                 _sr_set_scope(_scope)
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"শুধুমাত্র StudyRoom প্রশ্নব্যাংক থেকে কাজ করো। ব্যাংক: '{sr_bank}', টপিক: '{_path_str}'। "
@@ -7980,7 +7822,6 @@ with st.sidebar:
                                 st.session_state["pending_sidebar_prompt"] = (
                                     f"StudyRoom ব্যাংক '{sr_bank}'-এর টপিক '{_path_str}' (topic_id={_node.get('id')})-এর জন্য {_book_note} "
                                     f"{q_n}টি নতুন বহুনির্বাচনি প্রশ্ন তৈরি করো। অন্য কোনো অধ্যায়/টপিকের বিষয় আনবে না। "
-                                    f"প্রতিটি প্রশ্নের JSON-এ `source_topic` ফিল্ডে নিচের লেবেলগুলোর একটি অবিকল লিখবে (না লিখলে বা না মিললে আপলোড বাতিল হবে): {' | '.join(_allowed)}। "
                                     f"প্রথমে fetch_studyroom_data(resource='questions', topic_id={_node.get('id')}) দিয়ে বিদ্যমান প্রশ্ন দেখে নাও যেন ডুপ্লিকেট না হয়। "
                                     f"তারপর `upload_to_studyroom`(bank_name='{sr_bank}', topic_id={_node.get('id')}, questions_json=...) চালাও "
                                     "(create_test_paper=false)। শেষে জানাও কয়টি যুক্ত হলো, কয়টি ডুপ্লিকেট বাদ গেল এবং অ্যাডমিন অনুমোদনের পর লাইভ হবে।",
