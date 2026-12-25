@@ -4156,6 +4156,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
     answer_records = []
     prev_stim_sig = ""
     stim_seq_no = 0
+    shared_fig_target_idx = -1
 
     for idx, q in enumerate(q_list, start=1):
         q_no = to_bn_num(idx)
@@ -4225,7 +4226,34 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                         stim_title = f"উদ্দীপকটি পড়ে {to_bn_num(idx)} নং প্রশ্নের উত্তর দাও:"
             # উদ্দীপক শিরোনামের প্রশ্ন নম্বর (যেমন '২৪ ও ২৫ নং') প্রকৃত ক্রমিক নম্বরের (idx ও idx+1) সাথে মেলানো
             if re.search(r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং", stim_title):
+                can_span_next = False
                 if idx + 1 <= len(q_list):
+                    nxt_q_chk = q_list[idx]
+                    nxt_own = bool(
+                        (nxt_q_chk.get("stimulus_title") or "").strip()
+                        or (nxt_q_chk.get("stimulus_text") or "").strip()
+                        or nxt_q_chk.get("stimulus_table")
+                        or (nxt_q_chk.get("diagram_type") or "").strip()
+                        or (nxt_q_chk.get("stimulus_diagram_code") or "").strip()
+                        or nxt_q_chk.get("book_figure")
+                        or nxt_q_chk.get("book_figure_path")
+                    )
+                    if not nxt_own:
+                        if stim_text or stim_table:
+                            can_span_next = True
+                        else:
+                            # কেবল চিত্রভিত্তিক শিরোনাম হলে পরের প্রশ্নটি আসলেই চিত্র-সংশ্লিষ্ট কি না যাচাই করা
+                            nxt_qt_s = str(nxt_q_chk.get("question_text") or "")
+                            fig_ref_kws = (
+                                "চিত্র", "উদ্দীপক", "উক্ত", "উপরের", "রেখা", "বিন্দু", "অংশ",
+                                "কোণ", "তল", "লেন্স", "দর্পণ", "বর্তনী", "তরঙ্গ", "প্রতিবিম্ব",
+                                "বিবর্ধন", "ভারসাম্য", "PPC", "DD'", "SS'", "TU", "MU", "A1", "A2",
+                                "F1", "F2", "ব্লক", "পিস্টন",
+                            )
+                            has_sym_tok = bool(re.search(r"(?<![a-zA-Z])[A-Z][1-9']?(?![a-zA-Z])", nxt_qt_s))
+                            if any(rk in nxt_qt_s for rk in fig_ref_kws) or has_sym_tok:
+                                can_span_next = True
+                if can_span_next:
                     stim_title = re.sub(
                         r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং",
                         f"{to_bn_num(idx)} ও {to_bn_num(idx + 1)} নং",
@@ -4334,6 +4362,8 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         if not has_diag and stim_diag_code:
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
+            if stim_title and re.search(rf"{re.escape(to_bn_num(idx))}\s*ও\s*{re.escape(to_bn_num(idx + 1))}\s*নং", stim_title):
+                shared_fig_target_idx = idx + 1
             if defer_fig_only_title and stim_title:
                 pst = doc.add_paragraph()
                 pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
@@ -4346,9 +4376,10 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
-        elif defer_fig_only_title:
-            # চিত্র রেন্ডার না হলে প্রশ্নের শুরু থেকে 'চিত্রে ' শব্দটিও পরিষ্কার করা যাতে চিত্রহীন রেফারেন্স না থাকে
-            q_text = re.sub(r"^(?:উপরের\s+)?চিত্রে\s+", "", q_text).strip()
+        else:
+            # এই প্রশ্নে কোনো চিত্র রেন্ডার না হলে এবং আগের প্রশ্নের যৌথ চিত্রও না থাকলে শুরু থেকে 'চিত্রে ' শব্দটি সরানো
+            if idx != shared_fig_target_idx:
+                q_text = re.sub(r"^(?:উপরের\s+)?চিত্রে\s+", "", q_text).strip()
 
         # যদি ঠিক আগের প্রশ্নে চিত্র থাকে (এবং কোনো পাঠ্য উদ্দীপক না থাকে), তবে 'উদ্দীপকের আলোকে,' -> 'উপরের চিত্রের আলোকে,' করা
         if idx >= 2 and q_text.startswith("উদ্দীপকের আলোকে"):
