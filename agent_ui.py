@@ -1316,10 +1316,17 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\bm\s*/\s*s\s*[²2](?![0-9০-৯a-zA-Z])", "m/s²", t)
     t = re.sub(r"\b(cm|m)2(?![0-9০-৯a-zA-Z])", r"\1²", t)
     t = re.sub(r"\b(cm|m)3(?![0-9০-৯a-zA-Z])", r"\1³", t)
-    # স্নেলের সূত্র ও sin i / sin r সংশোধন
+    # স্নেলের সূত্র, অর্থনীতির পরিভাষা ও বাক্য-মধ্যবর্তী বাদ পড়া দাঁড়ি ('।') সংশোধন
     t = re.sub(r"সেলের\s+সূত্র", "স্নেলের সূত্র", t)
+    t = t.replace("অঅর্জনযোগ্য", "অর্জনাতীত")
     if "$" not in t:
         t = re.sub(r"\bsin\s*i\s*/?\s*sin\s*r\b", r"$\\frac{\\sin i}{\\sin r}$", t)
+    # বাংলায় দুটি বাক্যের মাঝে দাঁড়ি ('।') বাদ পড়লে স্বয়ংক্রিয়ভাবে দাঁড়ি বসানো
+    t = re.sub(
+        r"([\u0980-\u09FF]{2,})\s+(তিনি\s+|জনাব\s+|উদ্দীপকের\s+|কলমটির\s+|বস্তুটির\s+|এটি\s+(?:কোন|অর্থনীতির)|উক্ত\s+)",
+        r"\1। \2",
+        t,
+    )
     # সমীকরণে ছোট হাতের চলকের পর বাদ পড়া বর্গ চিহ্ন (যেমন v=f2λ -> v=f²λ, E=mc2 -> E=mc²) ঠিক করা
     t = re.sub(r"(?<![A-Za-z0-9])([fvuatsrxycm])2([a-zA-Zλπθ])", r"\1²\2", t)
     t = re.sub(r"([=+\-*/\(]\s*[fvuatsrxycm])2(?![0-9a-zA-Z])", r"\1²", t)
@@ -3883,6 +3890,47 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
 
     stim_title = _fix_bangla_glitches(str(q.get("stimulus_title") or q.get("context_title") or "").strip())
     stim_text = _fix_bangla_glitches(str(q.get("stimulus_text") or q.get("stimulus") or q.get("passage") or q.get("context") or "").strip())
+
+    # প্রশ্নের ভেতরে ঢুকে পড়া "(চিত্র: ...)" বা "(Figure: ...)" বর্ণনা সরানো
+    q_text = re.sub(r"\(\s*(?:চিত্র|Figure|Fig\.?)\s*[:：][^\)]+\)\s*", "", q_text, flags=re.IGNORECASE).strip()
+    stim_text = re.sub(r"\(\s*(?:চিত্র|Figure|Fig\.?)\s*[:：][^\)]+\)\s*", "", stim_text, flags=re.IGNORECASE).strip()
+
+    # মূল প্রশ্নের শুরুতে "উদ্দীপক ৩: চিত্রটি লক্ষ্য করে ১৩ ও ১৪ নং প্রশ্নের উত্তর দাও:" ঢুকে থাকলে আলাদা করা
+    m_hdr_in_q = re.match(
+        r"^(?:উদ্দীপক\s*[০-৯0-9]*\s*[:：\-–]?\s*)?((?:নিচের\s+)?(?:চিত্রটি|উদ্দীপকটি)\s*(?:লক্ষ্য\s*করে|লক্ষ\s*করে|পড়ে|পড়ে)\s*[০-৯0-9\sওথেকে\-–]+নং\s*প্রশ্নের\s*উত্তর\s*দাও\s*[:：]?)\s*(.+)$",
+        q_text,
+        re.DOTALL,
+    )
+    if m_hdr_in_q:
+        if not stim_title:
+            stim_title = m_hdr_in_q.group(1).strip()
+        q_text = m_hdr_in_q.group(2).strip()
+
+    # মূল প্রশ্নের শুরুতেই "উদ্দীপক ১: <ঘটনা> <মূল প্রশ্ন>" একসাথে ঢুকে থাকলে আলাদা ব্লকে নেওয়া
+    m_inline_stim = re.match(r"^(উদ্দীপক(?:\s*[০-৯0-9]+)?)\s*(?:[:：]|[\-–](?!এর))\s*(.+)$", q_text, re.DOTALL)
+    if m_inline_stim and not stim_text:
+        full_body = m_inline_stim.group(2).strip()
+        split_pats = [
+            r"(?=(?:উদ্দীপকের|উক্ত)\s+(?:ঘটনাটি|অর্থনীতিটি|সমস্যাটি|আলোকে|তথ্য))",
+            r"(?=(?:জনাব\s+[\u0980-\u09FF]+\s+সমস্যাটি|কলমটির\s+|বস্তুটির\s+|লেন্সটির\s+|দর্পণটির\s+))",
+            r"(?=এটি\s+(?:কোন|অর্থনীতির\s+কোন))",
+            r"(?<=[।\.\?!])\s+(?=[^।\.\?!]+\?\s*$)",
+        ]
+        did_split = False
+        for sp_pat in split_pats:
+            parts_sp = re.split(sp_pat, full_body, maxsplit=1)
+            if len(parts_sp) == 2 and len(parts_sp[0].strip()) >= 15 and len(parts_sp[1].strip()) >= 12:
+                if not stim_title:
+                    stim_title = f"{m_inline_stim.group(1).strip()}:"
+                stim_text = parts_sp[0].strip()
+                q_text = parts_sp[1].strip()
+                did_split = True
+                break
+        if not did_split:
+            q_text = full_body
+
+    # "উদ্দীপক ৫-এর আলোকে," বা "উদ্দীপক ৬-এর আলোকে," জাতীয় নম্বর বিভ্রাট পরিষ্কার করা
+    q_text = re.sub(r"^উদ্দীপক\s*[০-৯0-9]+\s*-?এর\s+আলোকে\s*[,،:]?\s*", "উদ্দীপকের আলোকে, ", q_text)
     stim_table = q.get("stimulus_table") or q.get("table")
     stim_diag_code = str(q.get("stimulus_diagram_code") or q.get("diagram_code") or q.get("figure_code") or q.get("plot_code") or q.get("matplotlib_code") or "").strip()
     diagram_type = str(q.get("diagram_type") or q.get("figure_type") or q.get("preset_diagram") or "").strip().lower()
@@ -4276,6 +4324,17 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
 
+        # যদি ঠিক আগের প্রশ্নে চিত্র থাকে (এবং কোনো পাঠ্য উদ্দীপক না থাকে), তবে 'উদ্দীপকের আলোকে,' -> 'উপরের চিত্রের আলোকে,' করা
+        if idx >= 2 and q_text.startswith("উদ্দীপকের আলোকে"):
+            prev_q = q_list[idx - 2]
+            prev_had_fig = bool(
+                prev_q.get("diagram_type") or prev_q.get("stimulus_diagram_code")
+                or prev_q.get("book_figure") or prev_q.get("book_figure_path")
+            )
+            prev_had_text = bool((prev_q.get("stimulus_text") or "").strip() or prev_q.get("stimulus_table"))
+            if prev_had_fig and not prev_had_text:
+                q_text = re.sub(r"^উদ্দীপকের\s+আলোকে", "উপরের চিত্রের আলোকে", q_text)
+
         pq = doc.add_paragraph()
         pq.paragraph_format.space_before = Pt(3 if num_cols == 1 else 2)
         pq.paragraph_format.keep_with_next = True
@@ -4503,7 +4562,7 @@ def _auto_attach_relevant_presets(
     for q in questions_batch:
         if cur_diag_cnt >= max_target:
             break
-        if q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("stimulus_table"):
+        if q.get("diagram_type") or q.get("stimulus_diagram_code") or q.get("stimulus_table") or q.get("_diagram_stripped_dup"):
             continue
         q_combined = unicodedata.normalize(
             "NFC",
@@ -4549,6 +4608,7 @@ def _deduplicate_and_link_diagrams(
         if dt and not dc and not bf:
             if dt in seen_presets:
                 q["diagram_type"] = ""
+                q["_diagram_stripped_dup"] = True
                 deduped += 1
                 continue
             seen_presets.add(dt)
@@ -4707,7 +4767,8 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         "৪) প্রতিটি প্রশ্নে ঠিক ১টি মাত্র সঠিক উত্তর আছে কি না যাচাই করবে। যদি ভুলবশত ৪টি অপশনের মধ্যে ২টি অপশনই সঠিক হয় "
         "(যেমন পূর্ণ অভ্যন্তরীণ প্রতিফলনের দুটি শর্তই আলাদা অপশনে থাকা, বা গতির জড়তার দুটি উদাহরণই থাকা), তবে `fix_opts` দিয়ে "
         "দ্বিতীয় সঠিক অপশনটিকে ভুল/বিপরীত বিবৃতিতে বদলে দেবে যাতে কেবল ১টিই সঠিক উত্তর থাকে। "
-        "৫) কোনো অপশনে বইয়ের পরিভাষা বা একক ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²', 'সেলের সূত্র' -> 'স্নেলের সূত্র'), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
+        "৫) কোনো অপশনে বইয়ের পরিভাষা, সংজ্ঞা বা একক অসম্পূর্ণ/ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²', "
+        "'সেলের সূত্র' -> 'স্নেলের সূত্র', অর্থনীতিতে চাহিদার ৩টি শর্তের বদলে কেবল ২টি শর্ত লেখা), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
@@ -4859,7 +4920,7 @@ def _validate_board_paper_blueprint(
     """পিডিএফ/বোর্ড স্ট্যান্ডার্ড (বহুপদী, উদ্দীপক, সংযুক্ত ও ভিন্ন চিত্র সংখ্যা) যাচাই করে।
     ১৫–২০ প্রশ্নে কমপক্ষে ২টি ভিন্ন চিত্র এবং ২৫–৩০ প্রশ্নে কমপক্ষে ৩টি ভিন্ন চিত্র বাধ্যতামূলক করে।
     """
-    if len(questions) < 15:
+    if len(questions) < 10:
         return None
 
     roman_cnt = 0
@@ -4901,8 +4962,15 @@ def _validate_board_paper_blueprint(
     errors_list = []
     is_partial = len(questions) < target_total
     effective_total = len(questions) if is_partial else max(len(questions), target_total)
-    min_roman = 4 if effective_total >= 25 else 2
-    min_stim = 4 if effective_total >= 25 else 2
+    if effective_total >= 25:
+        min_roman = 4
+        min_stim = 4
+    elif effective_total >= 18:
+        min_roman = 3
+        min_stim = 3
+    else:
+        min_roman = 2
+        min_stim = 2
     req_diags = (
         max(1, _required_diagram_count(len(questions), subject_name) - 1)
         if is_partial and _required_diagram_count(len(questions), subject_name) >= 2
@@ -4998,15 +5066,35 @@ def create_board_exam_paper(
         kw in (state["subject_name"] or "").lower()
         for kw in ("english", "ইংরেজি", "grammar")
     )
+    def _core_q_sig(raw_qt: str) -> str:
+        s = re.sub(r"^(?:উদ্দীপক\s*[০-৯0-9]*\s*[:：\-–]?\s*)?(?:(?:নিচের\s+)?(?:চিত্রটি|উদ্দীপকটি)\s*(?:লক্ষ্য\s*করে|লক্ষ\s*করে|পড়ে|পড়ে)\s*[০-৯0-9\sওথেকে\-–]+নং\s*প্রশ্নের\s*উত্তর\s*দাও\s*[:：]?\s*)?", "", raw_qt or "")
+        s = re.sub(r"^(?:উদ্দীপক(?:\s*[০-৯0-9]+)?(?:\s*-?এর\s+আলোকে)?|উপরের\s+(?:উদ্দীপক|চিত্র)(?:\s*-?এর\s+আলোকে)?)\s*[,،:：\-–]?\s*", "", s)
+        s = re.sub(r"\(\s*(?:চিত্র|Figure|Fig\.?)\s*[:：][^\)]+\)\s*", "", s, flags=re.IGNORECASE)
+        return re.sub(r"\s+", "", s).lower()
+
+    lbl_idx_map_dup = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
+
+    def _qa_concept_kws(q_obj: dict) -> set[str]:
+        opts_l = q_obj.get("options") or []
+        c_i = lbl_idx_map_dup.get(q_obj.get("correct_option") or "ক", 0)
+        ans_t = opts_l[c_i] if 0 <= c_i < len(opts_l) else ""
+        return _extract_content_keywords(f"{q_obj.get('question_text', '')} {ans_t}")
+
     existing_q_norms = {
-        re.sub(r"\s+", "", (x.get("question_text") or "")).lower()
+        _core_q_sig(x.get("question_text") or "")
         for x in state["questions"]
+        if _core_q_sig(x.get("question_text") or "")
     }
     existing_struct_sigs = {
         re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", sig)
         for sig in existing_q_norms
         if len(sig) >= 24
     }
+    existing_qa_sets = [
+        _qa_concept_kws(x)
+        for x in state["questions"]
+        if not x.get("roman_statements") and not x.get("stimulus_text")
+    ]
     for offset, item in enumerate(q_raw):
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
@@ -5021,11 +5109,21 @@ def create_board_exam_paper(
             en_letters = len(re.findall(r"[A-Za-z]", qt_check))
             if not has_bn and en_letters >= 18:
                 english_only_qs.append(to_bn_num(q_serial))
-        # হুবহু একই প্রশ্ন বা কেবল সংখ্যা বদলে একই কাঠামোর পুনরাবৃত্তি এড়ানো (যেমন ৪ ও ২৪ নং প্লবতা বিয়োগ)
-        q_sig = re.sub(r"\s+", "", qt_check).lower()
+        # হুবহু একই প্রশ্ন, উদ্দীপক নম্বর বদলে একই প্রশ্ন, বা কেবল সংখ্যা বদলে একই কাঠামোর পুনরাবৃত্তি এড়ানো
+        q_sig = _core_q_sig(qt_check)
         q_struct = re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", q_sig) if len(q_sig) >= 24 else ""
         if q_sig and (q_sig in existing_q_norms or (q_struct and q_struct in existing_struct_sigs)):
             continue
+        # একই সংজ্ঞার উল্টো প্রশ্ন (যেমন Q15 উপযোগের সংজ্ঞা বনাম Q16 অভাব পূরণের ক্ষমতাকে কী বলে) এড়ানো
+        if not norm_q.get("roman_statements") and not norm_q.get("stimulus_text"):
+            cur_qa_kws = _qa_concept_kws(norm_q)
+            if len(cur_qa_kws) >= 3 and any(
+                len(prev_kws) >= 3 and len(cur_qa_kws & prev_kws) >= max(3, int(0.8 * min(len(cur_qa_kws), len(prev_kws))))
+                for prev_kws in existing_qa_sets
+            ):
+                continue
+            if len(cur_qa_kws) >= 3:
+                existing_qa_sets.append(cur_qa_kws)
         if q_sig:
             existing_q_norms.add(q_sig)
         if q_struct:
@@ -5191,7 +5289,7 @@ def create_board_exam_paper(
         log_tool(f"🛠️ ডুপ্লিকেট প্রিসেট চিত্র অপসারণ: {to_bn_num(_d_dedup)}টি পুনরাবৃত্তি সরানো হয়েছে")
 
     # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (প্রতি টার্নে সর্বোচ্চ ১ বার রিট্রাই, যাতে API কোটা নষ্ট না হয়)
-    if not st.session_state.get("_sr_direct") and st.session_state.get("_bp_retries", 0) < 1:
+    if not st.session_state.get("_sr_direct") and st.session_state.get("_bp_retries", 0) < 2:
         combined_for_check = list(state["questions"]) + list(normalized_batch)
         try:
             _fm_int = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
@@ -7304,21 +7402,33 @@ def run_agent_turn(payload, display_user_text: str):
                             1 for x in (st_obj.get("questions") or [])
                             if str(x.get("diagram_type") or "").strip() or str(x.get("stimulus_diagram_code") or "").strip()
                         )
+                        cur_roman_cnt = sum(
+                            1 for x in (st_obj.get("questions") or [])
+                            if x.get("roman_statements") and len(x["roman_statements"]) >= 3
+                        )
+                        req_roman_target = 4 if target_q_count >= 25 else (3 if target_q_count >= 18 else 2)
+                        need_more_romans = max(0, req_roman_target - cur_roman_cnt)
+                        roman_push = (
+                            f" এখন পর্যন্ত মাত্র {cur_roman_cnt}টি বহুপদী প্রশ্ন (i, ii, iii) হয়েছে (মোট {target_q_count}টি প্রশ্নে কমপক্ষে {req_roman_target}টি বাধ্যতামূলক)—"
+                            f"তাই এই ব্যাচে অবশ্যই আরও {need_more_romans}টি বহুপদী প্রশ্ন (`roman_statements`: ['i. ...', 'ii. ...', 'iii. ...'] সহ) যুক্ত করবে।"
+                            if need_more_romans > 0
+                            else ""
+                        )
                         req_diag_target = _required_diagram_count(target_q_count, subj_hint)
                         used_dts = [str(x.get("diagram_type") or "").strip() for x in (st_obj.get("questions") or []) if x.get("diagram_type")]
                         need_more_diags = max(0, req_diag_target - cur_diag_cnt)
                         diag_push = (
                             f" এখন পর্যন্ত মাত্র {cur_diag_cnt}টি চিত্রযুক্ত প্রশ্ন হয়েছে (মোট {target_q_count}টি প্রশ্নের জন্য {req_diag_target}টি ভিন্ন চিত্র প্রয়োজন)—"
-                            f"তাই এই ব্যাচে অবশ্যই আরও {need_more_diags}টি ভিন্ন চিত্রযুক্ত উদ্দীপক প্রশ্ন যুক্ত করবে (আগের ব্যবহৃত {used_dts} বাদে অন্য প্রিসেট `diagram_type` বা কাস্টম `stimulus_diagram_code` ব্যবহার করবে)।"
+                            f"তাই এই ব্যাচে অবশ্যই আরও {need_more_diags}টি ভিন্ন চিত্রযুক্ত উদ্দীপক প্রশ্ন যুক্ত করবে (আগের ব্যবহৃত {used_dts} ও তাদের বিষয়বস্তু বাদ দিয়ে সম্পূর্ণ ভিন্ন প্রিসেট `diagram_type` বা কাস্টম `stimulus_diagram_code` ব্যবহার করবে)।"
                             if need_more_diags > 0
-                            else ""
+                            else (f" (সতর্কতা: আগের ব্যবহৃত {used_dts} চিত্র বা একই বিষয়বস্তু আর পুনরাবৃত্তি করবে না।)" if used_dts else "")
                         )
                         cont_cmd = (
                             f"বিষয়: {subj_hint} | ফাইল: '{latest_doc_name}'। "
                             f"বর্তমানে এই ফাইলে মাত্র {cur_cnt}টি প্রশ্ন যুক্ত হয়েছে, কিন্তু মোট {target_q_count}টি প্রশ্ন প্রয়োজন। "
                             f"এখনই একই filename='{latest_doc_name}' দিয়ে `create_board_exam_paper` টুল কল করে "
                             f"বাকি {next_batch}টি সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন (আগের প্রশ্নগুলোর পুনরাবৃত্তি না করে, "
-                            f"বইয়ের হুবহু পরিভাষা ও প্রাসঙ্গিক উদ্দীপকসহ) `append_mode=True` দিয়ে যুক্ত করো।{diag_push} "
+                            f"বইয়ের হুবহু পরিভাষা ও প্রাসঙ্গিক উদ্দীপকসহ) `append_mode=True` দিয়ে যুক্ত করো।{roman_push}{diag_push} "
                             f"আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}{ch_grounding}"
                         )
                         try:
