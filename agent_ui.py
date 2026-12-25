@@ -1291,9 +1291,9 @@ def _fix_bangla_glitches(text: str) -> str:
     t = t.replace("অনুপwn", "অনুপাতে").replace("পণিক", "পৌনঃপুনিক").replace("নিঃসংগত সেট", "নিশ্ছেদ সেট").replace("kণা", "কণা").replace("ঝिल्ली", "ঝিল্লি").replace("िल्ली", "িল্লি").replace("লিউکوপ্লাস্ট", "লিউকোপ্লাস্ট").replace("کو", "কো").replace("নাল বা ঢাল", "ঢাল")
     t = t.replace("অপরাপর থাকে", "অপরিবর্তিত থাকে").replace("অপরাপর", "অপরিবর্তিত")
     t = t.replace("চার尔স", "চার্লস").replace("尔", "্ল")
-    # বাংলা বাক্যের ভেতরে লাইট মডেলের ১-২টি অবাঞ্ছিত চীনা/হিন্দি/রুশ/আরবি অক্ষর ঢুকে পড়লে স্বয়ংক্রিয়ভাবে পরিষ্কার করা
-    if re.search(r"[\u0980-\u09FF]", t):
-        t = re.sub(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u097f\u0600-\u06ff]+", "", t)
+    # লাইট মডেলের অবাঞ্ছিত চীনা/হিন্দি/রুশ/আরবি অক্ষর ঢুকে পড়লে স্বয়ংক্রিয়ভাবে পরিষ্কার করা
+    # (সতর্কতা: \u0964 '।' এবং \u0965 '॥' বাংলা দাঁড়ি হিসেবে ব্যবহৃত হয়, তাই সেগুলো অক্ষত রাখা হলো)
+    t = re.sub(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u0963\u0966-\u097f\u0600-\u06ff]+", "", t)
     # পদার্থবিজ্ঞানের ভাঙা একক, সূচক ও পরিভাষা সংশোধন (Unicode ²/³-এর পরে \b ব্যর্থ হয় তাই negative lookahead ব্যবহার)
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*kg\s*/?\s*m\s*(?:[³3]|\^-?3|⁻³)(?![0-9০-৯a-zA-Z])", r"\1 kg/m³", t)
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*g\s*/?\s*cm\s*(?:[³3]|\^-?3|⁻³)(?![0-9০-৯a-zA-Z])", r"\1 g/cm³", t)
@@ -4847,18 +4847,33 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
     ২) তৈরি করা প্রশ্নগুলোর মূল শব্দ পঠিত অধ্যায়ের টেক্সটের সাথে না মিললে (অন্য অধ্যায় থেকে এলে) ব্লক করবে।
     (তবে StudyRoom প্রশ্নব্যাংক থেকে প্রশ্ন আনা হলে PDF হার্ড-ব্লক প্রযোজ্য হবে না।)
     """
-    # StudyRoom প্রশ্নব্যাংক (API) থেকে প্রশ্ন আনা হলে বা sr_scope সক্রিয় থাকলে PDF হার্ড-ব্লক স্কিপ করা
-    if st.session_state.get("sr_scope") or st.session_state.get("_sr_fetched_questions"):
+    # StudyRoom প্রশ্নব্যাংক (API) ব্যবহৃত হলে বা প্রম্পটে StudyRoom প্রশ্নব্যাংক চাইলে পুরোনো PDF হার্ড-ব্লক স্কিপ করা
+    _active_req_low = (st.session_state.get("_active_user_req") or "").lower()
+    _wants_sr_bank = any(
+        k in _active_req_low
+        for k in ("studyroom", "প্রশ্নব্যাংক", "fetch_studyroom", "upload_to_studyroom")
+    )
+    if (
+        st.session_state.get("sr_scope")
+        or st.session_state.get("_sr_fetched_questions")
+        or st.session_state.get("_sr_api_used")
+        or _wants_sr_bank
+    ):
         return None
 
     pdf_doc = _find_pdf_doc()
     if not pdf_doc:
         return None
 
+    # একই টার্নে সর্বোচ্চ ২ বার হার্ড-ব্লক রিট্রাই অনুমোদন, যাতে ১২+ বার অসীম লুপ না হয়
+    if st.session_state.get("_grounding_retries", 0) >= 2:
+        return None
+
     chapter_txt = (st.session_state.get("last_read_chapter_text") or "").strip()
     chapter_lbl = st.session_state.get("last_read_chapter_label") or st.session_state.get("requested_chapter_target") or "নির্বাচিত অধ্যায়"
 
     if len(chapter_txt) < 120:
+        st.session_state["_grounding_retries"] = st.session_state.get("_grounding_retries", 0) + 1
         return (
             f"⛔ অধ্যায়-যাচাই হার্ড-ব্লক: আপলোড করা PDF বই ('{pdf_doc.get('name', '')}') থেকে '{chapter_lbl}' "
             "এখনো পড়া হয়নি। নিজের মেমোরি থেকে প্রশ্ন বানানো সম্পূর্ণ নিষিদ্ধ! "
@@ -4886,6 +4901,7 @@ def _verify_chapter_grounding(questions_batch: list[dict], subject_name: str) ->
 
     match_ratio = matched_qs / max(1, len(questions_batch))
     if match_ratio < 0.45:
+        st.session_state["_grounding_retries"] = st.session_state.get("_grounding_retries", 0) + 1
         pct = int(match_ratio * 100)
         return (
             f"⛔ অধ্যায়-যাচাই হার্ড-ব্লক: তৈরি করা প্রশ্নগুলোর মাত্র {to_bn_num(pct)}% পঠিত অধ্যায়ের ('{chapter_lbl}') "
@@ -5137,9 +5153,9 @@ def create_board_exam_paper(
             "সবগুলো প্রশ্ন ও অপশন অবশ্যই বিশুদ্ধ বাংলায় লিখে আবার `create_board_exam_paper` কল করো।"
         )
 
-    # চীনা/রুশ/হিন্দি/আরবি অক্ষর বিভ্রাট (যেমন চার尔সের) শনাক্ত করে আটকে দেওয়া
+    # চীনা/রুশ/হিন্দি/আরবি অক্ষর বিভ্রাট (যেমন চার尔সের) শনাক্ত করে আটকে দেওয়া (\u0964 '।' বাংলা দাঁড়ি বাদে)
     foreign_script_qs = []
-    _foreign_re = re.compile(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u097f\u0600-\u06ff]")
+    _foreign_re = re.compile(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u0963\u0966-\u097f\u0600-\u06ff]")
     for offset, norm_q in enumerate(normalized_batch):
         blob_f = " ".join([
             str(norm_q.get("stimulus_text") or ""),
@@ -6693,6 +6709,7 @@ def fetch_studyroom_data(
         return f"StudyRoom API অপ্রত্যাশিত উত্তর দিয়েছে: {json.dumps(data, ensure_ascii=False)[:800]}"
 
     items = data.get("data") or []
+    st.session_state["_sr_api_used"] = True
     if res == "questions" and items:
         st.session_state["_sr_fetched_questions"] = True
     log_tool(f"🏦 StudyRoom প্রশ্নব্যাংক: {res} পড়া হয়েছে ({len(items)}টি ফলাফল)")
@@ -7184,29 +7201,66 @@ def _count_total_stored_paper_questions() -> int:
 
 def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
     """মডেল টুল কল না করে নকল ডাউনলোড লিংক লিখে দিলে FunctionCallingConfig(mode='ANY')
-    দিয়ে সরাসরি `create_board_exam_paper` টুল কল করতে বাধ্য করে এবং কোনো ভ্যালিডেশন ত্রুটি এলে
-    স্বয়ংক্রিয়ভাবে সংশোধনসহ পুনরায় চেষ্টা করে।
+    দিয়ে সরাসরি `create_board_exam_paper` (এবং প্রয়োজনে অধ্যায় পড়ার টুল) কল করতে বাধ্য করে
+    এবং কোনো ভ্যালিডেশন ত্রুটি এলে স্বয়ংক্রিয়ভাবে সংশোধনসহ পুনরায় চেষ্টা করে।
     """
     client = st.session_state.get("client")
     if client is None:
         return ""
+
+    # যদি PDF বই লোড থাকে কিন্তু এখনো পড়া না হয়ে থাকে এবং StudyRoom প্রশ্নব্যাংক ব্যবহৃত না হয়, তবে প্রম্পট থেকে অধ্যায় পড়ে নেওয়া
+    _req_low = (user_req_str or "").lower()
+    _is_sr_req = (
+        bool(st.session_state.get("sr_scope"))
+        or bool(st.session_state.get("_sr_api_used"))
+        or bool(st.session_state.get("_sr_fetched_questions"))
+        or any(k in _req_low for k in ("studyroom", "প্রশ্নব্যাংক", "fetch_studyroom", "upload_to_studyroom"))
+    )
+    if not _is_sr_req and _find_pdf_doc() is not None and len((st.session_state.get("last_read_chapter_text") or "").strip()) < 120:
+        m_ch_hint = re.search(r"([০-৯0-9]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ|তম)?\s*অধ্যায়|অধ্যায়\s*[-–:]?\s*[০-৯0-9]+|chapter\s*[0-9]+)", user_req_str or "", re.IGNORECASE)
+        if m_ch_hint:
+            try:
+                read_pdf_chapter(m_ch_hint.group(1))
+            except Exception:
+                pass
+
     ctx_banner = _build_preserved_context_banner()
     base_prompt = (
         (f"{ctx_banner}\n\n" if ctx_banner else "")
         + f"=== ব্যবহারকারীর মূল অনুরোধ ===\n{user_req_str[:4000]}\n\n"
         + f"=== বাধ্যতামূলক নির্দেশনা ===\n{batch_cmd}"
     )
+
+    need_reader_tools = (
+        not _is_sr_req
+        and _find_pdf_doc() is not None
+        and len((st.session_state.get("last_read_chapter_text") or "").strip()) < 120
+    )
+    allowed_tools_list = (
+        [create_board_exam_paper, read_pdf_chapter, read_pdf_pages, list_pdf_chapters]
+        if need_reader_tools
+        else [create_board_exam_paper]
+    )
+    allowed_names = [fn.__name__ for fn in allowed_tools_list]
+
     force_cfg = types.GenerateContentConfig(
         system_instruction=agent_instruction,
-        tools=[create_board_exam_paper],
+        tools=allowed_tools_list,
         tool_config=types.ToolConfig(
             function_calling_config=types.FunctionCallingConfig(
                 mode="ANY",
-                allowed_function_names=["create_board_exam_paper"],
+                allowed_function_names=allowed_names,
             )
         ),
         temperature=0.2,
     )
+
+    tool_dispatch = {
+        "create_board_exam_paper": create_board_exam_paper,
+        "read_pdf_chapter": read_pdf_chapter,
+        "read_pdf_pages": read_pdf_pages,
+        "list_pdf_chapters": list_pdf_chapters,
+    }
 
     attempt_prompt = base_prompt
     last_out = ""
@@ -7220,10 +7274,11 @@ def _force_board_paper_tool_call(batch_cmd: str, user_req_str: str) -> str:
         fcs = getattr(resp, "function_calls", None) or []
         tool_outputs = []
         for fc in fcs:
-            if getattr(fc, "name", "") == "create_board_exam_paper":
+            fc_name = getattr(fc, "name", "")
+            if fc_name in tool_dispatch:
                 fc_args = dict(getattr(fc, "args", None) or {})
                 try:
-                    out_msg = create_board_exam_paper(**fc_args)
+                    out_msg = tool_dispatch[fc_name](**fc_args)
                     tool_outputs.append(str(out_msg))
                 except Exception as te:
                     tool_outputs.append(f"ত্রুটি: {te}")
@@ -7290,6 +7345,8 @@ def run_agent_turn(payload, display_user_text: str):
     with st.chat_message("assistant"):
         st.session_state.current_tools = []
         st.session_state["_sr_fetched_questions"] = False
+        st.session_state["_sr_api_used"] = False
+        st.session_state["_grounding_retries"] = 0
         st.session_state["_bp_retries"] = 0
         st.session_state["_ch_scope_retries"] = 0
         st.session_state.current_images = []
