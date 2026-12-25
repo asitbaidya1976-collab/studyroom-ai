@@ -1306,12 +1306,20 @@ def _fix_bangla_glitches(text: str) -> str:
         return f"{m.group(1)} m/s"
 
     t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms(?![a-zA-Z²³23])", _fix_ms_unit, t)
+    t = re.sub(r"\bkg\s*ms\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "kg m/s²", t)
+    t = re.sub(r"\bkg\s*ms(?![a-zA-Z²³23])", "kg m/s", t)
+    t = re.sub(r"([0-9০-৯]+(?:\.[0-9০-৯]+)?)\s*ms\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", r"\1 m/s²", t)
+    t = re.sub(r"(?<![a-zA-Z])ms\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "m/s²", t)
     t = re.sub(r"\bW\s*/?\s*m\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "W/m²", t)
     t = re.sub(r"\bN\s*/?\s*m\s*(?:[²2]|\^-?2|⁻²)(?![0-9০-৯a-zA-Z])", "N/m²", t)
     t = re.sub(r"\bN\s*[·\.]\s*m\s*[²2](?![0-9০-৯a-zA-Z])", "N·m²", t)
     t = re.sub(r"\bm\s*/\s*s\s*[²2](?![0-9০-৯a-zA-Z])", "m/s²", t)
     t = re.sub(r"\b(cm|m)2(?![0-9০-৯a-zA-Z])", r"\1²", t)
     t = re.sub(r"\b(cm|m)3(?![0-9০-৯a-zA-Z])", r"\1³", t)
+    # স্নেলের সূত্র ও sin i / sin r সংশোধন
+    t = re.sub(r"সেলের\s+সূত্র", "স্নেলের সূত্র", t)
+    if "$" not in t:
+        t = re.sub(r"\bsin\s*i\s*/?\s*sin\s*r\b", r"$\\frac{\\sin i}{\\sin r}$", t)
     # সমীকরণে ছোট হাতের চলকের পর বাদ পড়া বর্গ চিহ্ন (যেমন v=f2λ -> v=f²λ, E=mc2 -> E=mc²) ঠিক করা
     t = re.sub(r"(?<![A-Za-z0-9])([fvuatsrxycm])2([a-zA-Zλπθ])", r"\1²\2", t)
     t = re.sub(r"([=+\-*/\(]\s*[fvuatsrxycm])2(?![0-9a-zA-Z])", r"\1²", t)
@@ -3660,9 +3668,34 @@ def _auto_attach_book_figures(
 
     # ধাপ ১: pypdfium2 থাকলে পূর্ণ পৃষ্ঠা রেন্ডার করে Gemini Vision দিয়ে লেবেলসহ আসল চিত্র ক্রপ করা
     if _has_pypdfium2() and "client" in st.session_state:
-        span = max(1, e_p - s_p + 1)
-        step = max(1, span // min(needed + 3, span))
-        sample_pages = list(range(s_p, e_p + 1))[:20]
+        doc_key = pdf_doc.get("name", "book.pdf")
+        no_fig_cache = st.session_state.setdefault("_book_no_fig_pages", set())
+        pages_list_ref = pdf_doc.get("pages") or []
+        ocr_chunk_map = pdf_doc.get("ocr_chunk_cache") or {}
+
+        fig_hint_pages = []
+        fallback_cand_pages = []
+        for p_no in range(s_p, e_p + 1):
+            if (doc_key, p_no) in no_fig_cache:
+                continue
+            p_txt_check = ""
+            if 0 <= (p_no - 1) < len(pages_list_ref) and pages_list_ref[p_no - 1]:
+                p_txt_check = pages_list_ref[p_no - 1]
+            elif p_no in ocr_chunk_map:
+                p_txt_check = ocr_chunk_map[p_no]
+            if p_txt_check and re.search(r"(?:চিত্র|figure|fig\.)", p_txt_check, re.IGNORECASE):
+                fig_hint_pages.append(p_no)
+            else:
+                fallback_cand_pages.append(p_no)
+
+        if fig_hint_pages:
+            sample_pages = fig_hint_pages[: min(needed + 2, 5)]
+        elif fallback_cand_pages:
+            step_f = max(1, len(fallback_cand_pages) // 4)
+            sample_pages = fallback_cand_pages[::step_f][:4]
+        else:
+            sample_pages = []
+
         for p_no in sample_pages:
             if len(extracted_paths) >= needed:
                 break
@@ -3670,6 +3703,8 @@ def _auto_attach_book_figures(
             ok = _extract_book_figure_crop(p_no, "পাঠ্যবইয়ের মূল বৈজ্ঞানিক চিত্র বা ডায়াগ্রাম", out_p)
             if ok and os.path.exists(out_p):
                 extracted_paths.append((p_no, out_p))
+            else:
+                no_fig_cache.add((doc_key, p_no))
 
     # ধাপ ২: ব্যাকআপ হিসেবে সরাসরি এমবেডেড ছবি (ডিজিটাল PDF) খোঁজা
     if len(extracted_paths) < needed:
@@ -4094,6 +4129,39 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             if re.search(r"উদ্দীপক\s*[০-৯0-9]+", stim_title):
                 stim_seq_no += 1
                 stim_title = re.sub(r"উদ্দীপক\s*[০-৯0-9]+", f"উদ্দীপক {to_bn_num(stim_seq_no)}", stim_title, count=1)
+            # যদি উদ্দীপক/চিত্র শিরোনামে কোনো প্রশ্ন নম্বর ('নং') না থাকে, তবে স্বয়ংক্রিয়ভাবে সঠিক প্রশ্ন নম্বর বসানো
+            if "নং" not in stim_title and any(w in stim_title for w in ("উদ্দীপক", "চিত্র")):
+                has_next_q = idx < len(q_list)
+                next_shares = False
+                if has_next_q:
+                    nxt_q = q_list[idx]
+                    nxt_has_own_stim = bool(
+                        (nxt_q.get("stimulus_title") or "").strip()
+                        or (nxt_q.get("stimulus_text") or "").strip()
+                        or nxt_q.get("stimulus_table")
+                        or (nxt_q.get("diagram_type") or "").strip()
+                        or (nxt_q.get("stimulus_diagram_code") or "").strip()
+                        or nxt_q.get("book_figure")
+                        or nxt_q.get("book_figure_path")
+                    )
+                    if not nxt_has_own_stim:
+                        nxt_qt = str(nxt_q.get("question_text") or "")
+                        if stim_text or stim_table or any(
+                            ref_w in nxt_qt
+                            for ref_w in ("চিত্রে", "চিত্রের", "উদ্দীপক", "উক্ত", "প্রতিবিম্ব", "বিবর্ধন", "পর", "বস্তুটির", "লেন্সটির", "তলের", "কোণ")
+                        ):
+                            next_shares = True
+                is_fig_hdr = "চিত্র" in stim_title and not stim_text and not stim_table
+                if next_shares:
+                    if is_fig_hdr:
+                        stim_title = f"নিচের চিত্রটি লক্ষ্য করে {to_bn_num(idx)} ও {to_bn_num(idx + 1)} নং প্রশ্নের উত্তর দাও:"
+                    else:
+                        stim_title = f"উদ্দীপকটি পড়ে {to_bn_num(idx)} ও {to_bn_num(idx + 1)} নং প্রশ্নের উত্তর দাও:"
+                else:
+                    if is_fig_hdr:
+                        stim_title = f"নিচের চিত্রটি লক্ষ্য করে {to_bn_num(idx)} নং প্রশ্নের উত্তর দাও:"
+                    else:
+                        stim_title = f"উদ্দীপকটি পড়ে {to_bn_num(idx)} নং প্রশ্নের উত্তর দাও:"
             # উদ্দীপক শিরোনামের প্রশ্ন নম্বর (যেমন '২৪ ও ২৫ নং') প্রকৃত ক্রমিক নম্বরের (idx ও idx+1) সাথে মেলানো
             if re.search(r"[০-৯0-9]+\s*ও\s*[০-৯0-9]+\s*নং", stim_title):
                 if idx + 1 <= len(q_list):
@@ -4493,9 +4561,13 @@ def _deduplicate_and_link_diagrams(
     return deduped, linked
 
 
+def _opt_dup_norm_key(val: str) -> str:
+    return re.sub(r"[\s\$\\\(\)\[\]\{\}·\*]", "", re.sub(r"\([^)]*\)", "", str(val))).lower()
+
+
 def _deduplicate_question_options(questions_batch: list[dict]) -> int:
-    """কোনো প্রশ্নে ভুলবশত দুটি অপশন হুবহু এক হয়ে গেলে সঠিক উত্তরটি অক্ষত রেখে
-    ডুপ্লিকেট অপশনটিকে স্বয়ংক্রিয়ভাবে একটি ভিন্ন প্রাসঙ্গিক মানে রূপান্তর করে।
+    """কোনো প্রশ্নে ভুলবশত দুটি অপশন হুবহু এক হয়ে গেলে (যেমন 'F = ma' ও 'F=ma' বা সংখ্যা)
+    সঠিক উত্তরটি অক্ষত রেখে ডুপ্লিকেট অপশনটিকে স্বয়ংক্রিয়ভাবে একটি ভিন্ন প্রাসঙ্গিক মানে রূপান্তর করে।
     """
     lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
     fixed = 0
@@ -4504,7 +4576,7 @@ def _deduplicate_question_options(questions_batch: list[dict]) -> int:
         if len(opts) != 4:
             continue
         corr_idx = lbl_to_idx.get(q.get("correct_option") or "ক", 0)
-        norm_keys = [re.sub(r"\s+", "", str(x)).lower() for x in opts]
+        norm_keys = [_opt_dup_norm_key(x) for x in opts]
         if len(set(norm_keys)) == 4:
             continue
 
@@ -4516,9 +4588,9 @@ def _deduplicate_question_options(questions_batch: list[dict]) -> int:
             if norm_keys[i] not in used:
                 used.add(norm_keys[i])
                 continue
-            # ডুপ্লিকেট পাওয়া গেছে: সংখ্যাযুক্ত অপশন হলে নিরাপদ ভিন্ন মান বানানো
-            orig = str(opts[i])
+            orig = str(opts[i]).strip()
             m_num = re.search(r"([০-৯0-9]+(?:\.[০-৯0-9]+)?)", orig)
+            replaced = False
             if m_num:
                 raw_n = m_num.group(1)
                 is_bn = bool(re.search(r"[০-৯]", raw_n))
@@ -4533,9 +4605,29 @@ def _deduplicate_question_options(questions_batch: list[dict]) -> int:
                     if is_bn:
                         cand_str = to_bn_num(cand_str)
                     new_opt = orig[: m_num.start()] + cand_str + orig[m_num.end() :]
-                    nk = re.sub(r"\s+", "", new_opt).lower()
+                    nk = _opt_dup_norm_key(new_opt)
                     if nk not in used and nk not in norm_keys:
                         opts[i] = new_opt
+                        norm_keys[i] = nk
+                        used.add(nk)
+                        fixed += 1
+                        replaced = True
+                        break
+            if not replaced:
+                # সমীকরণ বা টেক্সট ডুপ্লিকেট হলে (যেমন F=ma) নিরাপদ ভিন্ন সমীকরণ তৈরি
+                formula_cands = []
+                if "=" in orig:
+                    lhs, rhs = orig.split("=", 1)
+                    rhs_s = rhs.strip()
+                    if len(rhs_s) >= 2 and "/" not in rhs_s:
+                        formula_cands.append(f"{lhs.strip()} = {rhs_s[0]}/{rhs_s[1:]}")
+                    formula_cands.append(f"{lhs.strip()} = ({rhs_s})²")
+                    formula_cands.append(f"{lhs.strip()} = 2{rhs_s}")
+                formula_cands.append(f"{orig}⁻¹")
+                for cand_f in formula_cands:
+                    nk = _opt_dup_norm_key(cand_f)
+                    if nk not in used and nk not in norm_keys:
+                        opts[i] = cand_f
                         norm_keys[i] = nk
                         used.add(nk)
                         fixed += 1
@@ -4612,7 +4704,10 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         "২) গাণিতিক ও পদার্থবিজ্ঞানের প্রতিটি প্রশ্ন নিজে ধাপে ধাপে হিসাব করে উত্তর মেলাবে (যেমন প্রতিধ্বনির ক্ষেত্রে $t = 2d/v$; "
         "$v = 340\\text{ m/s}$ ও $d = 17\\text{ m}$ হলে $t = 0.1\\text{ s}$ যা শব্দানুভূতির স্থায়িত্বকালের সমান, তাই প্রতিধ্বনি শোনা যাবে এবং সময় অর্ধেক হবে)। "
         "৩) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
-        "৪) কোনো অপশনে বইয়ের পরিভাষা বা একক ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²'), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
+        "৪) প্রতিটি প্রশ্নে ঠিক ১টি মাত্র সঠিক উত্তর আছে কি না যাচাই করবে। যদি ভুলবশত ৪টি অপশনের মধ্যে ২টি অপশনই সঠিক হয় "
+        "(যেমন পূর্ণ অভ্যন্তরীণ প্রতিফলনের দুটি শর্তই আলাদা অপশনে থাকা, বা গতির জড়তার দুটি উদাহরণই থাকা), তবে `fix_opts` দিয়ে "
+        "দ্বিতীয় সঠিক অপশনটিকে ভুল/বিপরীত বিবৃতিতে বদলে দেবে যাতে কেবল ১টিই সঠিক উত্তর থাকে। "
+        "৫) কোনো অপশনে বইয়ের পরিভাষা বা একক ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²', 'সেলের সূত্র' -> 'স্নেলের সূত্র'), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
     if chapter_ctx:
         audit_prompt += f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ===\n{chapter_ctx}\n\n"
@@ -4978,13 +5073,51 @@ def create_board_exam_paper(
                 "যার মধ্যে বহুপদী (i, ii, iii), অভিন্ন তথ্যভিত্তিক উদ্দীপক ও ভিন্ন ভিন্ন চিত্রযুক্ত প্রশ্ন থাকবে—দিয়ে `create_board_exam_paper` কল করো।"
             )
 
+    if not normalized_batch:
+        return (
+            f"ত্রুটি: পাঠানো সবগুলো প্রশ্নই আগের প্রশ্নগুলোর পুনরাবৃত্তি হওয়ায় ০টি নতুন প্রশ্ন যুক্ত হয়েছে "
+            f"(বর্তমানে মোট {to_bn_num(len(state['questions']))}টি প্রশ্ন আছে)। "
+            "আগের প্রশ্নগুলোর বিষয়বস্তু বাদ দিয়ে সম্পূর্ণ ভিন্ন টপিক থেকে নতুন প্রশ্ন লিখে আবার `create_board_exam_paper` কল করো।"
+        )
+
+    # নির্ধারিত অধ্যায়-সীমা যাচাই (যেমন ৩য় ও ৯ম অধ্যায় চাইলে ৮ম অধ্যায়ের দর্পণের প্রশ্ন ও চিত্র আটকে দেওয়া)
+    _req_str_ctx = unicodedata.normalize("NFC", st.session_state.get("_active_user_req", ""))
+    _req_ch_nums = {
+        int(m_c.group(1).translate(_BN_DIGITS_MAP))
+        for m_c in re.finditer(r"([০-৯0-9]+)(?:ম|য়|য়|র্থ|ষ্ঠ|শ|তম)?\s*(?:ও\s*[০-৯0-9]+(?:ম|য়|য়|র্থ|ষ্ঠ|শ|তম)?\s*)?অধ্যায়", _req_str_ctx)
+    }
+    for m_c2 in re.finditer(r"(?:ও|,|এবং)\s*([০-৯0-9]+)(?:ম|য়|য়|র্থ|ষ্ঠ|শ|তম)?\s*অধ্যায়", _req_str_ctx):
+        _req_ch_nums.add(int(m_c2.group(1).translate(_BN_DIGITS_MAP)))
+    for m_en_c in re.finditer(r"\bchapter\s*([0-9]+)(?:\s*(?:and|&|,)\s*([0-9]+))?", _req_str_ctx, re.IGNORECASE):
+        _req_ch_nums.add(int(m_en_c.group(1)))
+        if m_en_c.group(2):
+            _req_ch_nums.add(int(m_en_c.group(2)))
+
+    if "পদার্থ" in (state["subject_name"] or "") and _req_ch_nums:
+        if 9 in _req_ch_nums and 8 not in _req_ch_nums:
+            # ৮ম অধ্যায়ের দর্পণের প্রিসেট চিত্র সরানো
+            for nq_item in normalized_batch:
+                if nq_item.get("diagram_type") in ("concave_mirror", "mirror_reflection", "spherical_mirror"):
+                    nq_item["diagram_type"] = ""
+            if not st.session_state.get("_sr_direct") and st.session_state.get("_ch_scope_retries", 0) < 1:
+                off_ch_qs = []
+                for offset, norm_q in enumerate(normalized_batch):
+                    blob_ch = f"{norm_q.get('stimulus_text', '')} {norm_q.get('question_text', '')}"
+                    if any(w in blob_ch for w in ("দর্পণ", "বক্রতার কেন্দ্র", "মেরু")) and not any(w in blob_ch for w in ("লেন্স", "প্রতিসরণ")):
+                        off_ch_qs.append(to_bn_num(start_idx + offset))
+                if off_ch_qs:
+                    st.session_state["_ch_scope_retries"] = st.session_state.get("_ch_scope_retries", 0) + 1
+                    log_tool(f"⛔ অধ্যায়-সীমা যাচাই: প্রশ্ন নং ({', '.join(off_ch_qs)}) ৮ম অধ্যায়ের (দর্পণ) হওয়ায় সংশোধন চাওয়া হয়েছে")
+                    return (
+                        f"⛔ অধ্যায়-বহির্ভূত প্রশ্ন: প্রশ্ন নং ({', '.join(off_ch_qs)}) ৮ম অধ্যায়ের (দর্পণ/আলোর প্রতিফলন) প্রশ্ন, "
+                        "কিন্তু পরীক্ষায় কেবল ৯ম অধ্যায় (আলোর প্রতিসরণ, সংকট কোণ, পূর্ণ অভ্যন্তরীণ প্রতিফলন, প্রিজম ও লেন্স) চাওয়া হয়েছে। "
+                        "দর্পণের প্রশ্নগুলো বাদ দিয়ে ৯ম অধ্যায় থেকে নতুন প্রশ্ন দিয়ে আবার `create_board_exam_paper` কল করো।"
+                    )
+
     # একই প্রশ্নে দুই বা তার বেশি অপশন হুবহু এক হলে ব্যাচ ফেরত দেওয়া
     dup_opt_qs = []
     for offset, norm_q in enumerate(normalized_batch):
-        _keys = [
-            re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", str(x))).lower()
-            for x in norm_q["options"]
-        ]
+        _keys = [_opt_dup_norm_key(x) for x in norm_q["options"]]
         if len(set(_keys)) < len(_keys):
             dup_opt_qs.append(to_bn_num(start_idx + offset))
     if dup_opt_qs:
@@ -5082,20 +5215,30 @@ def create_board_exam_paper(
     if auto_book_figs > 0:
         log_tool(f"🖼️ স্বয়ংক্রিয় বুক-ইমেজ এক্সট্র্যাক্টর: মূল বই থেকে {to_bn_num(auto_book_figs)}টি আসল চিত্র যুক্ত করা হয়েছে")
 
-    # স্বয়ংক্রিয় উত্তরমালা যাচাই ও সংশোধন (Auto Answer-Key Auditor)
-    fixed_ans_cnt = _audit_and_fix_answer_key(normalized_batch, state["subject_name"])
-    if fixed_ans_cnt > 0:
-        log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(fixed_ans_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
-
-    # পোস্ট-অডিট ডুপ্লিকেট অপশন সংশোধন (যাতে কখনোই দুটি অপশন হুবহু এক না থাকে)
+    # পোস্ট-অডিট ডুপ্লিকেট অপশন সংশোধন ও শাফলিং
     dedup_cnt = _deduplicate_question_options(normalized_batch)
     if dedup_cnt > 0:
         log_tool(f"🛠️ ডুপ্লিকেট অপশন অটো-ফিক্স: {to_bn_num(dedup_cnt)}টি অপশন স্বয়ংক্রিয়ভাবে স্বতন্ত্র করা হয়েছে")
-
-    # অটো-অপশন শাফলিং: সব উত্তর যেন (ক) না হয়ে (ক, খ, গ, ঘ)-এ সমানভাবে ছড়িয়ে থাকে
     _shuffle_question_options(normalized_batch)
 
     state["questions"].extend(normalized_batch)
+
+    # স্বয়ংক্রিয় উত্তরমালা যাচাই (Auto Answer-Key Auditor): প্রতিটি ব্যাচে আলাদা না চালিয়ে
+    # কেবল চূড়ান্ত ব্যাচে সবগুলো প্রশ্নের উত্তর একবারে যাচাই করলে ১টি পূর্ণ LLM কল সাশ্রয় হয়
+    try:
+        _fm_goal = int(str(state.get("full_marks") or "").translate(_BN_DIGITS_MAP))
+    except Exception:
+        _fm_goal = 0
+    _req_goal = _extract_requested_q_count(st.session_state.get("_active_user_req", "")) or 0
+    _final_goal = max(_fm_goal, int(state.get("expected_total") or 0), _req_goal)
+    _is_final_batch = (len(state["questions"]) >= _final_goal) or (_final_goal == 0 and not append_mode)
+
+    if _is_final_batch and not state.get("_audited_done"):
+        fixed_ans_cnt = _audit_and_fix_answer_key(state["questions"], state["subject_name"])
+        state["_audited_done"] = True
+        if fixed_ans_cnt > 0:
+            _deduplicate_question_options(state["questions"])
+            log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(fixed_ans_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
     # মোট প্রশ্ন সংখ্যার সাথে পূর্ণমানের সামঞ্জস্য রাখা
     state["full_marks"] = to_bn_num(len(state["questions"]))
 
@@ -5653,48 +5796,87 @@ def read_pdf_pages(
 
     pages_list = pdf_doc.get("pages", [])
     raw_bytes = pdf_doc.get("raw_bytes")
+    ocr_cached_pages = pdf_doc.setdefault("ocr_cached_pages", set())
+    ocr_chunk_cache = pdf_doc.setdefault("ocr_chunk_cache", {})
     extracted_blocks = []
     scanned_indices = []
+    emitted_cache_ids = set()
 
     for p_num in range(s_page, e_page + 1):
         p_txt = pages_list[p_num - 1] if (p_num - 1) < len(pages_list) else ""
         if _is_readable_unicode_text(p_txt):
             extracted_blocks.append(f"--- পৃষ্ঠা {p_num} ---\n{p_txt}")
+        elif p_num in ocr_cached_pages and p_num in ocr_chunk_cache:
+            cached_blk = ocr_chunk_cache[p_num]
+            blk_id = id(cached_blk)
+            if blk_id not in emitted_cache_ids:
+                emitted_cache_ids.add(blk_id)
+                extracted_blocks.append(cached_blk)
         else:
             scanned_indices.append(p_num)
 
     if scanned_indices and raw_bytes:
         try:
             reader = PdfReader(io.BytesIO(raw_bytes))
-            # একবারে ২৫ পৃষ্ঠা পাঠালে OCR ভেঙে যায়; তাই ৫ পৃষ্ঠা করে ছোট ব্যাচে নির্ভুল OCR করা
-            for c_start in range(0, len(scanned_indices), 5):
-                chunk_pages = scanned_indices[c_start : c_start + 5]
+            # ৮ পৃষ্ঠা করে সমান্তরাল (Parallel) Vision OCR চালালে ২৫ পৃষ্ঠার অধ্যায় ৩টি সমান্তরাল কলেই দ্রুত পড়া হয়
+            chunks = [scanned_indices[i : i + 8] for i in range(0, len(scanned_indices), 8)]
+            chunk_payloads = []
+            for chunk_pages in chunks:
                 writer = PdfWriter()
                 for p_num in chunk_pages:
                     writer.add_page(reader.pages[p_num - 1])
                 buf = io.BytesIO()
                 writer.write(buf)
-                sliced_bytes = buf.getvalue()
+                chunk_payloads.append((chunk_pages, buf.getvalue()))
 
-                page_labels = ", ".join(str(x) for x in chunk_pages)
-                ocr_prompt = (
-                    f"এই PDF অংশে মূল বইয়ের পৃষ্ঠা নম্বর ({page_labels}) রয়েছে। "
+            ocr_client = st.session_state.client
+            models_snapshot = list(_get_fallback_models(ocr_client))
+
+            def _ocr_chunk_worker(item_tuple):
+                c_pages, pdf_slice = item_tuple
+                p_labels = ", ".join(str(x) for x in c_pages)
+                prompt_t = (
+                    f"এই PDF অংশে মূল বইয়ের পৃষ্ঠা নম্বর ({p_labels}) রয়েছে। "
                     "প্রতিটি পৃষ্ঠার সব বাংলা লেখা, অধ্যায়ের শিরোনাম, সূত্র, সংখ্যা ও টেবিলের তথ্য "
                     "একটিও না বানিয়ে হুবহু টেক্সট আকারে বের করে দাও।"
                 )
-                ocr_out, _ = _vision_ocr_bytes(
-                    sliced_bytes,
-                    "application/pdf",
-                    st.session_state.client,
-                    ocr_prompt,
-                )
+                part = types.Part.from_bytes(data=pdf_slice, mime_type="application/pdf")
+                for m_name in models_snapshot:
+                    for att in range(1, 3):
+                        try:
+                            res = ocr_client.models.generate_content(
+                                model=m_name,
+                                contents=[part, prompt_t],
+                                config=types.GenerateContentConfig(temperature=0.1),
+                            )
+                            return c_pages, (res.text or "").strip()[:45000], ""
+                        except errors.ServerError:
+                            if att < 2:
+                                time.sleep(1.5)
+                        except errors.ClientError as ce:
+                            es = str(ce)
+                            if any(k in es for k in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "400", "INVALID_ARGUMENT")):
+                                break
+                            return c_pages, "", es
+                return c_pages, "", "OCR ব্যর্থ হয়েছে"
+
+            if len(chunk_payloads) == 1:
+                worker_results = [_ocr_chunk_worker(chunk_payloads[0])]
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(chunk_payloads))) as pool:
+                    worker_results = list(pool.map(_ocr_chunk_worker, chunk_payloads))
+
+            for chunk_pages, ocr_out, err_msg in worker_results:
+                page_labels = ", ".join(str(x) for x in chunk_pages)
                 if ocr_out:
-                    extracted_blocks.append(
-                        f"--- স্ক্যানড পৃষ্ঠা ({page_labels}) OCR ---\n{ocr_out}"
-                    )
-                    # পরবর্তী দ্রুত রিডের জন্য প্রথম পৃষ্ঠায় ক্যাশ রাখা
-                    if chunk_pages and (chunk_pages[0] - 1) < len(pages_list):
-                        pages_list[chunk_pages[0] - 1] = ocr_out
+                    blk_str = f"--- স্ক্যানড পৃষ্ঠা ({page_labels}) OCR ---\n{ocr_out}"
+                    extracted_blocks.append(blk_str)
+                    # ব্যাচের সবগুলো পৃষ্ঠায় ক্যাশ সংরক্ষণ যাতে পরবর্তীতে আর OCR না লাগে
+                    for cp in chunk_pages:
+                        ocr_cached_pages.add(cp)
+                        ocr_chunk_cache[cp] = blk_str
+                elif err_msg:
+                    extracted_blocks.append(f"[পৃষ্ঠা {page_labels} OCR ত্রুটি: {err_msg}]")
         except Exception as e:
             extracted_blocks.append(
                 f"[পৃষ্ঠা {scanned_indices} OCR ত্রুটি: {str(e)}]"
@@ -6586,8 +6768,8 @@ agent_instruction = """
      - **দক্ষতার সুষম বণ্টন:** সব প্রশ্ন শুধু জ্ঞানমূলক বা একই তথ্যের পুনরাবৃত্তি হবে না। অবশ্যই জ্ঞানমূলক ~৪০% (১২টি), অনুধাবনমূলক ~৩০% (৯টি), প্রয়োগমূলক ~২০% (৬টি) এবং উচ্চতর দক্ষতা ~১০% (৩টি) বজায় রাখবে।
      - **বহুপদী সমাপ্তিসূচক প্রশ্ন (i, ii, iii):** ৩০ বা ২৫ প্রশ্নের সেটে **ঠিক ৪ থেকে ৫টি** বহুপদী প্রশ্ন রাখবে (যেমন ১, ১৩, ২০, ২৫, ২৮ নং)। প্রতিটি বহুপদী প্রশ্নে অবশ্যই `"roman_statements": ["i. ...", "ii. ...", "iii. ..."]` এবং `"options": {"ক": "i ও ii", "খ": "ii ও iii", "গ": "i ও iii", "ঘ": "i, ii ও iii"}` দেবে। বিবৃতিগুলো কখনোই `question_text`-এ `\n` দিয়ে লিখবে না।
   ৪ক) প্রশ্নের সংখ্যা ১০, ২০, ২৫, ৩০, ৫০ বা ১০০+ যাই হোক না কেন:
-     - প্রশ্ন সংখ্যা ১৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
-     - প্রশ্ন সংখ্যা ১৫-এর বেশি (যেমন ২৫, ৩০, ৫০, ১০০টি) হলে সার্ভার টাইমআউট (503) ও আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে **১৫টি করে প্রশ্ন** তৈরি করবে (যেমন ২৫টি হলে প্রথম ব্যাচে ১৫টি ও দ্বিতীয় ব্যাচে ১০টি): প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
+     - প্রশ্ন সংখ্যা ২৫ বা তার কম হলে একবারেই create_board_exam_paper(..., append_mode=False) চালাবে।
+     - প্রশ্ন সংখ্যা ২৫-এর বেশি (যেমন ৩০, ৫০, ১০০টি) হলে সার্ভার টাইমআউট (503) ও আউটপুট কেটে যাওয়া রোধ করতে প্রতি ব্যাচে **২০–২৫টি করে প্রশ্ন** তৈরি করবে (যেমন ৩০টি হলে প্রথম ব্যাচে ২০টি ও দ্বিতীয় ব্যাচে ১০টি): প্রথম ব্যাচে append_mode=False এবং পরবর্তী প্রতিটি ব্যাচে একই filename দিয়ে append_mode=True চালাবে যতক্ষণ না কাঙ্ক্ষিত সবগুলো প্রশ্ন সম্পূর্ণ হয়!
   ৫) **অভিন্ন তথ্যভিত্তিক উদ্দীপক ও সংযুক্ত চিত্রের নিয়ম:**
      - ৩০ প্রশ্নের সেটে **৪ থেকে ৫টি আলাদা উদ্দীপক** থাকবে, যেগুলো থেকে মোট ৮–১০টি প্রশ্ন হবে (যেমন: "উদ্দীপকটি পড়ে ১ ও ২ নং প্রশ্নের উত্তর দাও:", "উদ্দীপকটি পড়ে ৯ ও ১০ নং প্রশ্নের উত্তর দাও:")। উদ্দীপকের প্রথম প্রশ্নে `'stimulus_title'` এবং `'stimulus_text'` / `'stimulus_table'` / `'diagram_type'` দেবে এবং ২য় প্রশ্নে একই উদ্দীপকের ওপর প্রয়োগ/উচ্চতর দক্ষতার প্রশ্ন করবে।
      - অর্থনীতি/বিজ্ঞান/গণিত বিষয়ে কমপক্ষে ১টি চিত্রভিত্তিক উদ্দীপক (যেমন ২৭ ও ২৮ নং প্রশ্নের জন্য `"stimulus_title": "চিত্রটি লক্ষ্য করে ২৭ ও ২৮ নং প্রশ্নের উত্তর দাও:"` এবং `"diagram_type": "demand_supply"`) রাখবে, যেখানে দুটি প্রশ্নই সরাসরি চিত্রের বিন্দু/রেখা (যেমন DD', SS', E বিন্দু) নিয়ে হবে। চিত্রের সাথে সম্পর্কহীন কোনো প্রশ্নের আগে কখনোই চিত্র বসাবে না।
@@ -6604,7 +6786,7 @@ agent_instruction = """
        * জীববিজ্ঞান (১৪টি অধ্যায়ের প্রিসেট): ১ম অধ্যায় `"five_kingdom"`, ২য় অধ্যায় `"mitochondria"` / `"chloroplast"` / `"nucleus"` / `"plant_cell"` / `"animal_cell"`, ৩য় অধ্যায় `"mitosis_metaphase"` / `"mitosis_anaphase"` / `"cell_cycle"`, ৪র্থ অধ্যায় `"atp_cycle"`, ৫ম অধ্যায় `"digestive_system"`, ৬ষ্ঠ অধ্যায় `"human_heart"` / `"stomata"`, ৭ম অধ্যায় `"alveolus"`, ৮ম অধ্যায় `"nephron"`, ৯ম অধ্যায় `"synovial_joint"`, ১০ম অধ্যায় `"neuron"`, ১১শ অধ্যায় `"ideal_flower"`, ১২শ অধ্যায় `"dna_helix"`, ১৩শ অধ্যায় `"energy_pyramid"`, ১৪শ অধ্যায় `"recombinant_dna"`
      - প্রশ্নে নির্দিষ্ট সংখ্যা বা মান (যেমন $10\text{ m/s}$, $5\text{ s}$, $F_1=20\text{ N}$) দেখাতে হলে প্রিসেটের বদলে `'stimulus_diagram_code'`-এ সংক্ষিপ্ত matplotlib কোড দাও (এটিকে অগ্রাধিকার দেওয়া হবে; লেবেল ইংরেজিতে লিখবে যাতে বক্স না আসে)। গতি অধ্যায় ছাড়া কখনোই `vt_graph` বা `st_graph` দেবে না।
    - **গ্রাফ/চিত্রসহ গণনার প্রশ্ন অবশ্যই সমাধানযোগ্য হতে হবে**: প্রশ্ন লেখার আগে নিজে সমাধান করে নিশ্চিত হও যে সঠিক উত্তর অপশনগুলোর একটি এবং প্রয়োজনীয় সব মান প্রশ্নে বা চিত্রে আছে। `vt_graph`-এ সংখ্যা লাগলে প্রশ্নের JSON-এ `"diagram_values": {"v": "20 m/s", "t_a": "5 s", "t_b": "15 s", "t_c": "20 s"}` দাও (অক্ষে মান দেখাবে), অথবা `stimulus_diagram_code`-এ অক্ষের মান লেবেল করো; মানহীন গ্রাফে কেবল ধারণাভিত্তিক প্রশ্ন (যেমন 'AB অংশে নিট বল কত?') করবে। চিত্রে বিন্দু O, A, B, C চিহ্নিত থাকে, তাই অংশ বোঝাতে 'OA, AB, BC অংশ' লিখবে। 'বাধাপ্রদানকারী বল' জিজ্ঞেস করলে ইঞ্জিন বন্ধ/শুধু ঘর্ষণ আছে এমন তথ্য এবং মন্দন বের করার মান দিতে হবে।
-   - **উত্তর যাচাই ও মান**: প্রতিটি প্রশ্নের সঠিক উত্তর নিজে ধাপে ধাপে হিসাব করে `correct_option`-এর সঙ্গে মেলাবে; বহুপদী প্রশ্নে i, ii, iii প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করে কেবল সত্যগুলো দিয়ে সঠিক অপশন বাছবে। কোনো দুটি অপশন একই হবে না। একই ঘটনা/তথ্য থেকে ২টির বেশি প্রশ্ন করবে না। চিত্র আছে এমন প্রশ্নে চিত্র ও প্রশ্নের নাম/বিন্দু মিলিয়ে নেবে এবং প্রয়োজনীয় চিত্র ছাড়া 'চিত্রে/ঝুলন্ত গোলক' জাতীয় শব্দ লিখবে না। 'নিচের কোনটি সঠিক?' বাক্যটি একবারই থাকবে।
+   - **উত্তর যাচাই ও মান**: প্রতিটি প্রশ্নের সঠিক উত্তর নিজে ধাপে ধাপে হিসাব করে `correct_option`-এর সঙ্গে মেলাবে; বহুপদী প্রশ্নে i, ii, iii প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করে কেবল সত্যগুলো দিয়ে সঠিক অপশন বাছবে। কোনো দুটি অপশন একই হবে না এবং কোনো প্রশ্নেই ৪টি অপশনের মধ্যে একাধিক অপশন সঠিক হবে না (যেমন পূর্ণ অভ্যন্তরীণ প্রতিফলনের দুটি শর্ত বা গতির জড়তার দুটি উদাহরণ আলাদা অপশনে দেওয়া যাবে না)। কেবল ব্যবহারকারীর বলা অধ্যায়গুলো থেকেই প্রশ্ন করবে; পার্শ্ববর্তী অন্য অধ্যায়ের প্রশ্ন ঢোকাবে না। একই ঘটনা/তথ্য থেকে ২টির বেশি প্রশ্ন করবে না। চিত্র আছে এমন প্রশ্নে চিত্র ও প্রশ্নের নাম/বিন্দু মিলিয়ে নেবে এবং প্রয়োজনীয় চিত্র ছাড়া 'চিত্রে/ঝুলন্ত গোলক' জাতীয় শব্দ লিখবে না। 'নিচের কোনটি সঠিক?' বাক্যটি একবারই থাকবে।
      - **কঠোর নিয়ম:** যে বিষয় বা অধ্যায়ের সাথে উপরের কোনো প্রিসেট চিত্রের সরাসরি সম্পর্ক নেই (যেমন বাংলা সাহিত্য, ইতিহাস, বা রসায়নের ৬ষ্ঠ অধ্যায় যেখানে তাপ প্রদানের লেখচিত্র নেই), সেখানে কখনোই অন্য অধ্যায়ের বা অন্য বিষয়ের প্রিসেট `diagram_type` জোর করে বসাবে না।
      - কখনোই `question_text`-এ "নিচের কোনটি বহুপদী সমাপ্তিসূচক প্রশ্ন?" বা "নিচের উদ্দীপকটি পড়ে ... উত্তর দাও" লিখবে না; সেখানে অবশ্যই আসল প্রশ্নবাক্য লিখবে।
      - ছক/সারণি থাকলে অবশ্যই 'stimulus_table'-এ 2D তালিকা দেবে।
@@ -7011,6 +7193,7 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_tools = []
         st.session_state["_sr_fetched_questions"] = False
         st.session_state["_bp_retries"] = 0
+        st.session_state["_ch_scope_retries"] = 0
         st.session_state.current_images = []
         st.session_state.current_docx = []
         st.session_state.current_xlsx = []
@@ -7021,6 +7204,7 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state.current_tts_bytes = None
 
         user_req_str = str(display_user_text or "") + " " + (str(payload) if isinstance(payload, str) else "")
+        st.session_state["_active_user_req"] = user_req_str
         wants_board_paper = any(
             kw in user_req_str
             for kw in ("create_board_exam_paper", "প্রশ্নপত্র", "প্রশ্ন তৈরি", "Word প্রশ্নপত্র", "Word ফাইল", ".docx")
@@ -7148,6 +7332,35 @@ def run_agent_turn(payload, display_user_text: str):
                         new_cnt = len((papers_store.get(latest_doc_name) or {}).get("questions") or [])
                         if new_cnt <= cur_cnt:
                             break
+                    # যদি ডুপ্লিকেট বাদ পড়ার কারণে কাঙ্ক্ষিত সংখ্যার ১-৩টি প্রশ্ন কম থাকে, তবে mode='ANY' দিয়ে ঠিক বাকি কয়টি পূর্ণ করা
+                    _st_after = papers_store.get(latest_doc_name)
+                    if _st_after:
+                        _cur_after = len(_st_after.get("questions") or [])
+                        if 0 < (target_q_count - _cur_after) <= 5:
+                            _miss_n = target_q_count - _cur_after
+                            _prev_short = "; ".join(
+                                f"{to_bn_num(qi)}. {(x.get('question_text') or '')[:45]}"
+                                for qi, x in enumerate(_st_after.get("questions") or [], start=1)
+                            )
+                            _fill_cmd = (
+                                f"এখনই filename='{latest_doc_name}' এবং append_mode=True দিয়ে `create_board_exam_paper` টুল কল করে "
+                                f"ঠিক {to_bn_num(_miss_n)}টি ({_miss_n}টি) সম্পূর্ণ নতুন বহুনির্বাচনি প্রশ্ন যুক্ত করো যাতে মোট প্রশ্ন {to_bn_num(target_q_count)}টি পূর্ণ হয়। "
+                                f"আগের প্রশ্নগুলোর পুনরাবৃত্তি করবে না: {_prev_short}"
+                            )
+                            try:
+                                time.sleep(0.8)
+                                _force_board_paper_tool_call(_fill_cmd, user_req_str)
+                            except Exception:
+                                pass
+                    # যদি কাঙ্ক্ষিত সংখ্যার ১-২টি কম হয়ে লুপ শেষ হয় তবুও চূড়ান্ত উত্তরমালা অডিট নিশ্চিত করা
+                    _fin_st = papers_store.get(latest_doc_name)
+                    if _fin_st and not _fin_st.get("_audited_done") and _fin_st.get("questions"):
+                        _f_cnt = _audit_and_fix_answer_key(_fin_st["questions"], _fin_st.get("subject_name", ""))
+                        _fin_st["_audited_done"] = True
+                        if _f_cnt > 0:
+                            _deduplicate_question_options(_fin_st["questions"])
+                            log_tool(f"✅ উত্তরমালা অডিটর: {to_bn_num(_f_cnt)}টি প্রশ্নের উত্তর স্বয়ংক্রিয়ভাবে যাচাই ও সংশোধন করা হয়েছে")
+                        _render_board_docx_from_state(latest_doc_name, _fin_st)
 
         if send_succeeded and "create_board_exam_paper" in user_req_str and not st.session_state.current_docx:
             reply = "⚠️ প্রশ্নপত্রের ফাইল তৈরি হয়নি, তাই ডাউনলোড বাটন নেই। আবার চেষ্টা করুন।"
