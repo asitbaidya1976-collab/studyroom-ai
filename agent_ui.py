@@ -5240,10 +5240,13 @@ def create_board_exam_paper(
         _dur_num = int(_dur_m.group(1).translate(_BN_DIGITS_MAP)) if _dur_m else 0
         _expected_q = max(_req_marks, _dur_num if 15 <= _dur_num <= 50 else 0)
         state["expected_total"] = _expected_q
-        if _expected_q >= 15 and len(normalized_batch) < 15:
+        _req_ctx_norm = unicodedata.normalize("NFC", st.session_state.get("_active_user_req", "")).translate(_BN_DIGITS_MAP)
+        _allows_10_batch = bool(re.search(r"10\s*(?:টি|টা)?\s*(?:করে|প্রশ্ন)", _req_ctx_norm))
+        _min_first_batch = 10 if _allows_10_batch else 15
+        if _expected_q >= 15 and len(normalized_batch) < _min_first_batch:
             return (
                 f"⛔ অসম্পূর্ণ ব্যাচ: পরীক্ষার লক্ষ্যমাত্রা {_expected_q}টি প্রশ্ন হলেও তুমি মাত্র {to_bn_num(len(normalized_batch))}টি প্রশ্ন পাঠিয়েছ! "
-                f"একবারে কমপক্ষে ১৫টি (অথবা {_expected_q}টি ≤ ৩০ হলে একবারেই পুরো {_expected_q}টি) প্রশ্ন—"
+                f"একবারে কমপক্ষে {to_bn_num(_min_first_batch)}টি (অথবা {_expected_q}টি ≤ ৩০ হলে একবারেই পুরো {_expected_q}টি) প্রশ্ন—"
                 "যার মধ্যে বহুপদী (i, ii, iii), অভিন্ন তথ্যভিত্তিক উদ্দীপক ও ভিন্ন ভিন্ন চিত্রযুক্ত প্রশ্ন থাকবে—দিয়ে `create_board_exam_paper` কল করো।"
             )
 
@@ -5877,6 +5880,17 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
         )
 
     query_clean = unicodedata.normalize("NFC", (chapter_query or "").strip())
+    if re.fullmatch(r"(?:সকল|সব|সমস্ত)\s*(?:অধ্যায়|অধ্যায়|chapter|chapters)", query_clean, re.IGNORECASE):
+        ch_list_all = pdf_doc.get("chapters") or []
+        if ch_list_all:
+            s_all = ch_list_all[0]["start_page"]
+            e_all = min(pdf_doc.get("total_pages", s_all + 24), s_all + 24)
+            log_tool(f"📘 সকল অধ্যায় রিডার: পৃষ্ঠা {s_all}–{e_all} (মোট {len(ch_list_all)}টি অধ্যায়)")
+            txt_all = read_pdf_pages(start_page=s_all, end_page=e_all, filename=filename)
+            st.session_state["last_read_chapter_text"] = txt_all[:22000]
+            st.session_state["last_read_chapter_label"] = "সকল অধ্যায়"
+            return txt_all
+        return list_pdf_chapters(filename=filename)
     chapters = pdf_doc.get("chapters") or []
     target_ch = None
 
@@ -7000,7 +7014,7 @@ if not api_key:
     st.stop()
 
 if "client" not in st.session_state:
-    st.session_state.client = genai.Client(api_key=api_key)
+    st.session_state.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=75000))
 
 def _get_agent_chat_config():
     return types.GenerateContentConfig(
@@ -7032,6 +7046,9 @@ def _get_agent_chat_config():
             upload_to_studyroom,
         ],
         temperature=0.2,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(
+            maximum_remote_calls=5,
+        ),
     )
 
 
@@ -7495,7 +7512,11 @@ def run_agent_turn(payload, display_user_text: str):
                 if target_q_count:
                     latest_doc_name = st.session_state.current_docx[-1]
                     papers_store = st.session_state.get("active_exam_papers", {})
+                    _turn_deadline = time.monotonic() + 180.0
                     for _cont_try in range(4):
+                        if time.monotonic() > _turn_deadline:
+                            log_tool("⏱️ সময়সীমা (৩ মিনিট) পূর্ণ হওয়ায় অবশিষ্ট ব্যাচ পরবর্তী ধাপে রাখা হয়েছে")
+                            break
                         st_obj = papers_store.get(latest_doc_name)
                         if not st_obj:
                             break
