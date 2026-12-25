@@ -1321,9 +1321,15 @@ def _fix_bangla_glitches(text: str) -> str:
     t = t.replace("অঅর্জনযোগ্য", "অর্জনাতীত")
     if "$" not in t:
         t = re.sub(r"\bsin\s*i\s*/?\s*sin\s*r\b", r"$\\frac{\\sin i}{\\sin r}$", t)
-    # বাংলায় দুটি বাক্যের মাঝে দাঁড়ি ('।') বাদ পড়লে স্বয়ংক্রিয়ভাবে দাঁড়ি বসানো
+    # ভুলবশত বিশেষণ বা সংযোজক অব্যয়ের পর দাঁড়ি ('।') থাকলে তা পরিষ্কার করা
     t = re.sub(
-        r"([\u0980-\u09FF]{2,})\s+(তিনি\s+|জনাব\s+|উদ্দীপকের\s+|কলমটির\s+|বস্তুটির\s+|এটি\s+(?:কোন|অর্থনীতির)|উক্ত\s+)",
+        r"\b(উপরের|নিচের|প্রদত্ত|উক্ত|এই|সেই|ঐ|যেখানে|যখন|যদিও|যাতে|কারণ|যে|যিনি|যাঁর|যার|এবং|ও|কিন্তু|তবে)\s*।\s+",
+        r"\1 ",
+        t,
+    )
+    # বাংলায় দুটি বাক্যের মাঝে সমাপিকা ক্রিয়ার পর দাঁড়ি ('।') বাদ পড়লে স্বয়ংক্রিয়ভাবে দাঁড়ি বসানো
+    t = re.sub(
+        r"([\u0980-\u09FF]*(?:করেন|করেছেন|করলেন|করল|হয়|হয়|হয়েছে|হয়েছে|হলো|হল|গেল|গেলেন|নিয়েছেন|নিয়েছেন|কিনলেন|চান|থাকে|থাকেন|আছে|নেই|হচ্ছে|করছে|করছেন|ভুগছেন|দিলেন|কমিয়েছেন|কমিয়েছেন|বাড়িয়েছেন|বাড়িয়েছেন|পড়ল|পড়ল|পায়|পায়|যায়|যায়))\s+(তিনি\s+|জনাব\s+|উদ্দীপকের\s+|কলমটির\s+|বস্তুটির\s+|এটি\s+(?:কোন|অর্থনীতির)|উক্ত\s+)",
         r"\1। \2",
         t,
     )
@@ -4004,6 +4010,13 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     elif romans and (not q_text.strip() or re.fullmatch(r"(?:নিচের\s+কোনটি\s+সঠিক\??|কোনটি\s+সঠিক\??)", q_text.strip())):
         q_text = "নিচের তথ্যগুলো লক্ষ কর:"
 
+    # ৩টি বহুপদী বিবৃতি (i, ii, iii) থাকলে অপশন (ঘ)-এ অতিরিক্ত ৪র্থ শব্দ (যেমন 'i, ii, iii ও সংগঠন') পরিষ্কার করা
+    if isinstance(romans, list) and len(romans) == 3:
+        for oi in range(len(opt_vals)):
+            ov = str(opt_vals[oi]).strip()
+            if re.match(r"^i\s*,\s*ii\s*(?:,|ও)\s*iii\s*(?:ও|,)\s*[\u0980-\u09FFa-zA-Z]+", ov):
+                opt_vals[oi] = "i, ii ও iii"
+
     # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
     if stim_title and not stim_text and not stim_table and not stim_diag_code and not diagram_type:
         if "প্রযোজ্য" in stim_title or "উদ্দীপক" in stim_title:
@@ -4239,10 +4252,15 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                         stim_title,
                         count=1,
                     )
-            pst = doc.add_paragraph()
-            pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
-            pst.paragraph_format.keep_with_next = True
-            _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
+            # কেবল চিত্রভিত্তিক শিরোনাম ('■ চিত্রটি লক্ষ্য করে...') হলে আগে চিত্র রেন্ডার সফল হয় কি না দেখে তবেই শিরোনাম বসানো
+            defer_fig_only_title = bool(stim_title and "চিত্র" in stim_title and not stim_text and not stim_table)
+            if not defer_fig_only_title:
+                pst = doc.add_paragraph()
+                pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
+                pst.paragraph_format.keep_with_next = True
+                _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
+        else:
+            defer_fig_only_title = False
 
         if stim_text:
             stx_clean = stim_text.strip()
@@ -4316,6 +4334,11 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         if not has_diag and stim_diag_code:
             has_diag = _auto_generate_geometry_diagram(q, diag_file, q_index=idx)
         if has_diag and os.path.exists(diag_file):
+            if defer_fig_only_title and stim_title:
+                pst = doc.add_paragraph()
+                pst.paragraph_format.space_before = Pt(4 if num_cols == 1 else 3)
+                pst.paragraph_format.keep_with_next = True
+                _add_styled_run(pst, f"■ {stim_title}", size_pt=body_pt, bold=True)
             if diag_file != pre_extracted_path:
                 temp_diagrams.append(diag_file)
             rendered_img_count += 1
@@ -4323,6 +4346,9 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p_img.paragraph_format.keep_with_next = True
             p_img.add_run().add_picture(diag_file, width=img_w)
+        elif defer_fig_only_title:
+            # চিত্র রেন্ডার না হলে প্রশ্নের শুরু থেকে 'চিত্রে ' শব্দটিও পরিষ্কার করা যাতে চিত্রহীন রেফারেন্স না থাকে
+            q_text = re.sub(r"^(?:উপরের\s+)?চিত্রে\s+", "", q_text).strip()
 
         # যদি ঠিক আগের প্রশ্নে চিত্র থাকে (এবং কোনো পাঠ্য উদ্দীপক না থাকে), তবে 'উদ্দীপকের আলোকে,' -> 'উপরের চিত্রের আলোকে,' করা
         if idx >= 2 and q_text.startswith("উদ্দীপকের আলোকে"):
@@ -4609,6 +4635,9 @@ def _deduplicate_and_link_diagrams(
             if dt in seen_presets:
                 q["diagram_type"] = ""
                 q["_diagram_stripped_dup"] = True
+                if not (q.get("stimulus_text") or "").strip() and not q.get("stimulus_table"):
+                    if "চিত্র" in (q.get("stimulus_title") or ""):
+                        q["stimulus_title"] = ""
                 deduped += 1
                 continue
             seen_presets.add(dt)
@@ -4765,8 +4794,8 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
         "$v = 340\\text{ m/s}$ ও $d = 17\\text{ m}$ হলে $t = 0.1\\text{ s}$ যা শব্দানুভূতির স্থায়িত্বকালের সমান, তাই প্রতিধ্বনি শোনা যাবে এবং সময় অর্ধেক হবে)। "
         "৩) বহুপদী (i, ii, iii) প্রশ্নে প্রতিটি বিবৃতি আলাদাভাবে সত্য/মিথ্যা যাচাই করবে। "
         "৪) প্রতিটি প্রশ্নে ঠিক ১টি মাত্র সঠিক উত্তর আছে কি না যাচাই করবে। যদি ভুলবশত ৪টি অপশনের মধ্যে ২টি অপশনই সঠিক হয় "
-        "(যেমন পূর্ণ অভ্যন্তরীণ প্রতিফলনের দুটি শর্তই আলাদা অপশনে থাকা, বা গতির জড়তার দুটি উদাহরণই থাকা), তবে `fix_opts` দিয়ে "
-        "দ্বিতীয় সঠিক অপশনটিকে ভুল/বিপরীত বিবৃতিতে বদলে দেবে যাতে কেবল ১টিই সঠিক উত্তর থাকে। "
+        "(যেমন পূর্ণ অভ্যন্তরীণ প্রতিফলনের দুটি শর্তই আলাদা অপশনে থাকা, বা কারখানার উদ্দীপকে ভূমি ও সংগঠন উভয়ই অনুপস্থিত থাকা সত্ত্বেও দুটিই অপশনে থাকা), "
+        "তবে `fix_opts` দিয়ে দ্বিতীয় সঠিক অপশনটিকে ভুল/উপস্থিত উপাদানে বদলে দেবে যাতে কেবল ১টিই সঠিক উত্তর থাকে। "
         "৫) কোনো অপশনে বইয়ের পরিভাষা, সংজ্ঞা বা একক অসম্পূর্ণ/ভুল থাকলে (যেমন 'ক্রোমাটিন তন্তু' -> 'ক্রোমাটিন জালিকা', 'Wm²' -> 'W/m²', "
         "'সেলের সূত্র' -> 'স্নেলের সূত্র', অর্থনীতিতে চাহিদার ৩টি শর্তের বদলে কেবল ২টি শর্ত লেখা), তা `fix_opts` দিয়ে সংশোধন করতে পারো।\n\n"
     )
