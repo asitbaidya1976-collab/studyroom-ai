@@ -368,7 +368,7 @@ def _generate_content_with_fallback(client, contents, config=None):
     last_err = None
     models_to_try = list(_get_fallback_models(client))
     for m_idx, m_name in enumerate(models_to_try):
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
                 return client.models.generate_content(
                     model=m_name,
@@ -377,8 +377,8 @@ def _generate_content_with_fallback(client, contents, config=None):
                 )
             except errors.ServerError as e:
                 last_err = e
-                if attempt < 3:
-                    time.sleep(2.5 * attempt)
+                if attempt < 2:
+                    time.sleep(1.0)
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
@@ -3952,6 +3952,23 @@ def _clean_single_option_value(val) -> str:
     return _fix_bangla_glitches(txt)
 
 
+def _resolve_correct_label(raw_corr, options) -> str:
+    """উত্তর থেকে ক/খ/গ/ঘ বের করে। বোঝা না গেলে ফাঁকা রাখে, অনুমান করে "ক" বসায় না।"""
+    labels = {"ক": "ক", "খ": "খ", "গ": "গ", "ঘ": "ঘ", "a": "ক", "b": "খ", "c": "গ", "d": "ঘ"}
+    txt = str(raw_corr).strip()
+    bare = txt.strip("()[].। ").lower()
+    if bare in labels:
+        return labels[bare]
+    norm = lambda v: re.sub(r"\s+", "", str(v)).lower()
+    hits = [i for i, o in enumerate(options[:4]) if txt and norm(o) == norm(txt)]
+    if len(hits) == 1:
+        return "কখগঘ"[hits[0]]
+    if bare in ("1", "2", "3", "4"):
+        return "কখগঘ"[int(bare) - 1]
+    m = re.match(r"^(?:(?:option|অপশন|উত্তর)\s*[:：\-]?\s*)?\(?([a-dকখগঘ])(?:[\)\.।:]|$)", txt, re.IGNORECASE)
+    return labels[m.group(1).lower()] if m else ""
+
+
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
@@ -4077,11 +4094,7 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     raw_corr = q.get("correct_option") or q.get("answer") or q.get("correct") or ""
     if isinstance(raw_corr, dict):
         raw_corr = raw_corr.get("code") or raw_corr.get("answer") or raw_corr.get("text") or ""
-    corr_str = str(raw_corr).strip().strip("().")
-    en_to_bn_opt = {"A": "ক", "a": "ক", "B": "খ", "b": "খ", "C": "গ", "c": "গ", "D": "ঘ", "d": "ঘ", "1": "ক", "2": "খ", "3": "গ", "4": "ঘ"}
-    corr_bn = en_to_bn_opt.get(corr_str, corr_str)
-    if corr_bn not in ("ক", "খ", "গ", "ঘ"):
-        corr_bn = "ক"
+    corr_bn = _resolve_correct_label(raw_corr, opt_vals)
 
     expl = _fix_bangla_glitches(str(q.get("explanation") or q.get("explain") or "").strip())
 
@@ -4282,7 +4295,7 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
         romans = q.get("roman_statements") or []
         roman_prompt = q.get("roman_prompt", "")
         opt_vals = q.get("options") or ["", "", "", ""]
-        corr = q.get("correct_option", "")
+        corr = q.get("correct_option") or "—"
         expl = q.get("explanation", "")
 
         answer_records.append((q_no, corr, expl))
@@ -4811,7 +4824,7 @@ def _deduplicate_and_link_diagrams(
 
 
 def _opt_dup_norm_key(val: str) -> str:
-    return re.sub(r"[\s\$\\\(\)\[\]\{\}·\*]", "", re.sub(r"\([^)]*\)", "", str(val))).lower()
+    return re.sub(r"[\s\$\\\(\)\[\]\{\}·\*]", "", re.sub(r"\([^)]*(?:সবগুল|সবকটি)[^)]*\)", "", str(val))).lower()
 
 
 def _deduplicate_question_options(questions_batch: list[dict]) -> int:
@@ -4822,7 +4835,7 @@ def _deduplicate_question_options(questions_batch: list[dict]) -> int:
     fixed = 0
     for q in questions_batch:
         opts = list(q.get("options") or [])
-        if len(opts) != 4:
+        if len(opts) != 4 or not q.get("correct_option"):
             continue
         corr_idx = lbl_to_idx.get(q.get("correct_option") or "ক", 0)
         norm_keys = [_opt_dup_norm_key(x) for x in opts]
@@ -4893,7 +4906,7 @@ def _shuffle_question_options(questions_batch: list[dict]) -> None:
     lbl_to_idx = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
     for q in questions_batch:
         opts = q.get("options") or []
-        if len(opts) != 4:
+        if len(opts) != 4 or not q.get("correct_option"):
             continue
         # বহুপদী (i ও ii) বা 'উপরের সবগুলো' জাতীয় অপশন থাকলে শাফল না করা
         joined_o = " ".join(str(x) for x in opts)
@@ -4917,7 +4930,7 @@ def _audit_and_fix_answer_key(questions_batch: list[dict], subject_name: str) ->
     if not questions_batch or "client" not in st.session_state or st.session_state.get("_sr_direct"):
         return 0
 
-    chapter_ctx = (st.session_state.get("last_read_chapter_text") or "")[:14000]
+    chapter_ctx = _chapter_context(42000)
     compact_qs = []
     carried_stim = ""
     carried_remain = 0
@@ -5277,6 +5290,13 @@ def create_board_exam_paper(
         s = re.sub(r"\(\s*(?:চিত্র|Figure|Fig\.?)\s*[:：][^\)]+\)\s*", "", s, flags=re.IGNORECASE)
         return re.sub(r"\s+", "", s).lower()
 
+    def _full_sig(x: dict) -> str:
+        stem = _core_q_sig(x.get("question_text") or "")
+        if not stem:
+            return ""
+        extra = [x.get("stimulus_text") or ""] + [str(r) for r in (x.get("roman_statements") or [])]
+        return stem + re.sub(r"\s+", "", "|".join(extra)).lower()
+
     lbl_idx_map_dup = {"ক": 0, "খ": 1, "গ": 2, "ঘ": 3}
 
     def _qa_concept_kws(q_obj: dict) -> set[str]:
@@ -5285,16 +5305,7 @@ def create_board_exam_paper(
         ans_t = opts_l[c_i] if 0 <= c_i < len(opts_l) else ""
         return _extract_content_keywords(f"{q_obj.get('question_text', '')} {ans_t}")
 
-    existing_q_norms = {
-        _core_q_sig(x.get("question_text") or "")
-        for x in state["questions"]
-        if _core_q_sig(x.get("question_text") or "")
-    }
-    existing_struct_sigs = {
-        re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", sig)
-        for sig in existing_q_norms
-        if len(sig) >= 24
-    }
+    existing_q_norms = {_full_sig(x) for x in state["questions"] if _full_sig(x)}
     existing_qa_sets = [
         _qa_concept_kws(x)
         for x in state["questions"]
@@ -5317,12 +5328,11 @@ def create_board_exam_paper(
             if not has_bn and en_letters >= 18:
                 english_only_qs.append(to_bn_num(q_serial))
         # হুবহু একই প্রশ্ন, উদ্দীপক নম্বর বদলে একই প্রশ্ন, বা কেবল সংখ্যা বদলে একই কাঠামোর পুনরাবৃত্তি এড়ানো
-        q_sig = _core_q_sig(qt_check)
-        q_struct = re.sub(r"[০-৯0-9]+(?:\.[০-৯0-9]+)?", "#", q_sig) if len(q_sig) >= 24 else ""
-        if q_sig and (q_sig in existing_q_norms or (q_struct and q_struct in existing_struct_sigs)):
+        q_sig = _full_sig(norm_q)
+        if q_sig and q_sig in existing_q_norms:
             continue
         # একই সংজ্ঞার উল্টো প্রশ্ন (যেমন Q15 উপযোগের সংজ্ঞা বনাম Q16 অভাব পূরণের ক্ষমতাকে কী বলে) এড়ানো
-        if not norm_q.get("roman_statements") and not norm_q.get("stimulus_text"):
+        if not norm_q.get("roman_statements") and not norm_q.get("stimulus_text") and not re.search(r"[০-৯0-9]", qt_check):
             cur_qa_kws = _qa_concept_kws(norm_q)
             if len(cur_qa_kws) >= 3 and any(
                 len(prev_kws) >= 3 and len(cur_qa_kws & prev_kws) >= max(3, int(0.8 * min(len(cur_qa_kws), len(prev_kws))))
@@ -5333,8 +5343,6 @@ def create_board_exam_paper(
                 existing_qa_sets.append(cur_qa_kws)
         if q_sig:
             existing_q_norms.add(q_sig)
-        if q_struct:
-            existing_struct_sigs.add(q_struct)
         normalized_batch.append(norm_q)
 
     if english_only_qs:
@@ -5499,7 +5507,7 @@ def create_board_exam_paper(
         log_tool(f"🛠️ ডুপ্লিকেট প্রিসেট চিত্র অপসারণ: {to_bn_num(_d_dedup)}টি পুনরাবৃত্তি সরানো হয়েছে")
 
     # বোর্ড/পিডিএফ স্ট্যান্ডার্ড ব্লুপ্রিন্ট যাচাই (প্রতি টার্নে সর্বোচ্চ ১ বার রিট্রাই, যাতে API কোটা নষ্ট না হয়)
-    if not st.session_state.get("_sr_direct") and st.session_state.get("_bp_retries", 0) < 2:
+    if not st.session_state.get("_sr_direct") and st.session_state.get("_bp_retries", 0) < 1:
         combined_for_check = list(state["questions"]) + list(normalized_batch)
         try:
             _fm_int = int(str(state.get("full_marks") or len(combined_for_check)).translate(_BN_DIGITS_MAP))
@@ -6001,7 +6009,7 @@ def list_pdf_chapters(filename: str = "") -> str:
     return "\n".join(lines)
 
 
-def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
+def _read_pdf_chapter_impl(chapter_query: str, filename: str = "") -> str:
     """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
     pdf_doc = _find_pdf_doc(filename)
     if not pdf_doc:
@@ -6018,7 +6026,6 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
             e_all = min(pdf_doc.get("total_pages", s_all + 24), s_all + 24)
             log_tool(f"📘 সকল অধ্যায় রিডার: পৃষ্ঠা {s_all}–{e_all} (মোট {len(ch_list_all)}টি অধ্যায়)")
             txt_all = read_pdf_pages(start_page=s_all, end_page=e_all, filename=filename)
-            st.session_state["last_read_chapter_text"] = txt_all[:22000]
             st.session_state["last_read_chapter_label"] = "সকল অধ্যায়"
             return txt_all
         return list_pdf_chapters(filename=filename)
@@ -6084,11 +6091,37 @@ def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
                 )
         st.session_state["last_read_pages_range"] = (s_page, e_page)
         final_ch_out = f"=== নির্বাচিত অধ্যায়: {full_header} ===\n{content}{extra_note}{mismatch_warn}"
-        st.session_state["last_read_chapter_text"] = final_ch_out[:22000]
         st.session_state["last_read_chapter_label"] = full_header
         return final_ch_out
 
     return search_pdf_topic(keyword=query_clean, filename=filename)
+
+
+def _chapter_context(limit: int) -> str:
+    """পঠিত সব অধ্যায় থেকে সমান ভাগে টেক্সট নেয়।"""
+    parts = list((st.session_state.get("_turn_chapters") or {}).values())
+    if not parts or not st.session_state.get("last_read_chapter_text"):
+        return (st.session_state.get("last_read_chapter_text") or "")[:limit]
+    share = limit // len(parts)
+    return "\n\n".join(t[:share] for t in parts)
+
+
+def _remember_chapter(key, text: str):
+    chapters = st.session_state.setdefault("_turn_chapters", {})
+    chapters[key] = text
+    st.session_state["last_read_chapter_text"] = "\n\n".join(chapters.values())
+
+
+def read_pdf_chapter(chapter_query: str, filename: str = "") -> str:
+    """প্রথম অধ্যায়, দ্বিতীয় অধ্যায়, ৩য় অধ্যায় বা অধ্যায়ের নাম অনুযায়ী পুরো অধ্যায় পড়ে আনে।"""
+    st.session_state["_inside_chapter_read"] = True
+    try:
+        out = _read_pdf_chapter_impl(chapter_query, filename)
+    finally:
+        st.session_state["_inside_chapter_read"] = False
+    if out.startswith("=== নির্বাচিত অধ্যায়") or out.startswith("ফাইল:"):
+        _remember_chapter(out.split("\n", 1)[0] if out.startswith("===") else chapter_query, out[:22000])
+    return out
 
 
 def read_pdf_pages(
@@ -6217,7 +6250,8 @@ def read_pdf_pages(
         f"পঠিত অংশ: পৃষ্ঠা {s_page} থেকে {e_page}\n\n"
     )
     full_result = (header + "\n\n".join(extracted_blocks))[:22000]
-    st.session_state["last_read_chapter_text"] = full_result
+    if not st.session_state.get("_inside_chapter_read"):
+        _remember_chapter((s_page, e_page), full_result)
     st.session_state["last_read_pages_range"] = (s_page, e_page)
     return full_result
 
@@ -7178,7 +7212,7 @@ def _get_agent_chat_config():
         ],
         temperature=0.2,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(
-            maximum_remote_calls=5,
+            maximum_remote_calls=10,
         ),
     )
 
@@ -7205,7 +7239,7 @@ def _build_preserved_context_banner() -> str:
             parts.append("=== সাম্প্রতিক কথোপকথন (হিস্ট্রি-সুরক্ষা) ===\n" + "\n".join(hist_lines))
 
     ch_lbl = st.session_state.get("last_read_chapter_label") or st.session_state.get("requested_chapter_target") or ""
-    ch_txt = (st.session_state.get("last_read_chapter_text") or "")[:12000]
+    ch_txt = _chapter_context(24000)
     if ch_txt:
         parts.append(f"=== পঠিত অধ্যায়ের পাঠ্যাংশ ({ch_lbl}) — কেবল এখান থেকেই প্রশ্ন বানাবে ===\n{ch_txt}")
 
@@ -7251,13 +7285,13 @@ def _send_chat_with_fallback(payload):
                 last_err = ce
                 continue
 
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
                 return st.session_state.chat.send_message(send_payload)
             except errors.ServerError as e:
                 last_err = e
-                if attempt < 3:
-                    time.sleep(2.5 * attempt)
+                if attempt < 2:
+                    time.sleep(1.0)
             except errors.ClientError as e:
                 last_err = e
                 err_s = str(e)
@@ -7556,6 +7590,7 @@ def run_agent_turn(payload, display_user_text: str):
         st.session_state["_sr_api_used"] = False
         st.session_state["_grounding_retries"] = 0
         st.session_state["_bp_retries"] = 0
+        st.session_state["_turn_chapters"] = {}
         st.session_state["_ch_scope_retries"] = 0
         st.session_state.current_images = []
         st.session_state.current_docx = []
@@ -7629,7 +7664,6 @@ def run_agent_turn(payload, display_user_text: str):
                         f"append_mode={mode_flag} দিয়ে যুক্ত করো (কোনো নকল লিংক বা HTML লিখবে না; সরাসরি টুল কল করবে)।"
                     )
                     try:
-                        time.sleep(1.0)
                         forced_out = _force_board_paper_tool_call(batch_cmd, user_req_str)
                         if forced_out:
                             reply = forced_out
@@ -7661,7 +7695,7 @@ def run_agent_turn(payload, display_user_text: str):
                             f"{to_bn_num(qi)}. {(x.get('question_text') or '')[:55]}"
                             for qi, x in enumerate(st_obj.get("questions") or [], start=1)
                         )
-                        cached_ch_txt = (st.session_state.get("last_read_chapter_text") or "")[:12000]
+                        cached_ch_txt = _chapter_context(24000)
                         ch_grounding = (
                             f"\n\n=== নিচের পাঠ্যাংশ থেকেই কেবল নতুন প্রশ্ন বানাবে (বাইরের কোনো তথ্য নয়) ===\n{cached_ch_txt}"
                             if cached_ch_txt
@@ -7701,7 +7735,6 @@ def run_agent_turn(payload, display_user_text: str):
                             f"আগের প্রশ্নগুলোর সংক্ষিপ্ত তালিকা: {existing_qs_preview}{ch_grounding}"
                         )
                         try:
-                            time.sleep(1.0)
                             c_resp = _send_chat_with_fallback(cont_cmd)
                             if c_resp and c_resp.text:
                                 reply = c_resp.text
@@ -7727,7 +7760,6 @@ def run_agent_turn(payload, display_user_text: str):
                                 f"আগের প্রশ্নগুলোর পুনরাবৃত্তি করবে না: {_prev_short}"
                             )
                             try:
-                                time.sleep(0.8)
                                 _force_board_paper_tool_call(_fill_cmd, user_req_str)
                             except Exception:
                                 pass
@@ -8077,6 +8109,7 @@ def _sr_set_scope(scope: dict):
     st.session_state["sr_scope"] = scope
     # পুরোনো অধ্যায়ের পড়া টেক্সট সাফ, যাতে নতুন সীমায় ভুল অধ্যায় না মেশে
     st.session_state["last_read_chapter_text"] = ""
+    st.session_state["_turn_chapters"] = {}
     st.session_state["last_read_chapter_label"] = scope.get("path", "")
     st.session_state["last_read_pages_range"] = None
     st.session_state["requested_chapter_target"] = scope.get("path", "")
@@ -8320,6 +8353,7 @@ with st.sidebar:
             # নতুন প্রশ্নপত্রের আগে পুরোনো অধ্যায়ের ক্যাশ পরিষ্কার করা (যাতে ভুল অধ্যায়ের প্রশ্ন না আসে)
             st.session_state.pop("sr_scope", None)  # ১-ক্লিক ফর্ম আলাদা অধ্যায় ব্যবহার করে; ব্যাংকের সীমা মুছে দেওয়া হলো
             st.session_state["last_read_chapter_text"] = ""
+            st.session_state["_turn_chapters"] = {}
             st.session_state["last_read_chapter_label"] = target_part
             st.session_state["last_read_pages_range"] = None
             st.session_state["requested_chapter_target"] = target_part
