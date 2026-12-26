@@ -3969,6 +3969,27 @@ def _resolve_correct_label(raw_corr, options) -> str:
     return labels[m.group(1).lower()] if m else ""
 
 
+def _split_roman_statements(text: str):
+    """লেখার ভেতরের i, ii, iii বিবৃতি আলাদা করে (i. / i) / (i) / i। সব ধরন)।"""
+    marks, want, pos = [], ["i", "ii", "iii"], 0
+    for label in want:
+        m = re.compile(r"(?<![A-Za-z])\(?" + label + r"\s*[\.\)।]\s*").search(text or "", pos)
+        if not m:
+            return None
+        marks.append(m)
+        pos = m.end()
+    last = text[marks[2].end():]
+    prompt = ""
+    at = last.find("নিচের কোনটি")
+    if at >= 0:
+        last, prompt = last[:at], last[at:].strip()
+    bodies = [text[marks[0].end():marks[1].start()], text[marks[1].end():marks[2].start()], last]
+    if not all(b.strip() for b in bodies):
+        return None
+    romans = [f"{lbl}. {b.strip()}" for lbl, b in zip(want, bodies)]
+    return text[:marks[0].start()].strip(), romans, prompt
+
+
 def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     """Gemini যেকোনো কী-নামে ডেটা পাঠালেও সেটিকে একক প্রমিত ফরম্যাটে রূপান্তর করে।"""
     if not isinstance(q, dict):
@@ -4045,6 +4066,18 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
     elif isinstance(romans, list):
         romans = [_fix_bangla_glitches(str(ln).replace("\\n", " ").strip()) for ln in romans if str(ln).strip()]
     roman_prompt = _fix_bangla_glitches(str(q.get("roman_prompt") or "").strip())
+
+    if len(romans) < 3:
+        for src in ("question", "stimulus"):
+            found_r = _split_roman_statements(q_text if src == "question" else stim_text)
+            if found_r:
+                if src == "question":
+                    q_text = found_r[0]
+                else:
+                    stim_text = found_r[0]
+                romans = found_r[1]
+                roman_prompt = roman_prompt or found_r[2]
+                break
 
     # যদি question_text-এর ভেতরেই i., ii., iii. ঢুকে থাকে, তবে তা আলাদা করে ডাবল প্রিন্ট বন্ধ করা
     if romans:
@@ -8052,23 +8085,15 @@ def _sr_build_multi_paper(multi: list, total: int, header: dict) -> tuple[str, s
                     "correct_option": str(q.get("correct_option") or "").strip(),
                     "explanation": _sr_plain(q.get("explanation")),
                 }
-                # ইনলাইন বহুপদী বিবৃতি (i. ... ii. ... iii. ...) থাকলে স্বয়ংক্রিয়ভাবে roman_statements-এ আলাদা করা
-                qt_raw = item["question_text"]
-                if not item.get("roman_statements") and re.search(r"(?:^|\s)i\.\s+.+?\s+ii\.\s+", qt_raw, re.DOTALL):
-                    m_inline = re.split(r"(?=\b(?:i|ii|iii)\.\s+)", qt_raw)
-                    if len(m_inline) >= 4:
-                        item["question_text"] = m_inline[0].strip()
-                        item["roman_statements"] = [p.strip() for p in m_inline[1:4] if p.strip()]
-                        if len(m_inline) > 4:
-                            tail_p = m_inline[4].strip()
-                            if "নিচের কোনটি" in tail_p:
-                                item["roman_prompt"] = tail_p
                 n = _normalize_question_dict(item, 1)
                 text, opts = n["question_text"], [str(x) for x in n["options"]]
-                keys = {re.sub(r"\s+", "", re.sub(r"\([^)]*\)", "", x)).lower() for x in opts}
+                keys = {_opt_dup_norm_key(x) for x in opts}
+                # বিবৃতি ছাড়া বহুপদী বা বিদেশি অক্ষরযুক্ত প্রশ্ন বাদ, নইলে পুরো পেপার আটকে যায়
+                broken_roman = not n["roman_statements"] and any("i ও ii" in x or "i, ii ও iii" in x for x in opts)
+                foreign = re.search(r"[\u4e00-\u9fff\u0400-\u04ff\u0900-\u0963\u0966-\u097f\u0600-\u06ff]", " ".join([text, n["stimulus_text"], *opts]))
                 sig = re.sub(r"\s+", "", item["question_text"]).lower()
                 # কেবল অসম্পূর্ণ বা ছবিহীন ত্রুটিপূর্ণ প্রশ্ন বাদ (সঠিক বহুপদী ও উদ্দীপক প্রশ্ন সংরক্ষিত থাকবে)
-                if (not text or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
+                if (not text or broken_roman or foreign or sig in seen or not all(x.strip() for x in opts) or len(keys) < 4
                         or "[ছবি]" in json.dumps(item, ensure_ascii=False)
                         or ("উদ্দীপক" in text and not n["stimulus_text"])
                         or not re.search(r"[\u0980-\u09FF]", text)):
