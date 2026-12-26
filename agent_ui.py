@@ -3540,9 +3540,24 @@ def _get_pdf_page_pil_image(raw_bytes: bytes, page_num: int):
     return None
 
 
+def _is_non_mcq_task_box_text(txt: str) -> bool:
+    """'কাজ :', 'একক কাজ', 'দলীয় কাজ' জাতীয় পাঠ্যবইয়ের অ্যাক্টিভিটি বক্স শনাক্ত করে।"""
+    if not txt:
+        return False
+    t = unicodedata.normalize("NFC", txt).strip()
+    patterns = [
+        r"^\s*(?:একক\s*কাজ|দলীয়\s*কাজ|দলীয়\s*কাজ|জোড়ায়\s*কাজ|জোড়ায়\s*কাজ|বাড়ির\s*কাজ|বাড়ির\s*কাজ|কাজ\s*[:：])",
+        r"ধারাবাহিকভাবে\s*লিখো",
+        r"নিজে\s*করো",
+        r"উত্তর\s*লিখ",
+    ]
+    return any(re.search(p, t) for p in patterns)
+
+
 def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> bool:
     """আপলোড করা PDF বইয়ের নির্দিষ্ট পৃষ্ঠা থেকে Gemini Vision-এর সাহায্যে
-    আসল চিত্রটির (Figure/Diagram) অবস্থান শনাক্ত করে হুবহু ক্রপ করে PNG তৈরি করে।
+    আসল একটি একক চিত্র/গ্রাফ (Single Diagram/Graph) শনাক্ত করে হুবহু ক্রপ করে PNG তৈরি করে।
+    কোনো মাল্টি-প্যানেল কোলাজ বা 'কাজ :' টেক্সট-বক্স কখনোই ক্রপ করবে না।
     """
     try:
         p_no = int(str(page_num).translate(_BN_DIGITS_MAP))
@@ -3562,13 +3577,16 @@ def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> 
         page_img.save(img_buf, format="JPEG", quality=88)
         img_bytes = img_buf.getvalue()
 
-        desc_clean = (figure_desc or "প্রধান চিত্র বা ডায়াগ্রাম").strip()
+        desc_clean = (figure_desc or "প্রধান বৈজ্ঞানিক চিত্র বা গ্রাফ").strip()
         box_prompt = (
-            f"এই পাঠ্যবইয়ের পৃষ্ঠাটি থেকে '{desc_clean}' চিত্রটি (বা এই পৃষ্ঠার সবচেয়ে প্রাসঙ্গিক চিত্র/ডায়াগ্রামটি) খুঁজে বের করো। "
-            "চিত্রটির চারপাশের লেবেলসহ (ক্যাপশন বাদে বা ক্যাপশনসহ) নির্ভুল বাউন্ডিং বক্স "
+            f"এই পাঠ্যবইয়ের পৃষ্ঠাটি থেকে '{desc_clean}' চিত্রটি (একটি একক গ্রাফ, রেখাচিত্র বা বৈজ্ঞানিক ডায়াগ্রাম) খুঁজে বের করো। "
+            "কঠোর নিয়ম: "
+            "১) কেবল একটি একক (Single) গ্রাফ বা ডায়াগ্রামের বাউন্ডিং বক্স দাও; একাধিক আলাদা ছবি বা গ্রাফ জোড়া দিয়ে কোলাজ (collage) বানাবে না। "
+            "২) 'কাজ :', 'একক কাজ', 'দলীয় কাজ' বা কোনো কেবল-লেখা (text-only) বক্সকে চিত্র হিসেবে ধরবে না। "
+            "৩) অক্ষের লেবেল (X, Y, O, বিন্দু ও রেখা) যেন কাটা না পড়ে সেভাবে নির্ভুল বাউন্ডিং বক্স "
             "0 থেকে 1000 স্কেলে শুধুমাত্র এই JSON ফরম্যাটে দাও: "
-            '{"box_2d": [ymin, xmin, ymax, xmax]} '
-            'আর এই পৃষ্ঠায় কোনো চিত্র/ডায়াগ্রাম না থাকলে {"box_2d": null} দাও।'
+            '{"box_2d": [ymin, xmin, ymax, xmax], "is_single_diagram": true, "caption": "চিত্রের শিরোনাম"} '
+            'আর এই পৃষ্ঠায় কোনো প্রকৃত চিত্র/গ্রাফ না থাকলে {"box_2d": null, "is_single_diagram": false} দাও।'
         )
         part = types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
         res = _generate_content_with_fallback(
@@ -3580,6 +3598,11 @@ def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> 
         if not jm:
             return False
         parsed = json.loads(jm.group(0))
+        if parsed.get("is_single_diagram") is False:
+            return False
+        cap_txt = str(parsed.get("caption") or "")
+        if _is_non_mcq_task_box_text(cap_txt):
+            return False
         box = parsed.get("box_2d")
         if not isinstance(box, list) or len(box) != 4:
             return False
@@ -3587,15 +3610,27 @@ def _extract_book_figure_crop(page_num: int, figure_desc: str, out_png: str) -> 
         if ymax <= ymin or xmax <= xmin:
             return False
 
+        # পৃষ্ঠার ৭৫% এর বেশি জুড়ে থাকলে সেটি কোলাজ বা পুরো পৃষ্ঠা — বাতিল
+        box_w_norm = xmax - xmin
+        box_h_norm = ymax - ymin
+        if box_w_norm > 880 and box_h_norm > 620:
+            return False
+
         w, h = page_img.size
-        pad_x = int(w * 0.012)
-        pad_y = int(h * 0.012)
+        pad_x = int(w * 0.015)
+        pad_y = int(h * 0.015)
         left = max(0, int((xmin / 1000.0) * w) - pad_x)
         top = max(0, int((ymin / 1000.0) * h) - pad_y)
         right = min(w, int((xmax / 1000.0) * w) + pad_x)
         bottom = min(h, int((ymax / 1000.0) * h) + pad_y)
 
-        if (right - left) < 40 or (bottom - top) < 40:
+        cw = right - left
+        ch = bottom - top
+        if cw < 85 or ch < 85:
+            return False
+        aspect = cw / float(max(1, ch))
+        # অতি-চওড়া টেক্সট-বক্স বা ব্যানার বাতিল
+        if aspect > 2.35 or aspect < 0.42:
             return False
 
         cropped = page_img.crop((left, top, right, bottom))
@@ -3742,23 +3777,65 @@ def _auto_attach_book_figures(
     if not extracted_paths:
         return 0
 
-    # প্রাপ্ত বইয়ের আসল চিত্রগুলো উপযুক্ত প্রশ্নে (যাদের টেবিল/চিত্র নেই) সংযুক্ত করা
+    # একই ছবির ডুপ্লিকেট SHA-256 হ্যাশ দিয়ে আটকে দেওয়া
+    used_img_hashes = set()
+    for prev_q in (existing_questions or []):
+        prev_p = prev_q.get("book_figure_path")
+        if prev_p and os.path.exists(prev_p):
+            try:
+                with open(prev_p, "rb") as pf:
+                    used_img_hashes.add(hashlib.sha256(pf.read()).hexdigest())
+            except Exception:
+                pass
+
+    unique_extracted = []
+    for p_no, fig_path in extracted_paths:
+        if not os.path.exists(fig_path):
+            continue
+        try:
+            with open(fig_path, "rb") as ff:
+                f_hash = hashlib.sha256(ff.read()).hexdigest()
+            if f_hash in used_img_hashes:
+                os.remove(fig_path)
+                continue
+            used_img_hashes.add(f_hash)
+            unique_extracted.append((p_no, fig_path))
+        except Exception:
+            continue
+
+    if not unique_extracted:
+        return 0
+
+    # কেবল যেসব প্রশ্নে সত্যিই চিত্র/লেখচিত্র/রেখাচিত্র/গঠনের কথা আছে, শুধু সেগুলোতেই বইয়ের চিত্র বসানো
+    # (অপ্রাসঙ্গিক সাধারণ প্রশ্নে জোর করে ছবি ঢোকানো বন্ধ)
+    fig_trigger_kws = ("চিত্র", "লেখচিত্র", "রেখাচিত্র", "গ্রাফ", "গঠন", "ডায়াগ্রাম", "ডায়াগ্রাম", "বক্ররেখা")
     candidates = [
         q for q in questions_batch
         if not q.get("book_figure") and not q.get("book_figure_path")
         and not q.get("stimulus_diagram_code") and not q.get("diagram_type")
         and not q.get("stimulus_table")
+        and any(
+            k in f"{q.get('stimulus_title', '')} {q.get('stimulus_text', '')} {q.get('question_text', '')}"
+            for k in fig_trigger_kws
+        )
     ]
-    # যেসব প্রশ্নে 'চিত্র' বা 'গঠন' বা 'উদ্দীপক' আছে তাদের অগ্রাধিকার দেওয়া
-    candidates.sort(
-        key=lambda q: 0 if any(k in (q.get("question_text") or "") for k in ("চিত্র", "গঠন", "অংশ", "ধাপ", "প্রক্রিয়া", "প্রক্রিয়া")) else 1
-    )
 
     attached = 0
-    for (p_no, fig_path), q in zip(extracted_paths, candidates):
+    for (p_no, fig_path), q in zip(unique_extracted, candidates):
         q["book_figure_path"] = fig_path
         q["book_figure_page"] = p_no
+        if not (q.get("stimulus_title") or "").strip():
+            q["stimulus_title"] = "নিচের চিত্রটি লক্ষ্য কর:"
         attached += 1
+
+    # অব্যবহৃত ক্রপ ফাইলগুলো মুছে ফেলা
+    used_now = {q.get("book_figure_path") for q in candidates if q.get("book_figure_path")}
+    for _, fp in unique_extracted:
+        if fp not in used_now and os.path.exists(fp):
+            try:
+                os.remove(fp)
+            except Exception:
+                pass
 
     return attached
 
@@ -4017,6 +4094,16 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
             if re.match(r"^i\s*,\s*ii\s*(?:,|ও)\s*iii\s*(?:ও|,)\s*[\u0980-\u09FFa-zA-Z]+", ov):
                 opt_vals[oi] = "i, ii ও iii"
 
+    # উদ্দীপকের বাক্যটি প্রশ্নের (question_text) শুরুতে হুবহু পুনরাবৃত্তি হলে স্বয়ংক্রিয়ভাবে ছেঁটে ফেলা
+    if stim_text and q_text:
+        st_clean_cmp = stim_text.strip()
+        if q_text.startswith(st_clean_cmp):
+            q_text = q_text[len(st_clean_cmp):].lstrip(" ।:;-\n").strip()
+        else:
+            first_st_sent = st_clean_cmp.split("।")[0].strip()
+            if len(first_st_sent) >= 14 and q_text.startswith(first_st_sent):
+                q_text = q_text[len(first_st_sent):].lstrip(" ।:;-\n").strip()
+
     # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
     if stim_title and not stim_text and not stim_table and not stim_diag_code and not diagram_type:
         if "প্রযোজ্য" in stim_title or "উদ্দীপক" in stim_title:
@@ -4186,6 +4273,16 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
             stim_table = None
         elif cur_stim_sig:
             prev_stim_sig = cur_stim_sig
+
+        # আগের উদ্দীপকের পাঠ্যাংশের সাথে মিলে গেলে প্রশ্নের শুরু থেকে পুনরাবৃত্ত বাক্য ছাঁটাই
+        if prev_stim_sig and q_text:
+            prev_st_body = prev_stim_sig.split("|")[0].strip()
+            if prev_st_body and q_text.startswith(prev_st_body):
+                q_text = q_text[len(prev_st_body):].lstrip(" ।:;-\n").strip()
+            elif prev_st_body:
+                p_first = prev_st_body.split("।")[0].strip()
+                if len(p_first) >= 14 and q_text.startswith(p_first):
+                    q_text = q_text[len(p_first):].lstrip(" ।:;-\n").strip()
 
         if stim_title:
             if re.search(r"উদ্দীপক\s*[০-৯0-9]+", stim_title):
@@ -5174,6 +5271,8 @@ def create_board_exam_paper(
     for offset, item in enumerate(q_raw):
         q_serial = start_idx + offset
         norm_q = _normalize_question_dict(item, q_serial)
+        if _is_non_mcq_task_box_text(norm_q["question_text"]) or _is_non_mcq_task_box_text(norm_q["stimulus_text"]):
+            continue
         opts_ok = all(bool(str(x).strip()) for x in norm_q["options"])
         qt_check = norm_q["question_text"]
         is_fake_q = ("নিচের উদ্দীপকটি" in qt_check and "উত্তর দাও" in qt_check)
