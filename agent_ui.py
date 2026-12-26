@@ -1316,9 +1316,13 @@ def _fix_bangla_glitches(text: str) -> str:
     t = re.sub(r"\bm\s*/\s*s\s*[²2](?![0-9০-৯a-zA-Z])", "m/s²", t)
     t = re.sub(r"\b(cm|m)2(?![0-9০-৯a-zA-Z])", r"\1²", t)
     t = re.sub(r"\b(cm|m)3(?![0-9০-৯a-zA-Z])", r"\1³", t)
-    # স্নেলের সূত্র, অর্থনীতির পরিভাষা ও বাক্য-মধ্যবর্তী বাদ পড়া দাঁড়ি ('।') সংশোধন
+    # স্নেলের সূত্র, অর্থনীতির পরিভাষা, সাধারণ বানান ও ইংরেজি মিশ্রণ সংশোধন
     t = re.sub(r"সেলের\s+সূত্র", "স্নেলের সূত্র", t)
     t = t.replace("অঅর্জনযোগ্য", "অর্জনাতীত")
+    t = t.replace("পরষ্পর", "পরস্পর")
+    t = t.replace("উর্ধ্বমুখী", "ঊর্ধ্বমুখী")
+    t = re.sub(r"বিকল্প\s+cost\b", "বিকল্প ব্যয়", t, flags=re.IGNORECASE)
+    t = re.sub(r"\bopportunity\s+cost\b", "সুযোগ ব্যয়", t, flags=re.IGNORECASE)
     if "$" not in t:
         t = re.sub(r"\bsin\s*i\s*/?\s*sin\s*r\b", r"$\\frac{\\sin i}{\\sin r}$", t)
     # ভুলবশত বিশেষণ বা সংযোজক অব্যয়ের পর দাঁড়ি ('।') থাকলে তা পরিষ্কার করা
@@ -4094,6 +4098,20 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
             if re.match(r"^i\s*,\s*ii\s*(?:,|ও)\s*iii\s*(?:ও|,)\s*[\u0980-\u09FFa-zA-Z]+", ov):
                 opt_vals[oi] = "i, ii ও iii"
 
+    # প্রশ্নের ভেতরে 'উদ্দীপক: ... প্রশ্ন: ...' ফরম্যাটে উদ্দীপক ঢুকে থাকলে আলাদা করা
+    m_qp_split = re.match(
+        r"^উদ্দীপক\s*[:：]\s*(.+?)\s*প্রশ্ন\s*[:：]\s*(.+)$",
+        q_text,
+        re.DOTALL,
+    )
+    if m_qp_split:
+        extracted_st = m_qp_split.group(1).strip()
+        if not stim_text:
+            stim_text = extracted_st
+        q_text = m_qp_split.group(2).strip()
+    else:
+        q_text = re.sub(r"^প্রশ্ন\s*[:：]\s*", "", q_text).strip()
+
     # উদ্দীপকের বাক্যটি প্রশ্নের (question_text) শুরুতে হুবহু পুনরাবৃত্তি হলে স্বয়ংক্রিয়ভাবে ছেঁটে ফেলা
     if stim_text and q_text:
         st_clean_cmp = stim_text.strip()
@@ -4103,6 +4121,14 @@ def _normalize_question_dict(q: dict, fallback_idx: int) -> dict:
             first_st_sent = st_clean_cmp.split("।")[0].strip()
             if len(first_st_sent) >= 14 and q_text.startswith(first_st_sent):
                 q_text = q_text[len(first_st_sent):].lstrip(" ।:;-\n").strip()
+
+    # চিত্রভিত্তিক উদ্দীপকে 'নিচের চিত্রে ... দেখা যাচ্ছে/দেখানো হয়েছে।' বাক্যটি প্রশ্নের শুরুতে থাকলে বাদ দেওয়া
+    if (diagram_type or stim_diag_code or q.get("book_figure") or q.get("book_figure_path")) and q_text:
+        q_text = re.sub(
+            r"^নিচের\s+(?:চিত্রে|উৎপাদন\s+সম্ভাবনা\s+রেখাচিত্রে|রেখাচিত্রে)[^।\?\!]*।\s*",
+            "",
+            q_text,
+        ).strip()
 
     # উদ্দীপকের ২য় প্রশ্নে কেবল পুনরাবৃত্ত শিরোনাম থাকলে (কোনো টেক্সট/টেবিল/চিত্র ছাড়া) তা বাদ দেওয়া
     if stim_title and not stim_text and not stim_table and not stim_diag_code and not diagram_type:
@@ -4283,6 +4309,12 @@ def _render_board_docx_from_state(clean_name: str, state: dict) -> int:
                 p_first = prev_st_body.split("।")[0].strip()
                 if len(p_first) >= 14 and q_text.startswith(p_first):
                     q_text = q_text[len(p_first):].lstrip(" ।:;-\n").strip()
+        if idx == shared_fig_target_idx and q_text:
+            q_text = re.sub(
+                r"^নিচের\s+(?:চিত্রে|উৎপাদন\s+সম্ভাবনা\s+রেখাচিত্রে|রেখাচিত্রে)[^।\?\!]*।\s*",
+                "",
+                q_text,
+            ).strip()
 
         if stim_title:
             if re.search(r"উদ্দীপক\s*[০-৯0-9]+", stim_title):
